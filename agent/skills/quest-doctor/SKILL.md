@@ -38,6 +38,9 @@ plugin-qualified identity (`XXXXXX:Plugin.esp`) from here on.
   and `IsRunning`, `IsCompleted`, `IsStageDone` (skill `devbench`). These are reads, but they run on the main
   thread: check `bash tools/devbench-cli.sh alive` first.
 - For alias problems: `bash tools/devbench-cli.sh inspect quests` and the quest's alias references.
+- With SkyLink AI registered (`docs/skylink.md`): `get_quest_stages`, `get_quest_aliases` (who fills each alias,
+  or that it is empty) and `read_quest_variables` (the quest script's properties) read what the tools above
+  cannot easily reach. Reads only; its reads refuse while a menu or message box is open.
 
 ## 4. Diagnose, then propose
 
