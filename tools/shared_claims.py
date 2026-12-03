@@ -55,8 +55,8 @@ SLOTS = ("active_shared_config_owner", "active_live_test_owner")
 DETAILS, RELEASES, WRITTEN = "claim_details", "claim_releases", "_written_updated"
 QUIET_MINUTES = 30
 LOCK_TIMEOUT = 15.0
-# The game, its loader and the SteamVR runtime (vr-headless VR_NAMES). A running one means the install is in use.
-GAME_IMAGES = ("skyrimvr.exe", "sksevr_loader.exe", "vrserver.exe", "vrmonitor.exe", "vrcompositor.exe",
+# Shared launches wait for X4, Skyrim (SE/AE and VR) with their SKSE loaders, and the SteamVR runtime.
+GAME_IMAGES = ("x4.exe", "skyrimse.exe", "skse64_loader.exe", "skyrimvr.exe", "sksevr_loader.exe", "vrserver.exe", "vrmonitor.exe", "vrcompositor.exe",
                "vrstartup.exe", "vrwebhelper.exe", "vrdashboard.exe", "steamvr_room_setup.exe")
 CREATE_NO_WINDOW = 0x08000000
 

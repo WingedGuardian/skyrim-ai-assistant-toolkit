@@ -317,3 +317,26 @@ def test_a_full_release_leaves_no_details_table(ledger):
     after = json.loads(ledger.read_text())
     after.pop("updated"), before.pop("updated")
     assert after == before
+
+
+def test_running_games_detects_x4_and_keeps_existing_vr_detection(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(sc.sys, "platform", "win32")
+
+    def tasklist(argv, **kwargs):
+        assert kwargs["creationflags"] == sc.CREATE_NO_WINDOW
+        return SimpleNamespace(stdout='"X4.exe","123"\n"vrserver.exe","456"\n"Notepad.exe","789"\n')
+
+    monkeypatch.setattr(sc.subprocess, "run", tasklist)
+    assert sc.running_games() == ["vrserver.exe", "x4.exe"]
+
+
+@pytest.mark.parametrize("image", ["SkyrimSE.exe", "skse64_loader.exe", "SkyrimVR.exe", "sksevr_loader.exe", "X4.exe"])
+def test_every_supported_game_runtime_is_seen(monkeypatch, image):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(sc.sys, "platform", "win32")
+    monkeypatch.setattr(sc.subprocess, "run", lambda argv, **kw: SimpleNamespace(
+        stdout=f'"{image}","123"' + chr(10) + '"Notepad.exe","789"' + chr(10)))
+    assert sc.running_games() == [image.casefold()]
