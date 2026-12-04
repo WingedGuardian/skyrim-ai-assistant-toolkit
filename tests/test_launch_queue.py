@@ -19,8 +19,52 @@ def L(tmp_path, monkeypatch):
     return led
 
 
+@pytest.fixture(autouse=True)
+def no_machine_pin(tmp_path, monkeypatch):
+    """The real machine pin (if this machine has one) must not decide these tests; the pin tests set their own."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
+
+
+def _pin(ledger):
+    pin = sc.machine_pin_path()
+    pin.parent.mkdir(parents=True, exist_ok=True)
+    pin.write_text(json.dumps({"ledger": str(ledger)}), encoding="utf-8")
+    return pin
+
+
 live = lambda pid, start: True
 none = lambda: []
+
+
+def test_a_private_ledger_cannot_join_the_queue_or_take_a_turn_when_the_machine_is_pinned(L, tmp_path):
+    _pin(tmp_path / "the-real-ledger.json")
+    for call in (lambda: sc.enqueue("x4run", "test", ME, "background", alive=live),
+                 lambda: sc.take_turn("x4run", alive=live, games=none),
+                 lambda: sc.dequeue("x4run", alive=live)):
+        with pytest.raises(sc.Refused, match="launch ledger is"):
+            call()
+    assert not L.exists()
+
+
+def test_the_pinned_ledger_queues_normally(L):
+    _pin(L)
+    sc.enqueue("a", "test", ME, "background", alive=live)
+    assert [t["owner"] for t in sc.queue_status(alive=live)] == ["a"]
+
+
+def test_slot_claims_may_still_use_their_own_ledger_under_a_pin(L, tmp_path):
+    L.write_text('{"active_shared_config_owner": null, "active_live_test_owner": null}', encoding="utf-8")
+    _pin(tmp_path / "the-real-ledger.json")
+    sc.claim("active_shared_config_owner", "gateway", "test", session="gateway")
+    sc.release("active_shared_config_owner", "gateway")
+
+
+def test_an_unreadable_pin_refuses_instead_of_falling_back(L):
+    pin = sc.machine_pin_path()
+    pin.parent.mkdir(parents=True, exist_ok=True)
+    pin.write_text("{not json", encoding="utf-8")
+    with pytest.raises(sc.Refused, match="unreadable"):
+        sc.enqueue("a", "test", ME, "background", alive=live)
 
 
 def test_fifo_and_turn_claims_both_slots_bound_to_pid(L):

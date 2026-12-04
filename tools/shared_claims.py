@@ -55,8 +55,8 @@ SLOTS = ("active_shared_config_owner", "active_live_test_owner")
 DETAILS, RELEASES, WRITTEN = "claim_details", "claim_releases", "_written_updated"
 QUIET_MINUTES = 30
 LOCK_TIMEOUT = 15.0
-# The game, its loader and the SteamVR runtime (vr-headless VR_NAMES). A running one means the install is in use.
-GAME_IMAGES = ("skyrimvr.exe", "sksevr_loader.exe", "vrserver.exe", "vrmonitor.exe", "vrcompositor.exe",
+# Shared launches wait for X4, Skyrim (SE/AE and VR) with their SKSE loaders, and the SteamVR runtime.
+GAME_IMAGES = ("x4.exe", "skyrimse.exe", "skse64_loader.exe", "skyrimvr.exe", "sksevr_loader.exe", "vrserver.exe", "vrmonitor.exe", "vrcompositor.exe",
                "vrstartup.exe", "vrwebhelper.exe", "vrdashboard.exe", "steamvr_room_setup.exe")
 CREATE_NO_WINDOW = 0x08000000
 
@@ -196,6 +196,40 @@ def resolve_ledger(explicit=None):
 
 def ledger_path(explicit=None) -> Path:
     return resolve_ledger(explicit)[0]
+
+
+def machine_pin_path() -> Path:
+    """The per-machine file naming THE one launch ledger, outside every checkout (user ruling 2026-12-03: the only
+    way to get a game open for a run is the queue). Under %LOCALAPPDATA% on Windows, else ~/.local/share."""
+    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
+    return Path(base) / "modding-agent-harness" / "shared-claims" / "machine-ledger.json"
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    return os.path.normcase(os.path.abspath(str(a))) == os.path.normcase(os.path.abspath(str(b)))
+
+
+def write_ledger_path(explicit=None) -> Path:
+    """The ledger a LAUNCH-QUEUE change goes to (enqueue, dequeue, take_turn). With a machine pin, any other ledger
+    is refused, whichever way it was chosen
+    (--ledger, $SHARED_CLAIMS_LEDGER, a conf file, or a second checkout's own default): a private ledger gives a
+    caller a turn while the real queue shows the game free (MEASURED 2026-12-03: X4 runs had used a second ledger
+    since 2026-11-16). Slot claims and reads may still name any ledger (gateway and its tests claim slots in their
+    own ledgers). No pin file: unchanged behaviour (other machines)."""
+    ledger = ledger_path(explicit)
+    pin = machine_pin_path()
+    if not pin.exists():
+        return ledger
+    try:
+        named = json.loads(pin.read_text(encoding="utf-8-sig")).get("ledger")
+    except (OSError, ValueError, AttributeError) as error:
+        raise Refused("the machine ledger pin {} is unreadable: {}".format(pin, error)) from error
+    if not isinstance(named, str) or not named.strip():
+        raise Refused("the machine ledger pin {} names no ledger".format(pin))
+    if not _same_file(ledger, Path(named)):
+        raise Refused("this machine's launch ledger is {} (pinned in {}); refusing to change {}. Use the shared "
+                      "queue, not a private ledger.".format(named, pin, ledger))
+    return ledger
 
 
 def lock_path(ledger: Path) -> Path:
@@ -523,7 +557,7 @@ def enqueue(owner, reason, pid, desktop, approved_at=None, session=None, path=No
             alive=process_alive) -> dict:
     """Add a ticket for OWNER bound to process PID (re-entrant: an owner's existing live ticket is returned)."""
     owner = _owner_name(owner)
-    ledger_file = ledger_path(path)
+    ledger_file = write_ledger_path(path)
     now = now or now_utc()
     start = process_start(pid)
     if start is None:
@@ -548,7 +582,7 @@ def enqueue(owner, reason, pid, desktop, approved_at=None, session=None, path=No
 
 def dequeue(owner, path=None, now=None, alive=process_alive) -> dict:
     """Remove OWNER's ticket (a no-op when it has none)."""
-    ledger_file = ledger_path(path)
+    ledger_file = write_ledger_path(path)
     now = now or now_utc()
     with _Lock(lock_path(ledger_file)):
         ledger = Ledger(ledger_file)
@@ -569,7 +603,7 @@ def queue_status(path=None, alive=process_alive) -> list:
 def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> dict:
     """If OWNER's ticket is at the head and the install is free, claim both slots for it and drop the ticket.
     Returns {"turn": True, ...} or {"turn": False, "position": N, "waiting_for": why}."""
-    ledger_file = ledger_path(path)
+    ledger_file = write_ledger_path(path)
     now = now or now_utc()
     games = games or running_games        # looked up at call time (tests and callers may swap it)
     try:                                  # the slow process list is read before the lock, which others wait on
