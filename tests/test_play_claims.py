@@ -140,10 +140,9 @@ def test_bind_play_refuses_a_game_that_is_not_running(ledger):
 
 
 def test_bind_play_refuses_a_ledger_other_than_the_machine_pin(ledger, tmp_path, monkeypatch):
-    pin = tmp_path / "pinned" / "modding-agent-harness" / "shared-claims" / "machine-ledger.json"
-    pin.parent.mkdir(parents=True)
+    pin = sc.machine_pin_path()                   # a per-test path (tests/conftest.py), never the machine's real pin
+    pin.parent.mkdir(parents=True, exist_ok=True)
     pin.write_text(json.dumps({"ledger": str(tmp_path / "the-real-one.json")}), encoding="utf-8")
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "pinned"))
     with pytest.raises(sc.Refused, match="machine's launch ledger"):
         sc.bind_play("x4run-1-ab", GAME_PID, now=at(0))
 
@@ -178,5 +177,5 @@ def test_bind_play_refuses_when_the_process_name_cannot_be_read(ledger, monkeypa
 
 def test_process_image_names_a_real_running_process():
     """Unfaked: the reader itself, on this platform (the fixture fakes it everywhere else)."""
-    assert sc.process_image(os.getpid()) in ("python.exe", "python", "python3", "pythonw.exe") or         sc.process_image(os.getpid()).startswith("python")
+    assert sc.process_image(os.getpid()).startswith("python")
     assert sc.process_image(2 ** 22 + 7) is None

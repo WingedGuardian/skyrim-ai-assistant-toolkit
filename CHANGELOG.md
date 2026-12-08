@@ -24,6 +24,7 @@ Work finished in November that never reached a release (found 2026-12-08), broug
 - **SkyLink AI** setup notes (`docs/skylink.md`): registration for this folder only and turning off its save and
   load tools.
 - Housekeep's time box starts after planning, and its "code changed" note is no longer stale.
+- Shared preservation core pinned to 4c8faab (unchanged).
 
 ## v4.4.4 — unreleased
 
