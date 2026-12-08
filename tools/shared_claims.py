@@ -699,11 +699,18 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
             elif running:
                 why = "game or VR running: " + ", ".join(running)
         if why:
-            _save_queue(ledger, tickets)
-            ledger.save(now)
+            if len(tickets) != len(ledger.value.get(QUEUE) or []):   # write only when a dead ticket was dropped:
+                _save_queue(ledger, tickets)                         # a waiter polls every 10 s for hours, and each
+                ledger.save(now)                                     # rewrite can collide with a reader (review 12-08)
             return {"turn": False, "position": position + 1, "of": len(tickets), "waiting_for": why}
         ticket = tickets.pop(0)
         for slot in SLOTS:
+            if ledger.value.get(slot) == owner:
+                # Already OWNER's before this turn (a claim for other work): it stays that claim, so the run's
+                # cleanup (release_queued_claims: "queued launch" slots only) never releases it (review 2026-12-08).
+                if ledger.details(slot) is not None:
+                    ledger.details(slot)["last_activity"] = stamp(now)
+                continue
             ledger.value[slot] = owner
             ledger.table(DETAILS)[key(slot)] = {
                 "owner": owner, "kind": "process", "pid": ticket["pid"], "pid_start": ticket["pid_start"],

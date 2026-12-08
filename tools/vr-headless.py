@@ -1377,15 +1377,28 @@ def touch_claim(owner) -> None:
 def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, sleep=time.sleep, clock=time.monotonic):
     """Queue this process (shared_claims launch queue) and wait until it is first and the install is free; the turn
     claims both slots for `owner`, bound to this process. Returns the turn record; raises Refused on timeout (the
-    ticket is removed). The queue decides WHEN a launch runs, never WHETHER: consent stays per launch."""
+    ticket is removed). The queue decides WHEN a launch runs, never WHETHER: consent stays per launch.
+    A busy ledger lock, an unreadable file or a process that cannot be checked during one poll only delays the
+    turn (review 2026-12-08: they used to throw the waiter out of the queue with a traceback); any other refusal
+    from the queue ends the wait as a clean refusal."""
     import shared_claims
-    ticket = shared_claims.enqueue(owner, reason, os.getpid(), desktop, approved_at=approved_at)
+    try:
+        ticket = shared_claims.enqueue(owner, reason, os.getpid(), desktop, approved_at=approved_at)
+    except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
+        raise Refused("could not join the launch queue: {}".format(e))
     print(json.dumps({"queued": ticket}), flush=True)
     deadline = clock() + timeout_min * 60.0
     last = None
     try:
         while True:
-            state = shared_claims.take_turn(owner)
+            try:
+                state = shared_claims.take_turn(owner)
+            except shared_claims.Refused as e:
+                if not str(e).startswith("the ledger lock is busy"):
+                    raise Refused("the launch queue refused: {}".format(e))
+                state = {"turn": False, "waiting_for": "the ledger lock (busy)"}
+            except (shared_claims.Unknown, OSError, ValueError) as e:
+                state = {"turn": False, "waiting_for": "a check that could not run this time ({})".format(e)}
             if state.get("turn"):
                 print(json.dumps({"turn": state}), flush=True)
                 return state
@@ -1396,7 +1409,11 @@ def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, s
                 raise Refused("queue wait timed out after {} min ({}); ticket removed".format(timeout_min, last))
             sleep(poll)
     except BaseException:
-        shared_claims.dequeue(owner)
+        try:
+            shared_claims.dequeue(owner)
+        except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
+            print("WARNING: the queue ticket was not removed ({}); `python tools/shared_claims.py dequeue --owner {}`"
+                  .format(e, owner), file=sys.stderr)
         raise
 
 

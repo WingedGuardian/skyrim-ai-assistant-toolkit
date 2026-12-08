@@ -13419,3 +13419,24 @@ MUTATIONS.append(pytest.param(
     _SA + "test_an_update_off_windows_leaves_a_recorded_codex_out_and_succeeds",
     marks=pytest.mark.skipif(sys.platform == "win32", reason="off Windows only: Codex is not supported there"),
     id="r441-update-drops-codex-off-windows"))
+
+
+# 4.5.0: review of the recovered launch queue (2026-12-08).
+_LQ = "tests/test_launch_queue.py::"
+MUTATIONS += [pytest.param(path, anchor, replacement, _LQ + test, id="r450-" + name)
+              for path, anchor, replacement, test, name in [
+    ("tools/shared_claims.py", "            if ledger.value.get(slot) == owner:\n                # Already OWNER's",
+     "            if False:\n                # Already OWNER's",
+     "test_a_turn_keeps_a_claim_its_owner_already_held_so_the_run_never_releases_it", "turn-keeps-prior-claim"),
+    ("tools/shared_claims.py", "            if len(tickets) != len(ledger.value.get(QUEUE) or []):",
+     "            if True:", "test_a_waiting_poll_does_not_rewrite_the_ledger", "poll-no-rewrite"),
+    ("tools/vr-headless.py", '                if not str(e).startswith("the ledger lock is busy"):',
+     "                if True:", "test_a_busy_lock_during_a_poll_only_delays_the_turn", "busy-lock-waits"),
+    ("tools/devbench_own.py", "    if not isinstance(answered, int) or answered != int(pid):",
+     "    if answered is not None and answered != int(pid):",
+     "test_guard_refuses_a_health_answer_without_a_pid", "guard-needs-a-pid"),
+    ("tools/devbench_own.py", '    session = json.loads(path.read_text(encoding="utf-8")).get("session") or {}',
+     '    session = json.loads(path.read_text(encoding="utf-8"))',
+     "test_session_pid_reads_vr_headless_state_and_refuses_closed_or_foreign", "own-reads-session"),
+]]
+

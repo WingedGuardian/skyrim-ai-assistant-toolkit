@@ -122,16 +122,30 @@ def test_guard_refuses_other_game():
         dbo.guard(111, read=lambda: {"pid": 222})       # red if the guard compared nothing
 
 
-def test_session_pid_reads_manifest_and_refuses_restored_or_foreign(tmp_path):
-    m = tmp_path / "s1" / "manifest.json"; m.parent.mkdir()
-    man = {"creator_pid": 5, "processes": [{"ProcessName": "SkyrimVR", "Id": 4242}]}
-    m.write_text(json.dumps(man)); (tmp_path / "active.json").write_text(json.dumps({"manifest": str(m)}))
-    assert dbo.session_pid(sessions=tmp_path) == 4242
+def test_session_pid_reads_vr_headless_state_and_refuses_closed_or_foreign(tmp_path):
+    """The layout vr-headless.py itself writes (state.json, session.processes); review 2026-12-08: the recovered
+    tool read the Skyrim VR install's own session files, which the toolkit never writes."""
+    st = {"mode": "on", "session": {"creator_pid": 5, "processes": [{"ProcessName": "vrserver", "Id": 1},
+                                                                   {"ProcessName": "SkyrimVR", "Id": 4242}]}}
+    (tmp_path / "state.json").write_text(json.dumps(st))
+    assert dbo.session_pid(state_dir=tmp_path) == 4242
     with pytest.raises(dbo.NotYours):
-        dbo.session_pid(creator=6, sessions=tmp_path)
-    man["restored_at"] = "x"; m.write_text(json.dumps(man))
+        dbo.session_pid(creator=6, state_dir=tmp_path)
+    (tmp_path / "state.json").rename(tmp_path / "state-closed-1.json")         # `off` closes the state file
+    with pytest.raises(dbo.NotYours, match="no active"):
+        dbo.session_pid(state_dir=tmp_path)
+
+
+def test_session_pid_matches_the_state_the_launcher_writes():
+    """Pin the field names to vr-headless.py's own writer, so a rename there cannot strand this tool."""
+    src = (TOOLS / "vr-headless.py").read_text(encoding="utf-8")
+    assert '"creator_pid": os.getpid()' in src and '"processes": []' in src
+    assert 'state_dir() / "state.json"' in src
+
+
+def test_guard_refuses_a_health_answer_without_a_pid():
     with pytest.raises(dbo.NotYours):
-        dbo.session_pid(sessions=tmp_path)
+        dbo.guard(111, read=lambda: {"pid": None})
 
 
 def test_launcher_wait_for_turn_and_timeout(L, monkeypatch):
@@ -166,3 +180,69 @@ def test_cli_queue_flags_need_owner_and_queue(L, capsys):
     assert vrh.main(["run", "--hold", "--owner", "a", "--desktop", "background"]) == 2
     assert "--hold needs --queue" in capsys.readouterr().err
     assert sc.queue_status() == []          # nothing was enqueued by a refused command
+
+
+def _vrh():
+    spec = importlib.util.spec_from_file_location("vrh_q", TOOLS / "vr-headless.py")
+    vrh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(vrh)
+    return vrh
+
+
+def test_a_busy_lock_during_a_poll_only_delays_the_turn(L, monkeypatch):
+    """Review 2026-12-08: a busy ledger lock threw the waiter out of the queue with a traceback."""
+    vrh = _vrh()
+    monkeypatch.setattr(sc, "enqueue", lambda *a, **k: {"owner": "a"})
+    answers = [sc.Refused("the ledger lock is busy: x"), sc.Unknown("process list"), {"turn": True}]
+
+    def take(owner):
+        r = answers.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    monkeypatch.setattr(sc, "take_turn", take)
+    assert vrh.wait_for_turn("a", "background", "t", None, 5, sleep=lambda s: None)["turn"] is True
+
+
+def test_a_queue_refusal_is_a_clean_refusal_and_removes_the_ticket(L, monkeypatch):
+    vrh = _vrh()
+    removed = []
+    monkeypatch.setattr(sc, "enqueue", lambda *a, **k: {"owner": "a"})
+    monkeypatch.setattr(sc, "take_turn", lambda owner: (_ for _ in ()).throw(sc.Refused("a has no live ticket")))
+    monkeypatch.setattr(sc, "dequeue", lambda owner: removed.append(owner))
+    with pytest.raises(vrh.Refused, match="no live ticket"):
+        vrh.wait_for_turn("a", "background", "t", None, 5, sleep=lambda s: None)
+    assert removed == ["a"]
+
+
+def test_a_refused_enqueue_is_a_clean_refusal(L, monkeypatch):
+    vrh = _vrh()
+    monkeypatch.setattr(sc, "enqueue", lambda *a, **k: (_ for _ in ()).throw(sc.Refused("pinned elsewhere")))
+    with pytest.raises(vrh.Refused, match="could not join the launch queue: pinned elsewhere"):
+        vrh.wait_for_turn("a", "background", "t", None, 5)
+
+
+def test_a_turn_keeps_a_claim_its_owner_already_held_so_the_run_never_releases_it(L, monkeypatch):
+    """Review 2026-12-08: take_turn relabelled an earlier claim as "queued launch", and the run's cleanup released it."""
+    L.write_text('{"active_shared_config_owner": null, "active_live_test_owner": null}', encoding="utf-8")
+    sc.claim("active_shared_config_owner", "a", "config work", pid=ME)
+    sc.enqueue("a", "test", ME, "background", alive=live)
+    assert sc.take_turn("a", alive=live, games=lambda: [])["turn"] is True
+    ledger = sc.Ledger(L)
+    assert ledger.details("active_shared_config_owner")["reason"] == "config work"
+    assert ledger.details("active_live_test_owner")["reason"].startswith("queued launch")
+    vrh = _vrh()
+    monkeypatch.setattr(sc, "ledger_path", lambda *a: L)
+    vrh.release_queued_claims("a")
+    after = sc.Ledger(L).value
+    assert after["active_shared_config_owner"] == "a"          # red if the earlier claim was released
+    assert after["active_live_test_owner"] is None
+
+
+def test_a_waiting_poll_does_not_rewrite_the_ledger(L):
+    L.write_text('{"active_shared_config_owner": "other", "active_live_test_owner": null}', encoding="utf-8")
+    sc.enqueue("a", "test", ME, "background", alive=live)
+    before = L.read_bytes()
+    assert sc.take_turn("a", alive=live, games=lambda: [])["turn"] is False
+    assert L.read_bytes() == before                             # red if every poll saves
+
