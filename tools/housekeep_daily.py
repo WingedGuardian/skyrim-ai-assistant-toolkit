@@ -171,7 +171,8 @@ def write_alerts(doc, cfg):
 
 
 def run(cfg, dry=False, now=None) -> str:
-    """Plan, then (approved code only) apply within daily_minutes. Returns the one-line summary for the next session."""
+    """Plan, then (approved code only) apply within daily_minutes, counted from the end of planning (a plan longer
+    than the box once left every action deferred, day after day). Returns the one-line summary for the next session."""
     now = time.time() if now is None else now
     stamp = datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M")
     f(cfg, "STAMP").parent.mkdir(parents=True, exist_ok=True)
