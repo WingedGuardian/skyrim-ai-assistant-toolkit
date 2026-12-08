@@ -1302,6 +1302,35 @@ def refuse_foreign_claims(owner) -> None:
                       "`python tools/shared_claims.py status` and ask its owner".format("; ".join(held)))
 
 
+def require_held_turn(owner) -> None:
+    """With this machine's launch ledger pinned (shared_claims.machine_pin_path), a game starts only while `owner`
+    holds BOTH shared slots in THAT ledger: a queue turn (`run --queue`) or a claim made there. A run must never
+    start while the real ledger shows the install free (ported from the Skyrim VR install, 2026-12-03). No pin:
+    unchanged."""
+    import shared_claims as sc
+    pin = sc.machine_pin_path()
+    if not pin.exists():
+        return
+    try:
+        named = json.loads(pin.read_text(encoding="utf-8-sig")).get("ledger")
+    except (OSError, ValueError, AttributeError) as e:
+        raise Refused("the machine launch-ledger pin {} is unreadable ({}); not launching".format(pin, e))
+    if not isinstance(named, str) or not named.strip():
+        raise Refused("the machine launch-ledger pin {} names no ledger; not launching".format(pin))
+    ledger = Path(named.strip())
+    if not owner:
+        raise Refused("launching needs a turn in the shared queue: run with --queue --owner NAME (pinned ledger {})"
+                      .format(ledger))
+    try:
+        value = sc.Ledger(ledger).value
+    except (OSError, ValueError) as e:
+        raise Refused("the pinned launch ledger {} cannot be read ({}); not launching".format(ledger, e))
+    missing = [slot for slot in sc.SLOTS if value.get(slot) != owner]
+    if missing:
+        raise Refused("{} does not hold {} in the shared launch ledger {}; take a turn with --queue --owner {} "
+                      "(never a private ledger)".format(owner, ", ".join(missing), ledger, owner))
+
+
 def claim_live_test(owner):
     """`run` holds the live-test slot for its own process while it runs. Returns the owner it claimed for, or None
     when there is no ledger, or the slot was already this owner's (then that claim is only touched, never released)."""
@@ -1400,6 +1429,7 @@ def cmd_launch(desktop) -> dict:
     if st.get("session"):
         raise Refused("this headless session already launched once; `stop` it, then start a new one")
     refuse_foreign_claims(CLAIM_OWNER)
+    require_held_turn(CLAIM_OWNER)
     touch_claim(CLAIM_OWNER)
     if not p["loader"].is_file():
         raise Refused("no sksevr_loader.exe in {}: SKSE VR is required to launch the game".format(p["game"]))
@@ -1689,6 +1719,7 @@ def cmd_run(desktop, park=False, emu=False, force=False) -> int:
         raise Refused("`run` starts processes on a Windows desktop; this is not Windows")
     global CLAIM_OWNER
     refuse_foreign_claims(CLAIM_OWNER)    # before `on` changes anything
+    require_held_turn(CLAIM_OWNER)
     claimed = claim_live_test(CLAIM_OWNER)
     requested = CLAIM_OWNER
     CLAIM_OWNER = claimed or requested    # `launch` inside the run must accept the run's own claim
@@ -1794,7 +1825,7 @@ def cmd_status() -> int:
     return 0
 
 
-USAGE = ("usage: vr-headless {status | run --desktop background|current [--park] [--emu] [--force] [--owner NAME] | "
+USAGE = ("usage: vr-headless {status | run --desktop background|current [--park] [--emu] [--force] [--owner NAME] "
          "[--queue [--hold] [--approved-at T] [--reason R] [--queue-timeout MIN]] | on [--force] [--park] | "
          "launch --desktop background|current [--owner NAME] | stop | off [--skyrimnet-db restore|keep] | emu on|off}")
 

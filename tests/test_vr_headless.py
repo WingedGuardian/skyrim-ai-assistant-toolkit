@@ -1130,6 +1130,12 @@ def test_a_changed_controls_file_goes_back_even_after_a_steamvr_update(tree):
 
 # --------------------------------------------------------------------------- shared claims (tools/shared_claims.py)
 
+@pytest.fixture(autouse=True)
+def _no_machine_pin(tmp_path, monkeypatch):
+    """Never read this machine's real launch-ledger pin: a test that needs one writes its own (_pin)."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "no-pin-localappdata"))
+
+
 def _claims_ledger(tmp_path, monkeypatch, shared=None, live=None):
     path = tmp_path / "claims.json"
     path.write_text(json.dumps({"active_shared_config_owner": shared, "active_live_test_owner": live}, indent=1))
@@ -1219,3 +1225,68 @@ def test_run_never_releases_a_claim_its_owner_already_held(tmp_path, monkeypatch
     monkeypatch.setattr(mod, "CLAIM_OWNER", "souls")
     assert mod.cmd_run("background") == 0
     assert json.loads(path.read_text())["active_live_test_owner"] == "souls"
+
+
+# --------------------------------------------------------------------------- machine pin: a launch needs a held turn
+
+def _pin(tmp_path, monkeypatch, config=None, live=None, body=None):
+    import shared_claims
+    ledger, pin = tmp_path / "real.json", tmp_path / "pin" / "machine-ledger.json"
+    ledger.write_text(json.dumps({"active_shared_config_owner": config, "active_live_test_owner": live}))
+    pin.parent.mkdir(parents=True, exist_ok=True)
+    pin.write_text(body if body is not None else json.dumps({"ledger": str(ledger)}))
+    monkeypatch.setattr(shared_claims, "machine_pin_path", lambda: pin)
+
+
+def test_no_machine_pin_changes_nothing(tmp_path, monkeypatch):
+    mod = load()
+    import shared_claims
+    monkeypatch.setattr(shared_claims, "machine_pin_path", lambda: tmp_path / "absent.json")
+    mod.require_held_turn(None)
+
+
+def test_under_a_pin_no_owner_refuses(tmp_path, monkeypatch):
+    mod = load()
+    _pin(tmp_path, monkeypatch)
+    with pytest.raises(mod.Refused, match="--queue --owner"):
+        mod.require_held_turn(None)
+
+
+def test_under_a_pin_free_slots_are_not_a_turn(tmp_path, monkeypatch):
+    mod = load()
+    _pin(tmp_path, monkeypatch)
+    with pytest.raises(mod.Refused, match="does not hold"):
+        mod.require_held_turn("x4run")
+
+
+def test_under_a_pin_one_slot_is_not_enough(tmp_path, monkeypatch):
+    mod = load()
+    _pin(tmp_path, monkeypatch, config="x4run")
+    with pytest.raises(mod.Refused, match="active_live_test_owner"):
+        mod.require_held_turn("x4run")
+
+
+def test_under_a_pin_both_slots_held_may_launch(tmp_path, monkeypatch):
+    mod = load()
+    _pin(tmp_path, monkeypatch, config="bench", live="bench")
+    mod.require_held_turn("bench")
+
+
+def test_an_unreadable_pin_refuses(tmp_path, monkeypatch):
+    mod = load()
+    _pin(tmp_path, monkeypatch, body="{nope")
+    with pytest.raises(mod.Refused, match="unreadable"):
+        mod.require_held_turn("a")
+
+
+def test_run_without_a_turn_refuses_before_changing_anything_under_a_pin(tmp_path, monkeypatch):
+    mod = load()
+    _pin(tmp_path, monkeypatch)
+    monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "private.json"))   # a private ledger looks free
+    (tmp_path / "private.json").write_text(json.dumps({"active_shared_config_owner": None,
+                                                       "active_live_test_owner": None}))
+    monkeypatch.setattr(mod, "IS_WINDOWS", True)
+    monkeypatch.setattr(mod, "_run_session", lambda *a, **k: (_ for _ in ()).throw(AssertionError("ran")))
+    with pytest.raises(mod.Refused, match="--queue --owner"):
+        mod.cmd_run("background")
+

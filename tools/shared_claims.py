@@ -13,6 +13,10 @@ Another session may release someone else's claim ONLY when all of these hold (`s
   1. the recorded holding process, if one was recorded, is not running (same PID and start time);
   2. no game, VR or loader process is running;
   3. at least QUIET_MINUTES have passed since the claim's last activity.
+A PLAY claim (user ruling 2026-12-04) skips rule 3: `bind_play` hands a queue turn to the game its holder started
+for the USER to play. That session changes nothing that has to be restored, so its work ends when that game closes:
+once the bound game process has exited (same PID and start time) and no game, VR or loader runs, the claim is
+quiet-releasable at once.
 A claim with no details (written by an older tool: a name only) is `legacy-ask-owner` and is never released by age.
 So are details that another tool may have outdated: every write here stamps the file's `updated` field and records
 that stamp; when the file's `updated` no longer matches, some other writer changed the file since, and the details
@@ -28,6 +32,7 @@ A holder keeps its claim alive with `touch` (or a repeated `claim`); `check` onl
     python tools/shared_claims.py [--ledger FILE] check SLOT --owner NAME
     python tools/shared_claims.py [--ledger FILE] release SLOT --owner NAME
     python tools/shared_claims.py [--ledger FILE] release-stale SLOT --by NAME
+    python tools/shared_claims.py [--ledger FILE] bind-play --owner NAME --pid GAME_PID   (a user's play session)
     python tools/shared_claims.py [--ledger FILE] queue | dequeue --owner NAME   (launch queue; see take_turn)
 
 Which ledger: --ledger, else $SHARED_CLAIMS_LEDGER, else the `ledger = PATH` line of the machine-local
@@ -137,6 +142,29 @@ def _windows_start(pid: int):
         return stamp(created)
     finally:
         kernel32.CloseHandle(handle)
+
+
+def process_image(pid: int):
+    """The lower-case image name of a running PID (e.g. "x4.exe"), or None when it is not running. Unknown raises."""
+    if sys.platform != "win32":
+        try:
+            return Path("/proc/{}/comm".format(int(pid))).read_text().strip().casefold() or None
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise Unknown("process {} name could not be read: {}".format(pid, error)) from error
+    try:
+        result = subprocess.run(["tasklist", "/FI", "PID eq {}".format(int(pid)), "/FO", "CSV", "/NH"],
+                                capture_output=True, text=True, check=True, timeout=20,
+                                creationflags=CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Unknown("the name of process {} could not be read: {}".format(pid, error)) from error
+    import csv
+    import io
+    for row in csv.reader(io.StringIO(result.stdout)):
+        if len(row) >= 2 and row[1].strip() == str(int(pid)):
+            return row[0].casefold()
+    return None
 
 
 def process_alive(pid: int, start: str) -> bool:
@@ -397,6 +425,10 @@ def verdict(ledger: Ledger, slot: str, now=None, alive=process_alive, games=runn
         return dict(row, verdict="unknown", why=str(error))
     if running:
         return dict(row, verdict="live", why="game or VR running: " + ", ".join(running))
+    if details.get("kind") == "play" and pid is not None:
+        # A user's play session restores nothing afterwards: its game closing ends it (user ruling 2026-12-04).
+        return dict(row, verdict="quiet-releasable",
+                    why="the play session's game {} has closed and nothing is running".format(pid))
     if quiet < QUIET_MINUTES:
         return dict(row, verdict="live", why="last activity {:.1f} min ago (< {})".format(quiet, QUIET_MINUTES))
     return dict(row, verdict="quiet-releasable",
@@ -450,6 +482,44 @@ def touch(owner, path=None, now=None) -> list:
         for slot in held:
             ledger.details(slot)["last_activity"] = stamp(now)
         ledger.save(now)
+    return held
+
+
+def bind_play(owner, game_pid, path=None, now=None) -> list:
+    """Hand OWNER's queue turn to the game it started for the USER to play (user ruling 2026-12-04).
+
+    GAME_PID must be a running game process (its image is in GAME_IMAGES), never a launcher or stub.
+    OWNER must hold BOTH slots through details this module wrote (a queue turn or a claim). Each slot's holding
+    process becomes GAME_PID (with its start time) and its kind "play": the claim then lives exactly as long as that
+    game, and `verdict` makes it quiet-releasable as soon as the game has exited and nothing else runs, with no
+    quiet period. Refuses a game process that is not running. Only for a play session: a test that must restore
+    something after the game closes keeps its ordinary claim."""
+    owner = _owner_name(owner)
+    ledger_file = write_ledger_path(path)
+    now = now or now_utc()
+    start = process_start(int(game_pid))
+    if start is None:
+        raise Refused("the game process {} is not running".format(game_pid))
+    image = process_image(int(game_pid))
+    if image not in GAME_IMAGES:
+        # A launcher or stub that exits before the game appears would leave nothing running for a moment, and the
+        # turn would read as releasable before the game started (Skyrim review 2026-12-04). Bind the game itself.
+        raise Refused("process {} is {!r}, not a game process ({}); bind the game once it is running".format(
+            game_pid, image, ", ".join(GAME_IMAGES)))
+    with _Lock(lock_path(ledger_file)):
+        ledger = Ledger(ledger_file)
+        held = [slot for slot in SLOTS if ledger.value.get(slot) == owner and (ledger.details(slot) or {}).get(
+            "owner") == owner]
+        if held != list(SLOTS):
+            raise Refused("{} must hold both slots to bind a play session; {}".format(
+                owner, _taken_message(ledger, None, owner) if not held else "it holds only " + ", ".join(held)))
+        for slot in SLOTS:
+            row = ledger.details(slot)
+            row.update(kind="play", pid=int(game_pid), pid_start=start, last_activity=stamp(now),
+                       reason="play session: " + str(row.get("reason")))
+        ledger.save(now)
+        _log(ledger_file, {"at": stamp(now), "event": "bind-play", "owner": owner, "pid": int(game_pid),
+                           "pid_start": start})
     return held
 
 
@@ -670,6 +740,9 @@ def main(argv=None) -> int:
     p = sub.add_parser("release-stale")
     p.add_argument("slot", choices=SLOTS)
     p.add_argument("--by", required=True)
+    p = sub.add_parser("bind-play", help="hand both slots to the game a user's play session started")
+    p.add_argument("--owner", required=True)
+    p.add_argument("--pid", type=int, required=True, help="the game process the play session started")
     sub.add_parser("queue", help="list the launch queue (dead tickets are not shown)")
     p = sub.add_parser("dequeue")
     p.add_argument("--owner", required=True)
@@ -692,6 +765,8 @@ def main(argv=None) -> int:
             result = check(args.slot, args.owner, args.ledger)
         elif args.command == "release":
             result = release(args.slot, args.owner, args.ledger)
+        elif args.command == "bind-play":
+            result = bind_play(args.owner, args.pid, args.ledger)
         else:
             result = release_stale(args.slot, args.by, args.ledger)
     except Refused as error:

@@ -53,6 +53,16 @@ Before every game launch or restart you start, on any runtime (VR, SE, AE) and i
 A retry needs fresh approval, with one exception, a **safe retry**: rerun an approved run at once and report afterwards when it failed fast with no collateral damage (nothing left running, saves verified unchanged, swapped files restored, claims released), its cause is found and fixed, due diligence shows the rerun is safe, and it is the same run (game, runtime, mode, desktop, profile/save). One retry per diagnosed cause, within the same session (its desktop choice stands for that retry only); ask
 again if the cause or state is unclear or anything material changed.
 
+**Every launch goes through the shared launch queue** (`tools/shared_claims.py`), so two sessions, or a Skyrim and
+an X4 session on one machine, never start a game over each other: `bash tools/vr-headless.sh run --desktop <choice>
+--owner <your session name> --queue [--approved-at <when the user approved>]`. It waits its turn, claims both
+shared slots for that owner, runs, and releases them afterwards. A slot held by another owner is a live claim:
+never clear it; `python tools/shared_claims.py status` shows who holds it, and `release-stale` frees one only when it
+reports `quiet-releasable`. With a machine pin (one ledger for the whole machine), `run` and `launch` refuse without a
+held turn. A user's own play session hands its turn to the game with `shared_claims.py bind-play --owner NAME --pid
+GAME_PID`, which frees as soon as that game closes. Drive DevBench through `python tools/devbench_own.py call ...
+--pid <your game>` from any helper that could outlive its run, so it never acts on another session's game.
+
 **Headless Skyrim VR (no headset): `bash tools/vr-headless.sh run --desktop <choice> [--park]`.**
 **Before every session ask the user: this desktop (`current`) or a private background desktop
 (`background`)?** Wait for the answer; never reuse the last one. Neither choice may touch their

@@ -112,6 +112,10 @@ CORE_REQUIRED = (
     "tools/bench-vr.py",
     "tools/vr-headless.sh",
     "tools/vr-headless.py",
+    "tools/shared_claims.py",         # v4.5.0: the launch queue and shared claims every launcher checks
+    "tools/devbench_own.py",
+    "tools/game_snapshot.py",
+    "tools/resaverhelper.py",
     "tools/skyrimnet_db_guard.py",
     "tools/vr_background_desktop.py",
     "tools/vr-emu-driver/fetch.py",

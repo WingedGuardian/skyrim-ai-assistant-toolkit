@@ -1,5 +1,30 @@
 # Changelog
 
+## v4.5.0 — unreleased
+
+Work finished in November that never reached a release (found 2026-12-08), brought up to date:
+- **Launch queue and shared claims.** `vr-headless run --owner NAME --queue` waits for its turn in a shared queue
+  (`tools/shared_claims.py`), claims both shared slots (shared configuration and live test) for that owner, and
+  releases them after the run. Launches refuse while another owner holds a slot. Claims record their holder process
+  and last activity, so a claim whose holder is gone and has been quiet for 30 minutes can be released by
+  `release-stale`, and nothing else can. X4 and flat Skyrim (SE/AE) count as running games. With a machine pin (one
+  ledger for the whole machine), the queue refuses any other ledger and `run`/`launch` refuse without a held turn.
+  `--hold` keeps the turn for a launch the user reconfirms. A user's play session hands its turn to the game
+  (`bind-play`) and frees as soon as that game closes.
+- **DevBench only acts on your own game.** `tools/devbench_own.py` checks that the game answering DevBench is the
+  one your session launched before every call, so a leftover helper cannot drive another session's game.
+- **DevBench safety gate.** `devbench-cli.sh` exec/call/notify/tool refuse (exit 4) while the game is loading,
+  saving, paused, busy, behind a blocking menu or in a kill move; reads are not gated; `--force` overrides.
+- **Game snapshots:** `tools/game_snapshot.py` captures the loaded character (player, inventory, quests, effects)
+  read-only and compares two captures; the mod-update check takes one before and after each wave.
+- **ReSaverHelper client:** `tools/resaverhelper.py` reads quests, followers and options in the running game through
+  ReSaver Plus's SKSE plugin; commands that change the game need `--apply`, and saving or transplanting is refused.
+- **quest-doctor skill:** why a quest is stuck, will not start or shows no objective, from the plugins' definition
+  compared with the running game's state. Diagnoses first; never applies a fix unasked.
+- **SkyLink AI** setup notes (`docs/skylink.md`): registration for this folder only and turning off its save and
+  load tools.
+- Housekeep's time box starts after planning, and its "code changed" note is no longer stale.
+
 ## v4.4.4 — unreleased
 
 - **Updating from 4.3.0 keeps your install's agents.** 4.3.0's update steps finish with your agent running
