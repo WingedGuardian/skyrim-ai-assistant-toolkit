@@ -209,7 +209,7 @@ def test_a_queue_refusal_is_a_clean_refusal_and_removes_the_ticket(L, monkeypatc
     removed = []
     monkeypatch.setattr(sc, "enqueue", lambda *a, **k: {"owner": "a"})
     monkeypatch.setattr(sc, "take_turn", lambda owner: (_ for _ in ()).throw(sc.Refused("a has no live ticket")))
-    monkeypatch.setattr(sc, "dequeue", lambda owner: removed.append(owner))
+    monkeypatch.setattr(sc, "dequeue", lambda owner, **kw: removed.append(owner))
     with pytest.raises(vrh.Refused, match="no live ticket"):
         vrh.wait_for_turn("a", "background", "t", None, 5, sleep=lambda s: None)
     assert removed == ["a"]
@@ -246,3 +246,111 @@ def test_a_waiting_poll_does_not_rewrite_the_ledger(L):
     assert sc.take_turn("a", alive=live, games=lambda: [])["turn"] is False
     assert L.read_bytes() == before                             # red if every poll saves
 
+
+
+# --------------------------------------------------------------------------- review 2026-12-08, part A #4 #6 #8 #10
+
+PARENT = os.getppid()
+
+
+def test_a_second_process_cannot_share_an_owners_ticket(L):
+    sc.enqueue("a", "test", ME, "background", alive=live)
+    assert sc.enqueue("a", "test", ME, "background", alive=live)["pid"] == ME     # same process: re-entrant
+    with pytest.raises(sc.Refused, match="already queued by process"):
+        sc.enqueue("a", "test", PARENT, "background", alive=live)
+
+
+def test_a_waiter_cleaning_up_removes_only_its_own_ticket(L):
+    sc.enqueue("a", "test", PARENT, "background", alive=live)
+    assert sc.dequeue("a", alive=live, pid=ME)["removed"] == 0      # another process's ticket stays
+    assert [t["owner"] for t in sc.queue_status(alive=live)] == ["a"]
+    assert sc.dequeue("a", alive=live)["removed"] == 1              # the CLI (a person cancelling) removes it
+
+
+def test_wait_for_turn_dequeues_by_its_own_pid(L, monkeypatch):
+    vrh = _vrh()
+    seen = {}
+    monkeypatch.setattr(sc, "take_turn", lambda owner: (_ for _ in ()).throw(KeyboardInterrupt()))
+    real = sc.dequeue
+    monkeypatch.setattr(sc, "dequeue", lambda owner, **kw: seen.update(kw) or real(owner, **kw))
+    with pytest.raises(KeyboardInterrupt):
+        vrh.wait_for_turn("a", "background", "r", None, 1, sleep=lambda s: None)
+    assert seen.get("pid") == ME
+
+
+def test_claims_of_a_run_go_to_the_pinned_ledger(L, tmp_path, monkeypatch):
+    real = tmp_path / "the-real-ledger.json"
+    real.write_text('{"active_shared_config_owner": "a", "active_live_test_owner": null}', encoding="utf-8")
+    L.write_text('{"active_shared_config_owner": null, "active_live_test_owner": null}', encoding="utf-8")
+    _pin(real)
+    vrh = _vrh()
+    monkeypatch.setenv("SHARED_CLAIMS_LOCK", str(tmp_path / "real.lock"))
+    assert vrh.claim_live_test("a") == "a"
+    assert sc.Ledger(real).value["active_live_test_owner"] == "a"   # red if it claimed in $SHARED_CLAIMS_LEDGER
+    assert sc.Ledger(L).value["active_live_test_owner"] is None
+    vrh.release_live_test("a")
+    assert sc.Ledger(real).value["active_live_test_owner"] is None
+
+
+def test_touch_without_a_ledger_leaves_no_lock_file(tmp_path, monkeypatch):
+    led = tmp_path / "none.json"
+    monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(led))
+    monkeypatch.delenv("SHARED_CLAIMS_LOCK", raising=False)
+    vrh = _vrh()
+    vrh.touch_claim("a")
+    assert list(tmp_path.glob("none*")) == []
+
+
+def test_a_failed_restore_keeps_the_runs_claims(L, monkeypatch):
+    L.write_text('{"active_shared_config_owner": null, "active_live_test_owner": null}', encoding="utf-8")
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "IS_WINDOWS", True)
+    states = iter([None, {"mode": "on", "session": {"processes": []}}])
+    monkeypatch.setattr(vrh, "load_state", lambda: next(states))
+
+    def session(desktop, **_):
+        raise vrh.Refused("restore did not verify")
+    monkeypatch.setattr(vrh, "_run_session", session)
+    with pytest.raises(vrh.Refused):
+        vrh.cmd_run("background")
+    assert sc.Ledger(L).value["active_live_test_owner"] == "vr-headless"   # red if released on a half-restored install
+    assert vrh.RESTORE_UNFINISHED is True
+
+
+def test_a_run_refused_before_changing_anything_still_releases(L, monkeypatch):
+    L.write_text('{"active_shared_config_owner": null, "active_live_test_owner": null}', encoding="utf-8")
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "IS_WINDOWS", True)
+    prepared = {"mode": "on", "since": "x"}
+    monkeypatch.setattr(vrh, "load_state", lambda: dict(prepared))   # an `on` made before the run, unchanged
+    monkeypatch.setattr(vrh, "_run_session", lambda desktop, **_: (_ for _ in ()).throw(vrh.Refused("early")))
+    with pytest.raises(vrh.Refused):
+        vrh.cmd_run("background")
+    assert sc.Ledger(L).value["active_live_test_owner"] is None
+    assert vrh.RESTORE_UNFINISHED is False
+
+
+def test_main_keeps_a_queued_turn_when_restore_is_unfinished(L, monkeypatch):
+    vrh = _vrh()
+    released = []
+    monkeypatch.setattr(vrh, "wait_for_turn", lambda *a, **k: {"turn": True})
+    monkeypatch.setattr(vrh, "release_queued_claims", lambda owner: released.append(owner))
+
+    def run(desktop, **_):
+        vrh.RESTORE_UNFINISHED = True
+        return 3
+    monkeypatch.setattr(vrh, "cmd_run", run)
+    assert vrh.main(["run", "--owner", "a", "--queue", "--desktop", "background"]) == 3
+    assert released == []                                            # red if the turn is handed on
+    monkeypatch.setattr(vrh, "cmd_run", lambda desktop, **_: 0)
+    vrh.RESTORE_UNFINISHED = False
+    assert vrh.main(["run", "--owner", "a", "--queue", "--desktop", "background"]) == 0
+    assert released == ["a"]
+
+
+def test_hold_prints_the_full_rerun_command_and_exits_10(L, monkeypatch, capsys):
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "wait_for_turn", lambda *a, **k: {"turn": True})
+    assert vrh.main(["run", "--owner", "a", "--queue", "--hold", "--desktop", "background"]) == 10
+    out = capsys.readouterr().out
+    assert "--desktop background --owner a" in out

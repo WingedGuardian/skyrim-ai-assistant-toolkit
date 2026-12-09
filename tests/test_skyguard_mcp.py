@@ -562,3 +562,13 @@ def test_an_empty_documents_variable_is_not_read_relative_to_the_cwd(tmp_path, m
     monkeypatch.chdir(tmp_path)
     env = {"USERPROFILE": "", "OneDrive": ""}
     assert save_exists("Existing", paths.roots("C:/t11/x", "", {}), env) is None
+
+
+@pytest.mark.parametrize("command", [
+    "bash tools/devbench-cli.sh tool --force console '{\"action\":\"exec\",\"command\":\"smp reset\"}'",
+    "bash tools/devbench-cli.sh exec --force smp reset",
+    "bash tools/devbench-cli.sh call --force Debug ExecuteCommand '[\"smp reset\"]'",
+])
+def test_the_safety_gate_override_does_not_hide_the_call(command):
+    # review 2026-12-08: `--force` sits where the guard read the tool name, so `tool --force console ...` was allowed
+    assert shell(command)[1] == {"S-DEVBENCH-CRASH"}, command

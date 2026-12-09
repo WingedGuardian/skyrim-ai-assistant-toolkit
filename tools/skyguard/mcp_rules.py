@@ -510,9 +510,11 @@ def _unreadable_names_reset(text) -> bool:
 
 
 def _cli_call(e, text: str) -> list:
-    argv = e.argv
+    argv = list(e.argv)
     if not argv:
         return []
+    if len(argv) > 1 and argv[1] == "--force":           # devbench-cli.sh <cmd> --force ...: the safety-gate override,
+        del argv[1]                                      # not an argument (review 2026-12-08: it hid `smp reset`)
     if argv[0] == "exec" and len(argv) > 1:
         return [("console", {"action": "exec", "command": " ".join(argv[1:])})]
     if argv[0] == "call" and len(argv) > 2:                  # call <Script> <Function> [argsJson]: the papyrus tool

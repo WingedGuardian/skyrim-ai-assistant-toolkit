@@ -7,9 +7,12 @@ Work finished in November that never reached a release (found 2026-12-08), broug
   (`tools/shared_claims.py`), claims both shared slots (shared configuration and live test) for that owner, and
   releases them after the run. Launches refuse while another owner holds a slot. Claims record their holder process
   and last activity, so a claim whose holder is gone and has been quiet for 30 minutes can be released by
-  `release-stale`, and nothing else can. X4 and flat Skyrim (SE/AE) count as running games. With a machine pin (one
-  ledger for the whole machine), the queue refuses any other ledger and `run`/`launch` refuse without a held turn.
-  `--hold` keeps the turn for a launch the user reconfirms. A user's play session hands its turn to the game
+  `release-stale`, and nothing else can. While a run waits in the queue, X4 and flat Skyrim (SE/AE) count as
+  running games too. With a machine pin (one ledger for the whole machine), the queue refuses any other ledger,
+  `run`/`launch` refuse without a held turn, and their claims go to the pinned ledger. `--hold` stops at the turn
+  (exit 10) for a launch the user reconfirms; the turn is then bound to the process that exited, so another session
+  may release it after 30 quiet minutes. When a run's restoration fails, its claims and turn are kept until `off`
+  succeeds. One owner name has one ticket: a second process under the same name is refused. A user's play session hands its turn to the game
   (`bind-play`) and frees as soon as that game closes.
 - **DevBench only acts on your own game.** `tools/devbench_own.py` checks that the game answering DevBench is the
   one your session launched before every call, so a leftover helper cannot drive another session's game.

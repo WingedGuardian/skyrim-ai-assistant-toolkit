@@ -625,7 +625,9 @@ def _save_queue(ledger: Ledger, tickets: list) -> None:
 
 def enqueue(owner, reason, pid, desktop, approved_at=None, session=None, path=None, now=None,
             alive=process_alive) -> dict:
-    """Add a ticket for OWNER bound to process PID (re-entrant: an owner's existing live ticket is returned)."""
+    """Add a ticket for OWNER bound to process PID (re-entrant for the same process: its live ticket is returned).
+    A live ticket of OWNER held by ANOTHER process refuses: sharing it would hand that process's turn, bound to its
+    pid, to this one, and either one's exit would remove the other's place (review 2026-12-08)."""
     owner = _owner_name(owner)
     ledger_file = write_ledger_path(path)
     now = now or now_utc()
@@ -637,6 +639,9 @@ def enqueue(owner, reason, pid, desktop, approved_at=None, session=None, path=No
         tickets = _queue(ledger, alive)
         for position, ticket in enumerate(tickets):
             if ticket["owner"] == owner:
+                if int(ticket["pid"]) != int(pid):
+                    raise Refused("{!r} is already queued by process {} (ticket {}); give this run its own owner "
+                                  "name".format(owner, ticket["pid"], ticket["ticket"]))
                 _save_queue(ledger, tickets)
                 ledger.save(now)
                 return dict(ticket, position=position + 1, of=len(tickets))
@@ -650,14 +655,16 @@ def enqueue(owner, reason, pid, desktop, approved_at=None, session=None, path=No
     return dict(ticket, position=len(tickets), of=len(tickets))
 
 
-def dequeue(owner, path=None, now=None, alive=process_alive) -> dict:
-    """Remove OWNER's ticket (a no-op when it has none)."""
+def dequeue(owner, path=None, now=None, alive=process_alive, pid=None) -> dict:
+    """Remove OWNER's ticket (a no-op when it has none). With PID, only a ticket bound to that process: a waiter
+    cleaning up after itself never removes a ticket another process holds (review 2026-12-08). The CLI (a person
+    cancelling a queued run) removes it whichever process holds it."""
     ledger_file = write_ledger_path(path)
     now = now or now_utc()
     with _Lock(lock_path(ledger_file)):
         ledger = Ledger(ledger_file)
         tickets = _queue(ledger, alive)
-        left = [t for t in tickets if t["owner"] != owner]
+        left = [t for t in tickets if t["owner"] != owner or (pid is not None and int(t["pid"]) != int(pid))]
         _save_queue(ledger, left)
         ledger.save(now)
         if len(left) != len(tickets):

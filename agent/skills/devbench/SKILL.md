@@ -55,7 +55,9 @@ again if the cause or state is unclear or anything material changed.
 **Every launch goes through the shared launch queue** (`tools/shared_claims.py`), so two sessions, or a Skyrim and
 an X4 session on one machine, never start a game over each other: `bash tools/vr-headless.sh run --desktop <choice>
 --owner <your session name> --queue [--approved-at <when the user approved>]`. It waits its turn, claims both
-shared slots for that owner, runs, and releases them afterwards. A slot held by another owner is a live claim:
+shared slots for that owner, runs, and releases them afterwards (kept if restoration fails, until `off` succeeds).
+To reconfirm a delayed launch, add `--hold`: it stops at the turn with exit 10; after the user confirms, run the same
+command without `--queue --hold` within 30 minutes. A slot held by another owner is a live claim:
 never clear it; `python tools/shared_claims.py status` shows who holds it, and `release-stale` frees one only when it
 reports `quiet-releasable`. With a machine pin (one ledger for the whole machine), `run` and `launch` refuse without a
 held turn. A user's own play session hands its turn to the game with `shared_claims.py bind-play --owner NAME --pid

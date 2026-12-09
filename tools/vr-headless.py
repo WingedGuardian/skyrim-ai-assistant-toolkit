@@ -23,10 +23,13 @@ fully detached (stdin/stdout/stderr closed or redirected to a file), or the call
 Shared claims (tools/shared_claims.py): `run` and `launch` refuse while a shared slot in the claims ledger is held by
 anyone but `--owner NAME` (no `--owner`: any held slot refuses). `run ... --owner NAME --queue` waits in the shared launch
 queue (tools/shared_claims.py) for its turn instead of refusing; `--hold` stops at the turn (exit 10) so the agent
-can reconfirm the launch with the user first. DevBench callers: tools/devbench_own.py refuses another session's game. A configured ledger that is missing or unreadable
+can reconfirm the launch with the user first, then runs the same command without `--queue --hold` (same `--owner`).
+The held turn is bound to the process that exited, so after 30 quiet minutes another session may release it.
+While waiting, X4 and flat Skyrim count as running games (shared_claims.running_games); a run without `--queue` checks
+only for Skyrim VR and SteamVR. DevBench callers: tools/devbench_own.py refuses another session's game. A configured ledger that is missing or unreadable
 refuses too; with none configured the launch goes ahead and says it is not coordinated. `run` then holds the
 live-test slot for its own process (as NAME, default `vr-headless`) until restoration has finished, unless NAME
-already holds it. It records activity at launch and again when the game exits, so the quiet period that lets another
+already holds it; when restoration fails, the run's claims (and a queued turn) are kept until `off` succeeds. It records activity at launch and again when the game exits, so the quiet period that lets another
 session release a forgotten claim starts only after the game has stopped.
 
 What `on` changes, and nothing else:
@@ -1280,12 +1283,36 @@ def refuse_reused_db_session(st) -> None:
 CLAIM_OWNER = None   # `--owner NAME`: the shared-claims owner this run works under (tools/shared_claims.py)
 
 
+def pinned_ledger():
+    """The ledger this machine's pin names, or None without a pin. Refused when the pin cannot be read."""
+    import shared_claims as sc
+    pin = sc.machine_pin_path()
+    if not pin.exists():
+        return None
+    try:
+        named = json.loads(pin.read_text(encoding="utf-8-sig")).get("ledger")
+    except (OSError, ValueError, AttributeError) as e:
+        raise Refused("the machine launch-ledger pin {} is unreadable ({}); not launching".format(pin, e))
+    if not isinstance(named, str) or not named.strip():
+        raise Refused("the machine launch-ledger pin {} names no ledger; not launching".format(pin))
+    return Path(named.strip())
+
+
+def launch_ledger():
+    """(path, configured): the pinned ledger when this machine has a pin, so every claim `run` makes, touches or
+    releases lands where require_held_turn looks (review 2026-12-08: they went to $SHARED_CLAIMS_LEDGER or a conf
+    file instead); otherwise shared_claims' own choice."""
+    import shared_claims
+    pinned = pinned_ledger()
+    return (pinned, True) if pinned is not None else shared_claims.resolve_ledger()
+
+
 def refuse_foreign_claims(owner) -> None:
     """Refuse while a shared slot is held by anyone but `owner`. A configured ledger that is missing or unreadable
     refuses: it proves nothing. With no ledger configured at all, say that the launch is not coordinated."""
     import shared_claims
     try:
-        ledger, configured = shared_claims.resolve_ledger()
+        ledger, configured = launch_ledger()
         if not ledger.exists():
             if configured:
                 raise Refused("the configured shared-claims ledger {} does not exist; not launching".format(ledger))
@@ -1308,16 +1335,9 @@ def require_held_turn(owner) -> None:
     start while the real ledger shows the install free (ported from the Skyrim VR install, 2026-12-03). No pin:
     unchanged."""
     import shared_claims as sc
-    pin = sc.machine_pin_path()
-    if not pin.exists():
+    ledger = pinned_ledger()
+    if ledger is None:
         return
-    try:
-        named = json.loads(pin.read_text(encoding="utf-8-sig")).get("ledger")
-    except (OSError, ValueError, AttributeError) as e:
-        raise Refused("the machine launch-ledger pin {} is unreadable ({}); not launching".format(pin, e))
-    if not isinstance(named, str) or not named.strip():
-        raise Refused("the machine launch-ledger pin {} names no ledger; not launching".format(pin))
-    ledger = Path(named.strip())
     if not owner:
         raise Refused("launching needs a turn in the shared queue: run with --queue --owner NAME (pinned ledger {})"
                       .format(ledger))
@@ -1335,7 +1355,7 @@ def claim_live_test(owner):
     """`run` holds the live-test slot for its own process while it runs. Returns the owner it claimed for, or None
     when there is no ledger, or the slot was already this owner's (then that claim is only touched, never released)."""
     import shared_claims
-    ledger, configured = shared_claims.resolve_ledger()
+    ledger, configured = launch_ledger()
     if not configured and not ledger.exists():
         return None
     name = owner or "vr-headless"
@@ -1344,7 +1364,8 @@ def claim_live_test(owner):
         if shared_claims.Ledger(ledger).value.get(slot) == name:
             touch_claim(name)
             return None
-        shared_claims.claim(slot, name, "vr-headless run", pid=os.getpid(), also_free=shared_claims.SLOTS)
+        shared_claims.claim(slot, name, "vr-headless run", pid=os.getpid(), also_free=shared_claims.SLOTS,
+                            path=str(ledger))
     except shared_claims.Refused as e:
         raise Refused("cannot claim the live-test slot: {}".format(e))
     except (OSError, ValueError, shared_claims.Unknown) as e:
@@ -1352,13 +1373,37 @@ def claim_live_test(owner):
     return name
 
 
+RESTORE_UNFINISHED = False
+
+
+def restoration_unfinished(before) -> bool:
+    """True when this run left a headless state behind that was not there (or not like this) before it started:
+    restoration failed, or ownership could not be proved. A run refused before it changed anything leaves `before`
+    as it was. Review finding 2026-12-08: the claims used to be released anyway, so another session could take its
+    turn on a half-restored install."""
+    global RESTORE_UNFINISHED
+    try:
+        after = load_state()
+    except (OSError, ValueError):
+        after = {"unreadable": True}
+    RESTORE_UNFINISHED = bool(after) and after != before
+    return RESTORE_UNFINISHED
+
+
+def keep_claims_for_restore(owner) -> None:
+    print("WARNING: restoration has not finished, so {}'s claims are KEPT: no other session may launch on a "
+          "half-restored install. Finish with `python tools/vr-headless.py off` (or `stop`), then release each slot it holds with "
+          "`python tools/shared_claims.py release SLOT --owner {}`".format(owner or "this run", owner or "NAME"),
+          file=sys.stderr)
+
+
 def release_live_test(name) -> None:
     if not name:
         return
     import shared_claims
     try:
-        shared_claims.release(shared_claims.SLOTS[1], name)
-    except (shared_claims.Refused, OSError, ValueError) as e:
+        shared_claims.release(shared_claims.SLOTS[1], name, path=str(launch_ledger()[0]))
+    except (Refused, shared_claims.Refused, OSError, ValueError) as e:
         print("WARNING: the live-test slot was not released ({}); release it with tools/shared_claims.py".format(e),
               file=sys.stderr)
 
@@ -1369,8 +1414,11 @@ def touch_claim(owner) -> None:
         return
     import shared_claims
     try:
-        shared_claims.touch(owner)
-    except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
+        ledger = launch_ledger()[0]
+        if not ledger.exists():           # no ledger: nothing to touch, and no lock file left beside nothing
+            return
+        shared_claims.touch(owner, path=str(ledger))
+    except (Refused, shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
         print("note: claim activity not recorded: {}".format(e), file=sys.stderr)
 
 
@@ -1410,7 +1458,7 @@ def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, s
             sleep(poll)
     except BaseException:
         try:
-            shared_claims.dequeue(owner)
+            shared_claims.dequeue(owner, pid=os.getpid())
         except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
             print("WARNING: the queue ticket was not removed ({}); `python tools/shared_claims.py dequeue --owner {}`"
                   .format(e, owner), file=sys.stderr)
@@ -1423,11 +1471,12 @@ def release_queued_claims(owner) -> None:
         return
     import shared_claims
     try:
-        ledger = shared_claims.Ledger(shared_claims.ledger_path())
+        path = shared_claims.write_ledger_path()      # where the turn was taken (the pinned ledger under a pin)
+        ledger = shared_claims.Ledger(path)
         for slot in shared_claims.SLOTS:
             details = ledger.details(slot) or {}
             if ledger.value.get(slot) == owner and str(details.get("reason", "")).startswith("queued launch"):
-                shared_claims.release(slot, owner)
+                shared_claims.release(slot, owner, path=str(path))
     except (shared_claims.Refused, OSError, ValueError) as e:
         print("WARNING: queued claims not released ({}); release them with tools/shared_claims.py".format(e),
               file=sys.stderr)
@@ -1740,11 +1789,15 @@ def cmd_run(desktop, park=False, emu=False, force=False) -> int:
     claimed = claim_live_test(CLAIM_OWNER)
     requested = CLAIM_OWNER
     CLAIM_OWNER = claimed or requested    # `launch` inside the run must accept the run's own claim
+    before = load_state()
     try:
         return _run_session(desktop, park=park, emu=emu, force=force)
     finally:
         CLAIM_OWNER = requested
-        release_live_test(claimed)
+        if restoration_unfinished(before):
+            keep_claims_for_restore(claimed or requested)
+        else:
+            release_live_test(claimed)
 
 
 def _run_session(desktop, park=False, emu=False, force=False) -> int:
@@ -1897,13 +1950,15 @@ def main(argv) -> int:
                 if queue:
                     wait_for_turn(CLAIM_OWNER, desktop, queue["reason"], queue["approved_at"], queue["timeout"])
                     if queue["hold"]:
-                        print(json.dumps({"held": True, "next": "reconfirm with the user, then run --owner {} "
-                                          "(same owner)".format(CLAIM_OWNER)}))
+                        print(json.dumps({"held": True, "exit": 10, "next": "reconfirm with the user, then run "
+                                          "--desktop {} --owner {} (same owner, without --queue/--hold) within 30 "
+                                          "minutes".format(desktop, CLAIM_OWNER)}))
                         return 10
                 try:
                     return cmd_run(desktop, park="--park" in flags, emu="--emu" in flags, force="--force" in flags)
                 finally:                  # also covers the reconfirmed run after `--queue --hold`
-                    release_queued_claims(CLAIM_OWNER)
+                    if not RESTORE_UNFINISHED:    # an unfinished restore keeps the turn (cmd_run said so)
+                        release_queued_claims(CLAIM_OWNER)
     except Refused as e:
         print("ERROR: {}".format(e), file=sys.stderr)
         return 2
