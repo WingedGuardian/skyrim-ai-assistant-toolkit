@@ -20,9 +20,10 @@
   until it is retried; they cannot be released by age. A test file that keeps failing to restore (in use, access
   denied) can be given up on the user's word with `shared_claims.py restore --owner NAME --give-up`; it is left as it
   is and reported. While the test runs it shows as live (restore pending), and
-  other sessions cannot restore it mid-test. `shared_claims.py status`, `seal` and `restore` read the machine's queue
-  ledger by default. `--hold` (exit 10, for a launch the user reconfirms) prints the exact next command, and how to
-  restore and release if the user declines.
+  other sessions cannot restore it mid-test. Every `shared_claims.py` command (claim, check, release, release-stale,
+  touch, status, seal, restore) reads the machine's queue ledger by default. `--hold` (exit 10, for a launch the user
+  reconfirms) prints the next command to run (the preparation steps first when the emulator driver still needs
+  them), and how to restore and release if the user declines.
 - **vr-headless cleanup keeps other sessions' edits.** `on` records the starting state in a journal after the queue
   turn is taken; the launcher checks it against the live files before SteamVR starts and again before Skyrim starts.
   `off` puts back what the test changed and leaves independent edits live (it no longer restores byte for byte, and
@@ -35,7 +36,8 @@
 - **New guard rules.** S-LAUNCH-OUTSIDE-QUEUE refuses a command that itself starts Skyrim, an SKSE loader or SteamVR;
   its message names the route for each runtime (Skyrim VR: `vr-headless --queue`; SE/AE: the user starts the game).
   W-/S-GAME-FILE-HELD refuse agent edits to a file a running test listed with `--game-file`, until its restore. Both
-  fail open with an audit line if their own check breaks. Known gaps are listed in `docs/guard-coverage.md`.
+  fail open with an audit line if their own check breaks. The launch guard also judges command substitutions
+  (`$(...)`, backticks), including inside double quotes. Known gaps are listed in `docs/guard-coverage.md`.
   `tools/shared_claims.py` is now guard code, so an update that changes it asks for your guard approval.
 - **DevBench calls that only act on your own game.** `tools/devbench_own.py call ... --pid <your game>` checks,
   before each call, that the game answering DevBench is the one your session launched, so a helper that outlives its
@@ -64,7 +66,7 @@
   SE/AE you start the game.
 - Housekeep: the "code changed" note names a review only when it was written for the current code. This release
   changes housekeep's code, so an install that approved the previous version plans only until you approve this one.
-- Shared preservation core pinned to e7c264a (adds the shared test journal, declared test files and the line merge).
+- Shared preservation core pinned to 1707100 (adds the shared test journal, declared test files and the line merge).
 
 ## v4.4.4 — 2026-12-08
 
