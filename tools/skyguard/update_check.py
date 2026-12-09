@@ -118,7 +118,7 @@ def write_render_config(root, folder):
 #: separate go (`--accept-guard-changes`) before it is applied.
 GUARD_GLOBS = (".claude/hooks/*", ".claude/settings*.json", ".codex/*", ".opencode/hooks/*", ".opencode/plugins/*",
                "agent/guards/*", "tools/agent-harness.py", "tools/skyguard/*", "tools/modding_harness/*",
-               "tools/modding-harness.lock.json", "tools/resaver_cli_cache.py", "tools/kb-guard.sh",
+               "tools/modding-harness.lock.json", "tools/resaver_cli_cache.py", "tools/shared_claims.py", "tools/kb-guard.sh",
                "tools/session-charter.sh", "GUARD-FILES.sha256",
                # run automatically from the hooks (the save vault, housekeeping's session sweep): user, 2026-11-29
                "tools/save_vault.py", "tools/housekeep*.py")

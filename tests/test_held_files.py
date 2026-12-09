@@ -152,3 +152,10 @@ def test_claude_code_refuses_through_its_own_hooks(tmp_path, queue):
                           {"tool_name": "Bash", "tool_input": {"command": "cat '{}'".format(
                               queue["settings"].as_posix())}})
     assert decision != "deny"
+
+
+def test_the_queue_module_it_reads_is_a_guard_file():
+    """Review A-M2: held_files trusts tools/shared_claims.py, so it is hashed and self-protected like the guard."""
+    from skyguard import self_rules
+    assert self_rules.install_kind(["tools", "shared_claims.py"]) == self_rules.GUARD
+    assert "tools/shared_claims.py" in (REPO / "GUARD-FILES.sha256").read_text(encoding="utf-8")

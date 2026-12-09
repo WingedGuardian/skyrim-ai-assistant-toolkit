@@ -100,7 +100,8 @@ def install_kind(rel: List[str]) -> str:
     if rel[:2] in ([".claude", "hooks"], ["tools", "skyguard"], ["tools", "modding_harness"],
                    ["agent", "guards"]) and len(rel) >= 2:
         return GUARD
-    if rel in (["tools", "modding-harness.lock.json"], ["tools", "resaver_cli_cache.py"]):
+    # shared_claims.py: GAME-FILE-HELD reads the held files through it (review A-M2, 2026-12-09)
+    if rel in (["tools", "modding-harness.lock.json"], ["tools", "resaver_cli_cache.py"], ["tools", "shared_claims.py"]):
         return GUARD
     if rel[0] == ".claude" and len(rel) == 2 and (_settings(rel[1]) or rel[1] == "skyrim-paths.env"):
         return GUARD
