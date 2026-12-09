@@ -902,14 +902,19 @@ def test_a_garbled_restat_cursor_restarts_the_pass(tmp_path):
 
 
 def test_a_completed_restat_pass_removes_its_cursor(tmp_path, monkeypatch):
+    # Only the re-stat box is under test, so each snapshot gets a generous call box (as #32's take_all does): on a
+    # loaded runner a tool call's 0.25 s box cut the walk off before the linked scripts were listed, so no re-stat
+    # ran and no cursor was left (Windows Python 3.13 CI, 48201671062).
+    def full_snap(now=None):
+        snapshot.take(str(tmp_path), audit_mod.Audit(str(tmp_path)), "make", now=now, box=60.0)
     _linked_pair(tmp_path)
-    snap(tmp_path)
+    full_snap()
     monkeypatch.setattr(snapshot, "RESTAT_BOX", 0.0)   # one re-stat per comparison: the pass stops and leaves a cursor
-    snap(tmp_path, now=later(1))
+    full_snap(now=later(1))
     cursor = store(tmp_path) / snapshot.RESTAT_CURSOR
     assert cursor.is_file()
     monkeypatch.setattr(snapshot, "RESTAT_BOX", 60.0)
-    snap(tmp_path, now=later(2))
+    full_snap(now=later(2))
     assert not cursor.exists(), "a finished pass must not leave a cursor the next pass would start from"
 
 
