@@ -1419,6 +1419,9 @@ def claim_live_test(owner):
     slot = shared_claims.SLOTS[1]
     try:
         if shared_claims.Ledger(ledger).value.get(slot) == name:
+            # The run reconfirmed after `--hold`: take the turn over from the waiting process that exited, so the turn
+            # reads as live while this run lasts (4.5.0 re-review N2).
+            shared_claims.rebind_turn(name, os.getpid(), path=str(ledger))
             touch_claim(name)
             return None
         shared_claims.claim(slot, name, "vr-headless run", pid=os.getpid(), also_free=shared_claims.SLOTS,

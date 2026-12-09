@@ -582,3 +582,37 @@ def test_a_name_only_claim_cannot_take_a_turn_that_backs_up_files(L, tmp_path):
     sc.enqueue("t", "test", ME, "background", alive=live, files=[str(config)])
     with pytest.raises(sc.Refused, match="by name only"):
         sc.take_turn("t", alive=live, games=none)
+
+
+def test_the_reconfirmed_run_after_hold_takes_over_the_turn(L, tmp_path):
+    """Re-review N2: after `--hold` the waiting process exits; the reconfirmed run rebinds the turn to itself, so the
+    turn reads as live (not restore-unfinished) and another session cannot restore its files mid-test."""
+    config = tmp_path / "c.yaml"
+    config.write_bytes(b"a: 1\n")
+    waiter = ME + 100000
+    sc.enqueue("t", "test", ME, "background", alive=live, files=[str(config)])
+    sc.take_turn("t", alive=live, games=none)
+    led = sc.Ledger(L)
+    for slot in sc.SLOTS:                                   # the turn was taken by the --hold process, now gone
+        led.details(slot).update(pid=waiter, pid_start="gone")
+    led.save(sc.now_utc())
+    gone = lambda pid, start: pid == ME                     # only this (the reconfirmed run's) process runs
+    assert sc.verdict(sc.Ledger(L), sc.SLOTS[0], alive=gone, games=none)["verdict"] == "restore-unfinished"
+    assert sorted(sc.rebind_turn("t", ME, alive=gone)) == sorted(sc.SLOTS)
+    assert sc.verdict(sc.Ledger(L), sc.SLOTS[0], alive=gone, games=none)["verdict"] == "live"
+    with pytest.raises(sc.Refused, match="still running"):
+        sc.restore("t", games=none, alive=gone, caller=ME + 1)
+    assert sc.rebind_turn("t", ME, alive=gone) == []                         # already bound: a no-op
+
+
+def test_a_turn_held_by_a_running_process_is_not_taken_over(L, tmp_path):
+    config = tmp_path / "c.yaml"
+    config.write_bytes(b"a: 1\n")
+    sc.enqueue("t", "test", ME, "background", alive=live, files=[str(config)])
+    sc.take_turn("t", alive=live, games=none)
+    led = sc.Ledger(L)
+    for slot in sc.SLOTS:
+        led.details(slot).update(pid=ME + 100000, pid_start="x")
+    led.save(sc.now_utc())
+    with pytest.raises(sc.Refused, match="held by the running process"):
+        sc.rebind_turn("t", ME, alive=live)

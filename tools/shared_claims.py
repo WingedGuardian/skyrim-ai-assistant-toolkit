@@ -580,6 +580,34 @@ def release(slot, owner, path=None, now=None) -> dict:
     return {"slot": slot, "released": True}
 
 
+def rebind_turn(owner, pid, path=None, now=None, alive=process_alive) -> list:
+    """Bind OWNER's queued turn to process PID: the run the user reconfirmed after `--hold` (exit 10), whose waiting
+    process has exited. Liveness reads the recorded pid, so without this the reconfirmed run's turn reads as
+    abandoned and another session could restore its files mid-test (4.5.0 re-review N2). Refused while the recorded
+    process still runs; a no-op for a turn already bound to PID. Returns the slots rebound."""
+    ledger_file = ledger_path(path)
+    now = now or now_utc()
+    start = process_start(pid)
+    if start is None:
+        raise Refused("the process {} is not running".format(pid))
+    with _Lock(lock_path(ledger_file)):
+        ledger = Ledger(ledger_file)
+        rows = [(slot, ledger.details(slot)) for slot in SLOTS if ledger.value.get(slot) == owner]
+        rows = [(slot, d) for slot, d in rows if d is not None and d.get("kind") == "process"
+                and str(d.get("reason", "")).startswith("queued launch:") and int(d.get("pid") or 0) != int(pid)]
+        for slot, details in rows:
+            if alive(int(details["pid"]), str(details.get("pid_start") or "")):
+                raise Refused("{!r}'s turn is held by the running process {}; not taking it over".format(
+                    owner, details["pid"]))
+        for slot, details in rows:
+            details.update(pid=pid, pid_start=start, last_activity=stamp(now))
+        if rows:
+            ledger.save(now)
+            _log(ledger_file, {"at": stamp(now), "event": "rebind", "owner": owner, "pid": pid,
+                               "slots": [slot for slot, _ in rows]})
+    return [slot for slot, _ in rows]
+
+
 def mark_restore_pending(owner, state_file, path=None, now=None) -> list:
     """Record on every slot OWNER holds that its run's restoration is unfinished until STATE_FILE is gone: no
     release-stale until then. OWNER's own release still works."""

@@ -211,6 +211,18 @@ def test_on_marks_the_turn_restore_pending_before_the_first_change(tree, monkeyp
     assert seen == [("test-turn", "state.json", before)]
 
 
+def test_the_reconfirmed_run_rebinds_its_turn(tree, monkeypatch, tmp_path):
+    """Re-review N2: `run` after `--hold` holds the slots already; it takes the turn over for its own process."""
+    fresh = load()                                    # the real claim_live_test (the fixture stubs it on `mod`)
+    import shared_claims
+    calls = []
+    monkeypatch.setattr(shared_claims, "rebind_turn", lambda owner, pid, path=None: calls.append((owner, pid)) or [])
+    monkeypatch.setattr(fresh, "launch_ledger", lambda: (tmp_path / "test-queue.json", True))
+    monkeypatch.setattr(fresh, "touch_claim", lambda owner: None)
+    assert fresh.claim_live_test("test-turn") is None
+    assert calls == [("test-turn", os.getpid())]
+
+
 def test_off_closes_the_state_file_by_renaming_it_never_deleting(tree):
     """Review L5 F4: state.json was written by an earlier run (`on`), so it is not same-run scratch."""
     assert tree["mod"].main(["on"]) == 0
