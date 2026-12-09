@@ -112,7 +112,7 @@ def _started(words):
         while rest and rest[0].startswith("-") and rest[0].lower() not in SHELL_TEXT_FLAGS:
             rest = rest[1:]
         if len(rest) >= 2 and rest[0].lower() in SHELL_TEXT_FLAGS:
-            return _judge(_unquote(" ".join(rest[1:])))
+            return _judge(_unquote(" ".join(rest[1:])), _name(words[i]) in ("pwsh", "powershell"))
         return ""
     if _name(words[i]) in PROGRAMS:
         return words[i].strip("\"'")
@@ -166,7 +166,7 @@ def finding(req):
     """The offending text in this shell request, or "". Errors raise; engine allows the call and logs them."""
     if req.kind != "shell" or not isinstance(req.command, str) or not req.command:
         return ""
-    return _judge(req.command)
+    return _judge(req.command, (getattr(req, "shell", None) or "").lower() in ("powershell", "pwsh"))
 
 
 HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
@@ -191,27 +191,52 @@ def _without_bodies(command):
     return "\n".join(out)
 
 
-def _segments(command):
-    """Split at ; | & && || and newlines OUTSIDE quotes (a `grep -E 'a|b'` pattern is one argument)."""
+def _segments(command, powershell=False):
+    """Split at ; | & && || and newlines OUTSIDE quotes (a `grep -E 'a|b'` pattern is one argument). A command
+    substitution (`$(...)`, and in bash a backtick pair) runs its body: the body becomes segments of its own, judged
+    like any command, and the text after its closing `)` / backtick resumes the OUTER command and quote state, where
+    the substitution stands as one placeholder word (round-3 review: `"$(true; ./sksevr_loader.exe)"` must split
+    inside, and `sha256sum "$(pwd)/SkyrimVR.exe"` is still a hash). In PowerShell a backtick is an escape."""
     parts, current, quote = [], [], None
+    stack = []                                  # open substitutions: [outer current, outer quote, kind, depth]
     i = 0
     while i < len(command):
         ch = command[i]
-        if quote == '"' and (command[i:i + 2] == "$(" or ch == "`"):
-            # bash runs a substitution inside double quotes too: judge its body as a command (round 2).
-            parts.append("".join(current))
-            current = []
+        if quote == "'":
+            current.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        opens = command[i:i + 2] == "$(" or (ch == "`" and not powershell and not (stack and stack[-1][2] == "`"))
+        if opens and quote in (None, '"'):
+            stack.append([current, quote, "(" if ch == "$" else "`", 0])
+            current, quote = [], None
             i += 2 if ch == "$" else 1
             continue
-        if quote:
+        if quote == '"':
             current.append(ch)
-            if ch == "\\" and quote == '"' and i + 1 < len(command):
+            if ch == '\\' and i + 1 < len(command):
                 current.append(command[i + 1])
                 i += 2
                 continue
-            if ch == quote:
+            if ch == '"':
                 quote = None
-        elif ch in "'\"":
+            i += 1
+            continue
+        if stack and quote is None:
+            kind = stack[-1][2]
+            if kind == "(" and ch == "(":
+                stack[-1][3] += 1
+            elif (kind == "(" and ch == ")" and stack[-1][3] == 0) or (kind == "`" and ch == "`"):
+                parts.append("".join(current))
+                current, quote, _, _ = stack.pop()
+                current.append("_")             # the substitution is one word of the outer command
+                i += 1
+                continue
+            elif kind == "(" and ch == ")":
+                stack[-1][3] -= 1
+        if ch in "'\"":
             quote = ch
             current.append(ch)
         elif braced := BRACED_VAR_RE.match(command, i):
@@ -219,12 +244,6 @@ def _segments(command):
             # (review A-M1; re-review N1: an unbounded match swallowed `${ ; ./sksevr_loader.exe ; }` whole).
             current.append(braced.group())
             i = braced.end()
-            continue
-        elif command[i:i + 2] == "$(" or ch == "`":
-            # A command substitution runs its body: judge it as a command of its own (re-review round 2).
-            parts.append("".join(current))
-            current = []
-            i += 2 if ch == "$" else 1
             continue
         elif ch in ";|\n{}" or (ch == "&" and command[i:i + 2] == "&&"):
             parts.append("".join(current))
@@ -235,14 +254,16 @@ def _segments(command):
             current.append(ch)
         i += 1
     parts.append("".join(current))
+    while stack:                                # an unclosed substitution: its outer text is a segment too
+        parts.append("".join(stack.pop()[0]))
     return [part.strip() for part in parts if part.strip()]
 
 
-def _judge(command):
+def _judge(command, powershell=False):
     lowered = command.lower()
     if not any(name in lowered for name in PROGRAMS) and not STEAM_RE.search(command):
         return ""
-    for segment in _segments(_without_bodies(command)):
+    for segment in _segments(_without_bodies(command), powershell):
         hit = _started(_words(segment))
         if hit:
             return hit

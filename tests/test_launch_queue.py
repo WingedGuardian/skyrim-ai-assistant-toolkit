@@ -370,7 +370,7 @@ def test_hold_keeps_the_flags_and_names_restore_when_files_were_listed(L, monkey
     out = json.loads(capsys.readouterr().out)
     assert "run --desktop background --park --emu --owner a" in out["next"]
     # round 2: background --emu refuses until the driver is in place, so the preparation steps come first
-    assert "close Steam, `bash tools/vr-headless.sh on --owner a` and `bash tools/vr-headless.sh emu on --owner a`" \
+    assert "close Steam, `bash tools/vr-headless.sh on --park --owner a` and `bash tools/vr-headless.sh emu on --owner a`" \
         in out["next"]
     assert out["if_declined"].startswith("python tools/shared_claims.py restore --owner a")
 

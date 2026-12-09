@@ -27,6 +27,10 @@ STARTS = {
     "command-substitution": "echo $(./sksevr_loader.exe)",
     "backtick-substitution": "echo `./sksevr_loader.exe`",
     "quoted-substitution": 'echo "$(./sksevr_loader.exe)"',
+    "quoted-substitution-chain": 'echo "$(true; ./sksevr_loader.exe)"',
+    "quoted-substitution-cd": 'echo "$(cd /g && ./sksevr_loader.exe)"',
+    "nested-substitution": 'echo "$(echo $(./sksevr_loader.exe))"',
+    "after-substitution": 'x=$(pwd); ./sksevr_loader.exe',
     "steam-url": 'start "" "steam://rungameid/611670"',
     "steam-run": "explorer.exe steam://run/611670",
     "applaunch": r'"C:\Program Files (x86)\Steam\steam.exe" -applaunch 611670',
@@ -63,6 +67,12 @@ DATA = {
     "escaped-dollar-brace": r"echo \${GAME}/SkyrimVR.exe",
     "substitution-reads": "h=$(sha256sum ${GAME}/SkyrimVR.exe)",
     "quoted-substitution-reads": 'echo "$(tasklist | grep SkyrimVR)"',
+    "hash-of-pwd-substitution": 'sha256sum "$(pwd)/SkyrimVR.exe"',
+    "ps-hash-of-location": r'Get-FileHash "$(Get-Location)\SkyrimVR.exe"',
+    "backtick-pwd-hash": 'sha256sum `pwd`/SkyrimVR.exe',
+    "backtick-date-echo": 'echo `date` SkyrimVR.exe',
+    "copy-from-pwd": 'cp "$(pwd)/sksevr_loader.exe" bak/',
+    "ps-env-in-substitution": r'Get-FileHash "$($env:G)\SkyrimVR.exe"',
     "single-quoted-text": "echo '$(./sksevr_loader.exe)'",
     "tasklist": 'tasklist /FI "IMAGENAME eq SkyrimVR.exe" /NH',
     "get-process": "Get-Process SkyrimVR -ErrorAction SilentlyContinue",
@@ -160,3 +170,11 @@ def test_claude_code_refuses_a_start_through_its_own_hook(tmp_path):
     decision, _ = _claude(tmp_path, "protect-bash.sh",
                           {"tool_name": "Bash", "tool_input": {"command": 'tasklist | grep -i "SkyrimVR|vrserver"'}})
     assert decision != "deny"
+
+
+def test_a_powershell_backtick_is_an_escape_not_a_substitution():
+    """Round 3: in PowerShell `n is a newline escape, not a command substitution."""
+    req = SimpleNamespace(kind="shell", shell="powershell", command='Write-Output "hash:`n$G' + chr(92) + 'SkyrimVR.exe"')
+    assert queue_launch.finding(req) == ""
+    bash = SimpleNamespace(kind="shell", shell="bash", command="echo `./sksevr_loader.exe`")
+    assert queue_launch.finding(bash)
