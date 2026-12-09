@@ -369,7 +369,19 @@ def test_hold_keeps_the_flags_and_names_restore_when_files_were_listed(L, monkey
                      "--park", "--emu"]) == 10
     out = json.loads(capsys.readouterr().out)
     assert "run --desktop background --park --emu --owner a" in out["next"]
+    # round 2: background --emu refuses until the driver is in place, so the preparation steps come first
+    assert "close Steam, `bash tools/vr-headless.sh on --owner a` and `bash tools/vr-headless.sh emu on --owner a`" \
+        in out["next"]
     assert out["if_declined"].startswith("python tools/shared_claims.py restore --owner a")
+
+
+def test_hold_keeps_force_in_the_next_command(L, monkeypatch, capsys):
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "wait_for_turn", lambda *a, **k: {"turn": True})
+    assert vrh.main(["run", "--owner", "a", "--queue", "--hold", "--desktop", "current", "--force"]) == 10
+    out = json.loads(capsys.readouterr().out)
+    assert "run `bash tools/vr-headless.sh run --desktop current --force --owner a`" in out["next"]
+    assert "close Steam" not in out["next"]
 
 
 # --------------------------------------------------------------------------- declared test files (user ruling 2026-12-08)
@@ -651,7 +663,9 @@ def test_release_defaults_to_the_pinned_queue_ledger(L, tmp_path, monkeypatch):
     """Re-review N6: release/touch/release-stale/queue read the queue's own (pinned) ledger by default."""
     real = tmp_path / "real-ledger.json"
     _pin(real)
-    sc.claim(sc.SLOTS[0], "q", "work", pid=ME, path=str(real))
     monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "elsewhere.json"))
+    sc.claim(sc.SLOTS[0], "q", "work", pid=ME)                 # claim and release share one default (round 2)
+    assert json.loads(real.read_text()).get(sc.SLOTS[0]) == "q"
+    sc.check(sc.SLOTS[0], "q")
     sc.release(sc.SLOTS[0], "q")
     assert json.loads(real.read_text()).get(sc.SLOTS[0]) is None

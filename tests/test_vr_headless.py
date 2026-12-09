@@ -1193,6 +1193,21 @@ def test_launch_accepts_steamvr_rewriting_its_own_settings_after_start(tree, wor
     assert "sksevr_loader.exe" in world.started
 
 
+def test_launch_after_hold_accepts_the_same_turn_rebound_to_the_run(tree, world, monkeypatch):
+    """Round-2 re-review: `on` recorded the turn under the --hold waiter; the reconfirmed run rebinds the turn's pid to
+    itself. The fence still sees the same turn and starts SteamVR (the only route for background --emu)."""
+    mod = tree["mod"]
+    assert mod.main(["on"]) == 0
+    import shared_claims
+    turn = shared_claims.Ledger(tree["tmp"] / "test-queue.json").details(shared_claims.SLOTS[0])
+    turn.update(pid=4242, pid_start="the reconfirmed run")
+    try:
+        mod.cmd_launch("background")
+    except Exception:             # what happens after SteamVR starts is other tests' business
+        pass
+    assert world.started[:1] == ["vrstartup.exe"]
+
+
 def test_launch_refuses_a_new_turn_with_the_same_owner_name(tree, world, monkeypatch):
     mod = tree["mod"]
     assert mod.main(["on"]) == 0

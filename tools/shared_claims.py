@@ -463,7 +463,7 @@ def claim(slot, owner, reason, pid=None, session=None, path=None, also_free=(), 
     if slot not in SLOTS:
         raise Refused("unknown slot {!r}".format(slot))
     owner = _owner_name(owner)
-    ledger_file = ledger_path(path)
+    ledger_file = Path(path) if path else _queue_ledger()     # one default for claim and release (round-2 review)
     now = now or now_utc()
     start = process_start(pid) if pid is not None else None
     if pid is not None and start is None:
@@ -543,7 +543,7 @@ def bind_play(owner, game_pid, path=None, now=None) -> list:
 
 def check(slot, owner, path=None) -> dict:
     """The holder's read-only check before an operation: refuses, naming who released it, when OWNER lost SLOT."""
-    ledger = Ledger(ledger_path(path))
+    ledger = Ledger(Path(path) if path else _queue_ledger())
     if ledger.value.get(slot) != owner:
         raise Refused(_taken_message(ledger, slot, owner))
     return {"slot": slot, "owner": owner, "held": True}

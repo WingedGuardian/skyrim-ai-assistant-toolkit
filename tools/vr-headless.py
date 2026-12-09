@@ -782,7 +782,10 @@ def require_context_turn(owner, *, cold=False):
     if not owner:
         raise Refused("a VR test context needs an owner and a turn in the launch queue (--queue --owner NAME)")
     book = sc.Ledger(ledger)
-    keys = ("owner", "kind", "pid", "pid_start", "claimed_at", "reason")
+    # The turn's identity, not its process: the run reconfirmed after `--hold` rebinds the turn to its own pid
+    # (shared_claims.rebind_turn), and a context recorded by `on` under the waiting process must still match it.
+    # A re-queue gets a new claimed_at, so it is still a different turn (round-2 re-review).
+    keys = ("owner", "kind", "claimed_at", "reason")
     details = [book.details(slot) or {} for slot in sc.SLOTS]
     turns = [{key: row.get(key) for key in keys} for row in details]
     if (not book.trusted() or any(book.value.get(slot) != owner for slot in sc.SLOTS)
@@ -2092,14 +2095,21 @@ def main(argv) -> int:
                     wait_for_turn(CLAIM_OWNER, desktop, queue["reason"], queue["approved_at"], queue["timeout"],
                                   files=queue["files"], game_files=queue["game_files"])
                     if queue["hold"]:
-                        again = " ".join(["run", "--desktop", desktop] + [f for f in flags if f != "--force"]
-                                         + ["--owner", CLAIM_OWNER])
+                        again = " ".join(["run", "--desktop", desktop] + list(flags) + ["--owner", CLAIM_OWNER])
+                        if "--emu" in flags and desktop == "background" and not (load_state() or {}).get("emu"):
+                            # `run --desktop background --emu` refuses until the driver is in place (it needs Steam
+                            # closed, the background desktop needs it open): name those steps first (round-2 N7).
+                            again = ("close Steam, `bash tools/vr-headless.sh on --owner {0}` and `bash tools/"
+                                     "vr-headless.sh emu on --owner {0}`, open Steam, then `bash tools/vr-headless.sh "
+                                     "{1}`".format(CLAIM_OWNER, again))
+                        else:
+                            again = "run `bash tools/vr-headless.sh {}`".format(again)
                         release = "release each slot: python tools/shared_claims.py release SLOT --owner {}".format(
                             CLAIM_OWNER)
                         listed = queue["files"] or queue["game_files"]
-                        print(json.dumps({"held": True, "exit": 10, "next": "reconfirm with the user, then run "
-                                          "`bash tools/vr-headless.sh {}` (same owner and flags, without --queue/"
-                                          "--hold) within 30 minutes".format(again),
+                        print(json.dumps({"held": True, "exit": 10, "next": "reconfirm with the user, then "
+                                          "{} (same owner and flags, without --queue/--hold) within 30 minutes"
+                                          .format(again),
                                           "if_declined": ("python tools/shared_claims.py restore --owner {}, then "
                                                           .format(CLAIM_OWNER) if listed else "") + release}))
                         return 10

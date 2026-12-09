@@ -220,8 +220,10 @@ def test_a_held_lock_refuses_after_its_timeout(ledger, monkeypatch):
     with sc._Lock(sc.lock_path(ledger), timeout=5):
         code = ("import sys; sys.path.insert(0, sys.argv[1]); import shared_claims as sc; sc.LOCK_TIMEOUT = 0.3\n"
                 "try:\n sc.claim(sc.SLOTS[0], 'other', 'x')\nexcept sc.Refused as e:\n print('REFUSED', e)")
+        # The child imports shared_claims fresh, so conftest's pin isolation does not reach it: hide the machine pin
+        # (LOCALAPPDATA), or a default claim lands in this machine's REAL launch ledger (it did once, 2026-12-09).
         child = subprocess.run([sys.executable, "-c", code, str(REPO / "tools")], capture_output=True, text=True,
-                               env=dict(os.environ), timeout=60)
+                               env=dict(os.environ, LOCALAPPDATA=str(ledger.parent / "no-pin")), timeout=60)
     assert "REFUSED" in child.stdout and "lock is busy" in child.stdout, child.stdout + child.stderr
 
 
