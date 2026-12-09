@@ -356,6 +356,20 @@ def test_hold_prints_the_full_rerun_command_and_exits_10(L, monkeypatch, capsys)
     assert vrh.main(["run", "--owner", "a", "--queue", "--hold", "--desktop", "background"]) == 10
     out = capsys.readouterr().out
     assert "--desktop background --owner a" in out
+    assert "shared_claims.py restore" not in out              # re-review N7: nothing listed, nothing to restore
+
+
+def test_hold_keeps_the_flags_and_names_restore_when_files_were_listed(L, monkeypatch, capsys, tmp_path):
+    """Re-review N7: the printed next command is the exact one (--park/--emu kept); a declined hold that listed
+    files is told to restore before releasing."""
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "wait_for_turn", lambda *a, **k: {"turn": True})
+    f = tmp_path / "x.yaml"
+    assert vrh.main(["run", "--owner", "a", "--queue", "--hold", "--test-file", str(f), "--desktop", "background",
+                     "--park", "--emu"]) == 10
+    out = json.loads(capsys.readouterr().out)
+    assert "run --desktop background --park --emu --owner a" in out["next"]
+    assert out["if_declined"].startswith("python tools/shared_claims.py restore --owner a")
 
 
 # --------------------------------------------------------------------------- declared test files (user ruling 2026-12-08)
@@ -616,3 +630,28 @@ def test_a_turn_held_by_a_running_process_is_not_taken_over(L, tmp_path):
     led.save(sc.now_utc())
     with pytest.raises(sc.Refused, match="held by the running process"):
         sc.rebind_turn("t", ME, alive=live)
+
+
+def test_restore_give_up_releases_a_file_that_keeps_failing(L, tmp_path, monkeypatch, capsys):
+    """Re-review N3: a persisting OS error keeps the turn held (retry); `restore --give-up` (the user's call) records
+    it under kept, so the turn can be released."""
+    config, _ = _staged_run(L, tmp_path)
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    module = sc._declared_module()
+    monkeypatch.setattr(module, "_replace", lambda *a: (_ for _ in ()).throw(PermissionError("denied")))
+    assert sc.main(["restore", "--owner", "t"]) == 2                      # retryable: nothing recorded as finished
+    assert "DeclaredRetry" in capsys.readouterr().out
+    assert sc.main(["restore", "--owner", "t", "--give-up"]) == 0
+    assert "given up by the user" in json.loads(capsys.readouterr().out)["kept"][str(config)]
+    for slot in sc.SLOTS:
+        sc.release(slot, "t")
+
+
+def test_release_defaults_to_the_pinned_queue_ledger(L, tmp_path, monkeypatch):
+    """Re-review N6: release/touch/release-stale/queue read the queue's own (pinned) ledger by default."""
+    real = tmp_path / "real-ledger.json"
+    _pin(real)
+    sc.claim(sc.SLOTS[0], "q", "work", pid=ME, path=str(real))
+    monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "elsewhere.json"))
+    sc.release(sc.SLOTS[0], "q")
+    assert json.loads(real.read_text()).get(sc.SLOTS[0]) is None

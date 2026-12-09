@@ -489,7 +489,7 @@ def claim(slot, owner, reason, pid=None, session=None, path=None, also_free=(), 
 
 def touch(owner, path=None, now=None) -> list:
     """Record activity on every slot OWNER holds. Refuses when it holds none (it has lost its claim)."""
-    ledger_file = ledger_path(path)
+    ledger_file = Path(path) if path else _queue_ledger()     # the queue's own ledger (re-review N6)
     now = now or now_utc()
     with _Lock(lock_path(ledger_file)):
         ledger = Ledger(ledger_file)
@@ -562,7 +562,7 @@ def _taken_message(ledger, slot, owner) -> str:
 
 def release(slot, owner, path=None, now=None) -> dict:
     """The owner's own release. A free slot is a no-op; a foreign holder refuses."""
-    ledger_file = ledger_path(path)
+    ledger_file = Path(path) if path else _queue_ledger()     # the queue's own ledger (re-review N6)
     now = now or now_utc()
     with _Lock(lock_path(ledger_file)):
         ledger = Ledger(ledger_file)
@@ -585,7 +585,7 @@ def rebind_turn(owner, pid, path=None, now=None, alive=process_alive) -> list:
     process has exited. Liveness reads the recorded pid, so without this the reconfirmed run's turn reads as
     abandoned and another session could restore its files mid-test (4.5.0 re-review N2). Refused while the recorded
     process still runs; a no-op for a turn already bound to PID. Returns the slots rebound."""
-    ledger_file = ledger_path(path)
+    ledger_file = Path(path) if path else _queue_ledger()
     now = now or now_utc()
     start = process_start(pid)
     if start is None:
@@ -611,7 +611,7 @@ def rebind_turn(owner, pid, path=None, now=None, alive=process_alive) -> list:
 def mark_restore_pending(owner, state_file, path=None, now=None) -> list:
     """Record on every slot OWNER holds that its run's restoration is unfinished until STATE_FILE is gone: no
     release-stale until then. OWNER's own release still works."""
-    ledger_file = ledger_path(path)
+    ledger_file = Path(path) if path else _queue_ledger()
     now = now or now_utc()
     with _Lock(lock_path(ledger_file)):
         ledger = Ledger(ledger_file)
@@ -629,7 +629,7 @@ def mark_restore_pending(owner, state_file, path=None, now=None) -> list:
 def release_stale(slot, by, path=None, now=None, alive=process_alive, games=running_games) -> dict:
     """Release another session's claim, only when the rule says quiet-releasable. Logged and remembered."""
     by = _owner_name(by)
-    ledger_file = ledger_path(path)
+    ledger_file = Path(path) if path else _queue_ledger()     # the queue's own ledger (re-review N6)
     now = now or now_utc()
     try:                                  # the slow process list is read before the lock, which others wait on
         seen = games()
@@ -748,7 +748,7 @@ def dequeue(owner, path=None, now=None, alive=process_alive, pid=None) -> dict:
 
 
 def queue_status(path=None, alive=process_alive) -> list:
-    ledger = Ledger(ledger_path(path))
+    ledger = Ledger(Path(path) if path else _queue_ledger())
     return [dict(t, position=i + 1) for i, t in enumerate(_queue(ledger, alive))]
 
 
@@ -987,7 +987,7 @@ def _holder_running(owner, path, alive, caller):
     return None
 
 
-def restore(owner, path=None, games=None, alive=process_alive, caller=None) -> dict:
+def restore(owner, path=None, games=None, alive=process_alive, caller=None, give_up=False) -> dict:
     """After the game has closed: undo OWNER's test changes to its declared files, keeping other sessions' edits.
     Refused while the process holding OWNER's turn still runs (unless it is the caller): restoring a running test from
     another session would put originals back mid-test and lift its game-file hold early (4.5.0 review A-H1)."""
@@ -998,7 +998,7 @@ def restore(owner, path=None, games=None, alive=process_alive, caller=None) -> d
     if holder is not None:
         raise Refused("{!r}'s test is still running (process {}); it restores its own files when it finishes"
                       .format(owner, holder))
-    return _owned_context(owner, path).restore()
+    return _owned_context(owner, path).restore(give_up=give_up)
 
 
 # --------------------------------------------------------------------------- CLI
@@ -1035,6 +1035,9 @@ def main(argv=None) -> int:
         p = sub.add_parser(name, help="a queued test's declared files: " + (
             "record what the test wrote, just before launch" if name == "seal" else "undo the test's changes after exit"))
         p.add_argument("--owner", required=True)
+    p.add_argument("--give-up", action="store_true",
+                   help="ONLY on the user's word: a file that keeps failing with an OS error (in use, denied) is left "
+                        "as it is and reported under kept, so the turn can be released")
     args = parser.parse_args(argv)
     try:
         if args.command == "status":
@@ -1049,7 +1052,7 @@ def main(argv=None) -> int:
         elif args.command == "seal":
             result = seal(args.owner, args.ledger)
         elif args.command == "restore":
-            result = restore(args.owner, args.ledger)
+            result = restore(args.owner, args.ledger, give_up=args.give_up)
         elif args.command == "claim":
             result = claim(args.slot, args.owner, args.reason, pid=args.pid, session=args.session, path=args.ledger)
         elif args.command == "touch":

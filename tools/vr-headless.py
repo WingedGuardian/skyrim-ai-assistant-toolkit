@@ -811,17 +811,23 @@ def restore_authority(context, owner):
 
     def authority():
         try:
-            return require_context_turn(owner, cold=True)
-        except Refused as lost:
-            import shared_claims as sc
-            book = sc.Ledger(launch_ledger()[0])
-            foreign = sorted({book.value.get(slot) for slot in sc.SLOTS} - {None, owner})
-            if foreign:
-                raise Refused("{}; another owner ({}) holds a slot now, so this run's files are not restored under "
-                              "it. Run `off` again once that turn ends".format(lost, ", ".join(foreign)))
-            if steamvr_running():
-                raise Refused("VR test files may only be restored while the game and SteamVR are idle")
-            return recorded
+            turn = require_context_turn(owner, cold=True)
+            if turn == recorded:
+                return turn
+            # The same owner holds a DIFFERENT turn now (re-queued, or adopted an older `on`): restore under the same
+            # idle / no-other-owner conditions as a lost turn (4.5.0 re-review N5).
+            lost = Refused("the run's queue turn changed")
+        except Refused as error:
+            lost = error
+        import shared_claims as sc
+        book = sc.Ledger(launch_ledger()[0])
+        foreign = sorted({book.value.get(slot) for slot in sc.SLOTS} - {None, owner})
+        if foreign:
+            raise Refused("{}; another owner ({}) holds a slot now, so this run's files are not restored under "
+                          "it. Run `off` again once that turn ends".format(lost, ", ".join(foreign)))
+        if steamvr_running():
+            raise Refused("VR test files may only be restored while the game and SteamVR are idle")
+        return recorded
     return authority
 
 
@@ -2086,12 +2092,16 @@ def main(argv) -> int:
                     wait_for_turn(CLAIM_OWNER, desktop, queue["reason"], queue["approved_at"], queue["timeout"],
                                   files=queue["files"], game_files=queue["game_files"])
                     if queue["hold"]:
+                        again = " ".join(["run", "--desktop", desktop] + [f for f in flags if f != "--force"]
+                                         + ["--owner", CLAIM_OWNER])
+                        release = "release each slot: python tools/shared_claims.py release SLOT --owner {}".format(
+                            CLAIM_OWNER)
+                        listed = queue["files"] or queue["game_files"]
                         print(json.dumps({"held": True, "exit": 10, "next": "reconfirm with the user, then run "
-                                          "--desktop {} --owner {} (same owner, without --queue/--hold) within 30 "
-                                          "minutes".format(desktop, CLAIM_OWNER),
-                                          "if_declined": "python tools/shared_claims.py restore --owner {0}, then "
-                                          "release each slot: python tools/shared_claims.py release SLOT --owner {0}"
-                                          .format(CLAIM_OWNER)}))
+                                          "`bash tools/vr-headless.sh {}` (same owner and flags, without --queue/"
+                                          "--hold) within 30 minutes".format(again),
+                                          "if_declined": ("python tools/shared_claims.py restore --owner {}, then "
+                                                          .format(CLAIM_OWNER) if listed else "") + release}))
                         return 10
                 try:
                     return cmd_run(desktop, park="--park" in flags, emu="--emu" in flags, force="--force" in flags)

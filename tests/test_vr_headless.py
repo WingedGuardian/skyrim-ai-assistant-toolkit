@@ -181,6 +181,16 @@ def test_off_restores_after_the_runs_turn_was_lost(tree, monkeypatch):
     assert tree["dll"].read_bytes() == before["dll"]
 
 
+def test_off_restores_after_the_same_owner_took_a_new_turn(tree, monkeypatch):
+    """Re-review N5: the owner re-queued, so require_context_turn returns a DIFFERENT turn; `off` still puts VR back."""
+    mod = tree["mod"]
+    before = snapshot(tree)
+    assert mod.main(["on"]) == 0
+    monkeypatch.setattr(mod, "require_context_turn", lambda owner, cold=False: {"owner": owner, "claimed_at": "new"})
+    assert mod.main(["off"]) == 0
+    assert tree["settings"].read_bytes() == before["settings"]
+
+
 def test_off_after_a_lost_turn_waits_while_another_owner_holds_a_slot(tree, monkeypatch, capsys):
     mod = tree["mod"]
     assert mod.main(["on"]) == 0
