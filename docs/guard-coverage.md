@@ -140,6 +140,17 @@ installed there). Known limits: a script file that starts the game when run (`py
 variable are not seen; vr-headless's own held-turn check covers its route. Fail open with an audit line
 (`tools/skyguard/queue_launch.py`), like the rule below.
 
+## Game files a running test holds (2026-12-09): W-GAME-FILE-HELD / S-GAME-FILE-HELD
+
+A queued test can list GAME files (`--game-file`, SkyrimNet settings): files its game rewrites during the run. After
+the game closes they are reset to their original whatever changed them, so an edit another session made to one
+during the run would be undone (kept in the test's journal as `NNNN.after-run`, but easy to miss). While a test
+holds such a file (from its queue turn until its restore, read from the launch ledger), an agent's Edit/Write/patch
+of it and a shell write primitive or copy onto it (writes.py's targets) are refused; reads and copies FROM it are
+not. Known limits: the user's own edits outside an agent, writes a test runner makes from inside its own process, and
+a path held in a variable are not seen; the test's own agent session is refused like any other (no session id
+reaches the queue). Fail open with an audit line (`tools/skyguard/held_files.py`).
+
 ## No detached launches (4.3): S-NO-DETACHED-LAUNCH / W-NO-DETACHED-LAUNCH
 
 A process started with Windows `DETACHED_PROCESS` (0x00000008) has no console, so every console program it starts

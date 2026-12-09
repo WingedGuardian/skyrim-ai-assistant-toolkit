@@ -507,7 +507,8 @@ def test_game_files_are_reset_after_the_run_and_their_live_copy_kept(L, tmp_path
     settings.write_bytes(b"model: rewritten by the game\n")
     vrh.restore_test_files("g")
     assert settings.read_bytes() == b"model: a\n"
-    assert "reset to its original" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert err.startswith("RESET: ") and str(Path(turn["context"]) / "0000.after-run") in err
     assert (Path(turn["context"]) / "0000.after-run").read_bytes() == b"model: rewritten by the game\n"
     vrh.release_queued_claims("g")
     assert all(sc.Ledger(L).value.get(s) is None for s in sc.SLOTS)

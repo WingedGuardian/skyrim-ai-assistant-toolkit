@@ -880,6 +880,42 @@ def test_files(owner, path=None):
             "restored": (folder / "restored.json").is_file()}
 
 
+def _queue_ledger() -> Path:
+    """The ledger the launch queue's turns live in: the machine pin's, else the usual resolution."""
+    pin = machine_pin_path()
+    if pin.exists():
+        named = json.loads(pin.read_text(encoding="utf-8-sig")).get("ledger")
+        if not isinstance(named, str) or not named.strip():
+            raise Refused("the machine ledger pin {} names no ledger".format(pin))
+        return Path(named)
+    return ledger_path()
+
+
+def held_game_files(path=None) -> dict:
+    """{normcased path: owner} for every GAME file a running test turn holds: listed with game_files=, backed up at
+    the turn and not restored yet. Restore resets such a file to its original whatever changed it, so an edit made
+    there by any other session before then would be undone; the guard refuses those edits (user ruling 2026-12-09).
+    Reads only; raises Unknown when the ledger or a turn's journal cannot be read."""
+    try:
+        ledger = Ledger(Path(path) if path else _queue_ledger())
+    except (OSError, ValueError, Refused) as error:
+        raise Unknown("the launch ledger could not be read: {}".format(error))
+    held = {}
+    for slot in SLOTS:
+        details = ledger.details(slot) or {}
+        folder = details.get("context")
+        if not folder or (Path(folder) / "restored.json").is_file():
+            continue
+        try:
+            manifest = _declared_module().DeclaredFiles(folder).manifest()
+        except (OSError, ValueError) as error:
+            raise Unknown("a test turn's journal could not be read ({}): {}".format(folder, error))
+        for row in manifest["files"]:
+            if row.get("game"):
+                held[os.path.normcase(os.path.abspath(row["path"]))] = details.get("owner") or ledger.value.get(slot)
+    return held
+
+
 def seal(owner, path=None) -> list:
     """Record what OWNER's test wrote to its declared files, just before it starts the game."""
     return _owned_context(owner, path).seal()

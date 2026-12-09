@@ -1525,10 +1525,13 @@ def restore_test_files(owner) -> None:
         if not held or held["restored"]:
             return
         report = shared_claims.restore(owner, path=path)
-        print(json.dumps({"test_files_restored": report}), flush=True)
+        # First, not buried in the JSON: an edit anyone made to a game file during the run was undone with it.
+        after_run = report.get("after_run") or {}
         for name in report.get("reset", []):
-            print("note: {} was reset to its original; the version the run left is kept in {}".format(
-                name, held["folder"]), file=sys.stderr)
+            print("RESET: {} changed during the run and was put back to its original. The version the run left "
+                  "(including any edit made to it during the run) is kept at {}".format(
+                      name, after_run.get(name, held["folder"])), file=sys.stderr, flush=True)
+        print(json.dumps({"test_files_restored": report}), flush=True)
         for name, why in report["kept"].items():
             print("WARNING: kept as it is now, not restored: {} ({}); its original is in {}".format(
                 name, why, held["folder"]), file=sys.stderr)

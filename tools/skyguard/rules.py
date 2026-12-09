@@ -219,6 +219,27 @@ RULES = {
         'Use `bash tools/vr-headless.sh run --desktop <choice> --owner NAME --queue` after the user approves the launch; it backs up the test\'s files (`--test-file`).'
     ),
     },
+    # 2026-12-09: an edit to a game file (SkyrimNet settings) a running test holds; its restore resets the file
+    'W-GAME-FILE-HELD': {
+        "decision": 'deny',
+        "hook": 'protect-files',
+        "legacy": False,
+        "prefixes": [],
+        "template": (
+        'Blocked: a running test holds {op} and resets it to its original after the game closes, so this edit would be undone.' + '\n'
+        'Edit it after the test has finished (`python tools/shared_claims.py status`), or ask the user.'
+    ),
+    },
+    'S-GAME-FILE-HELD': {
+        "decision": 'deny',
+        "hook": 'protect-bash',
+        "legacy": False,
+        "prefixes": [],
+        "template": (
+        'Blocked: a running test holds {op} and resets it to its original after the game closes, so this write would be undone.' + '\n'
+        'Write it after the test has finished (`python tools/shared_claims.py status`), or ask the user.'
+    ),
+    },
     'S-RELATIVE-UNKNOWN': {
         "decision": 'advise',
         "hook": 'protect-bash',

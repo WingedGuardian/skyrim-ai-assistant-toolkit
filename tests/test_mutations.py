@@ -9186,8 +9186,8 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _BS]
 # Launch outside the queue (2026-12-09): S-LAUNCH-OUTSIDE-QUEUE, its engine wiring and the detector's key clauses.
 _QL = [
     ('tools/skyguard/engine.py',
-     '    refused = [r for r in (_detached(req, audit), _outside_queue(req, audit)) if r is not None]\n',
-     '    refused = [r for r in (_detached(req, audit),) if r is not None]\n',
+     '    refused = [r for r in (_detached(req, audit), _outside_queue(req, audit), _held_game_file(req, audit))\n',
+     '    refused = [r for r in (_detached(req, audit), _held_game_file(req, audit))\n',
      'tests/test_queue_launch.py::test_the_engine_refuses_a_start_and_names_the_queue',
      'rule-S-LAUNCH-OUTSIDE-QUEUE-engine-wired'),
     ('tools/skyguard/queue_launch.py', '    if _name(words[i]) in PROGRAMS:\n', '    if False:\n',
@@ -9214,6 +9214,31 @@ _QL = [
      'rule-S-LAUNCH-OUTSIDE-QUEUE-segments'),
 ]
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _QL]
+
+# Held game files (2026-12-09): W-/S-GAME-FILE-HELD, its engine wiring, the queue's restored check and both target kinds.
+_HF = [
+    ('tools/skyguard/engine.py', ', _held_game_file(req, audit))\n', ')\n',
+     'tests/test_held_files.py::test_an_edit_to_a_held_game_file_is_refused_and_says_why',
+     'rule-W-GAME-FILE-HELD-engine-wired'),
+    ('tools/shared_claims.py', '        if not folder or (Path(folder) / "restored.json").is_file():\n',
+     '        if not folder:\n',
+     'tests/test_held_files.py::test_the_queue_names_held_game_files_only_until_restored',
+     'rule-W-GAME-FILE-HELD-until-restored'),
+    ('tools/shared_claims.py', '            if row.get("game"):\n', '            if True:\n',
+     'tests/test_held_files.py::test_the_queue_names_held_game_files_only_until_restored',
+     'rule-W-GAME-FILE-HELD-game-files-only'),
+    ('tools/skyguard/held_files.py',
+     '        words = list(writes.write_targets(e)) + [dst for dst, _ in writes.copy_targets(e)]\n',
+     '        words = [dst for dst, _ in writes.copy_targets(e)]\n',
+     'tests/test_held_files.py::test_a_shell_write_onto_a_held_game_file_is_refused[append]',
+     'rule-S-GAME-FILE-HELD-shell-writes'),
+    ('tools/skyguard/held_files.py',
+     '        words = list(writes.write_targets(e)) + [dst for dst, _ in writes.copy_targets(e)]\n',
+     '        words = list(writes.write_targets(e))\n',
+     'tests/test_held_files.py::test_a_shell_write_onto_a_held_game_file_is_refused[copy-onto]',
+     'rule-S-GAME-FILE-HELD-shell-copies'),
+]
+MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _HF]
 
 # No detached launches (toolkit 4.3): S-/W-NO-DETACHED-LAUNCH, one twin per wiring clause on every agent's route,
 # plus the detector's own key clauses (the packet's 85-mutant run covers the rest of the detector upstream).
