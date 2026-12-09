@@ -166,7 +166,8 @@ def test_devbench_skill_describes_kept_state():
         assert "ownership or placement refusal" in text
         assert "observed SteamVR" in text
         assert "not loading, then attempts restoration under the same checks" in text
-        assert "restores byte-exact only once no owned or observed runtime remains" in text
+        # 4.5.0: off undoes the test's changes and keeps independent edits (no longer byte-exact)
+        assert "(keeping other sessions' edits) only once no owned or observed runtime remains" in text
 
 
 def test_launcher_race_accepts_equivalent_native_and_census_timestamps(tree, world, monkeypatch):

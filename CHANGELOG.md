@@ -2,29 +2,52 @@
 
 ## v4.5.0 — unreleased
 
-Work finished in November that never reached a release (found 2026-12-08), brought up to date:
 - **Launch queue and shared claims.** `vr-headless run --owner NAME --queue` waits for its turn in a shared queue
   (`tools/shared_claims.py`), claims both shared slots (shared configuration and live test) for that owner, and
   releases them after the run. Launches refuse while another owner holds a slot. Claims record their holder process
-  and last activity, so a claim whose holder is gone and has been quiet for 30 minutes can be released by
-  `release-stale`, and nothing else can. While a run waits in the queue, X4 and flat Skyrim (SE/AE) count as
-  running games too. With a machine pin (one ledger for the whole machine), the queue refuses any other ledger,
-  `run`/`launch` refuse without a held turn, and their claims go to the pinned ledger. `--hold` stops at the turn
-  (exit 10) for a launch the user reconfirms; the turn is then bound to the process that exited, so another session
-  may release it after 30 quiet minutes. When a run's restoration fails, its claims and turn are kept until `off`
-  succeeds: `release-stale` refuses them (`restore-unfinished`) while the run's state file exists. One owner name has one ticket: a second process under the same name is refused. A user's play session hands its turn to the game
+  and last activity, so only a claim whose holder is gone and has been quiet for 30 minutes can be released by
+  another session (`release-stale`). While a run waits, X4 and flat Skyrim (SE/AE) count as running games too. With
+  a machine pin (one ledger for the whole machine) the queue refuses any other ledger; without one, `vr-headless`
+  uses the configured ledger. One owner name has one ticket. A user's play session hands its turn to the game
   (`bind-play`) and frees as soon as that game closes.
+- **A queued test lists the files it changes** (`--test-file`, or `files=[...]` from a script); a test without the
+  list is refused. The files are backed up when the turn starts and put back after the game exits. Edits other
+  sessions made to the same files meanwhile are kept: only the test's own lines are undone, and a clash on the same
+  or neighbouring lines keeps the live file and reports it. Files the game itself rewrites during the run (for
+  example SkyrimNet's settings) are listed with `--game-file`: they go back to their original afterwards, and the
+  report names where the run's version was kept (`RESET: ... kept at ...`). Saves are refused as test or game files.
+- **A test's turn is kept until its cleanup has run.** A failed or unfinished restore keeps the claims and the turn
+  until it is retried; they cannot be released by age. While the test runs it shows as live (restore pending), and
+  other sessions cannot restore it mid-test. `shared_claims.py status`, `seal` and `restore` read the machine's queue
+  ledger by default. `--hold` (exit 10, for a launch the user reconfirms) prints the exact next command, and how to
+  restore and release if the user declines.
+- **vr-headless cleanup keeps other sessions' edits.** `on` records the starting state in a journal after the queue
+  turn is taken; the launcher checks it against the live files before SteamVR starts and again before Skyrim starts.
+  `off` puts back what the test changed and leaves independent edits live (it no longer restores byte for byte, and
+  exits 3 with the list when it cannot). SteamVR rewriting its own settings no longer stops a launch or leaves VR
+  headless afterwards. A crash in the middle of a write no longer leaves a file that can never be restored, and `off`
+  can put VR back after a run lost its turn. The journal needs the toolkit's state folder and the game on local NTFS;
+  `--park` and the emulator's `.sig` refuse when they are on different drives.
+- **New guard rules.** S-LAUNCH-OUTSIDE-QUEUE refuses a command that itself starts Skyrim, an SKSE loader or SteamVR;
+  its message names the route for each runtime (Skyrim VR: `vr-headless --queue`; SE/AE: the user starts the game).
+  W-/S-GAME-FILE-HELD refuse agent edits to a file a running test listed with `--game-file`, until its restore. Both
+  fail open with an audit line if their own check breaks. Known gaps are listed in `docs/guard-coverage.md`.
+  `tools/shared_claims.py` is now guard code, so an update that changes it asks for your guard approval.
 - **DevBench calls that only act on your own game.** `tools/devbench_own.py call ... --pid <your game>` checks,
   before each call, that the game answering DevBench is the one your session launched, so a helper that outlives its
-  run cannot drive another session's game. `devbench-cli.sh` and `game_snapshot.py` do not make this check.
+  run cannot drive another session's game. It does not check whether the game is safe to act on: run
+  `devbench-cli.sh safe` first. `devbench-cli.sh` and `game_snapshot.py` do not check whose game it is.
 - **DevBench safety gate.** `devbench-cli.sh` exec/call/notify/tool refuse with exit 7 (wait and retry) while a load
   is in progress, frames are not advancing (paused, or a load or save holding the main thread), main-thread tasks
-  are queued, a blocking menu is open or the player is in a kill move. Reads are not gated; `--force` right after
-  the command overrides, and the crash guard still reads the call behind it. Exit 4 stays DevBench's "bad
-  arguments" (400). Without jq, quotes and backslashes in a console command or notification are now escaped.
+  are queued, any menu is open (Journal, inventory and quick menu included) or the player is in a kill move. Exit 1
+  means DevBench did not answer at all (the game is not running); exit 4 stays DevBench's "bad arguments" (400).
+  Reads are not gated; `--force` right after the command overrides, and the crash guard still reads the call behind
+  it. Without jq, quotes, backslashes and control characters in a console command or notification no longer break
+  the request.
 - **Game snapshots:** `tools/game_snapshot.py` captures the loaded character (player, inventory, quests, effects,
   state) read-only and compares two captures; the mod-update check takes one before and after each wave. A capture
-  taken while the game is busy or loading fails instead of writing a partial snapshot.
+  taken while the game is busy or loading, with no save loaded, or across a game restart fails instead of writing a
+  partial snapshot.
 - **ReSaverHelper client:** `tools/resaverhelper.py` reads quests, followers and options in the running game through
   ReSaver Plus's optional SKSE plugin (it comes with ReSaver Plus; the toolkit does not ship it). Commands that
   change the game need `--apply`, and saving or transplanting is refused. Checked against ReSaver Plus build 89's
@@ -33,10 +56,11 @@ Work finished in November that never reached a release (found 2026-12-08), broug
   compared with the running game's state. Diagnoses first; never applies a fix unasked.
 - **SkyLink AI** setup notes (`docs/skylink.md`): registration for this folder only and turning off its save, load
   and snapshot tools.
-- Housekeep: the daily time box starts after planning (no new step starts after it; one already running finishes),
-  and the "code changed" note names a review only when it was written for the current code. This release changes
-  housekeep's code, so an install that approved the previous version plans only until you approve this one.
-- Shared preservation core pinned to 4c8faab (unchanged).
+- **Agent instructions:** start Skyrim VR only through `vr-headless --queue`, with your approval for each launch; on
+  SE/AE you start the game.
+- Housekeep: the "code changed" note names a review only when it was written for the current code. This release
+  changes housekeep's code, so an install that approved the previous version plans only until you approve this one.
+- Shared preservation core pinned to fbfc08f (adds the shared test journal, declared test files and the line merge).
 
 ## v4.4.4 — 2026-12-08
 

@@ -38,10 +38,11 @@ bash tools/devbench-cli.sh safe                        # is it safe to ACT now? 
 
 **Writes are gated.** `exec`, `call`, `notify` and `tool` (except `inspect`, `ping`, `capture`) run `safe` first and
 refuse with exit 7 while a load is in progress, frames are not advancing (paused, or a load or save holding the
-main thread), main-thread tasks are queued, a blocking menu is open (tutorial, message box) or the player is in a
-kill move. Exit 7: wait and retry. Exit 4 is different: DevBench rejected the arguments (400), so a retry will not
-help; fix the call. Pass `--force` right after the command only for a deliberate override (it says so on stderr).
-Reads are never gated.
+main thread), main-thread tasks are queued, any menu is open (Journal, inventory and quick menu included) or the
+player is in a kill move. Exit 7: wait and retry. Exit 1: DevBench did not answer at all, so the game is not running
+with a save loaded; do not retry. Exit 4: DevBench rejected the arguments (400), so a retry will not help; fix the
+call. Pass `--force` right after the command only for a deliberate override (it says so on stderr), for example a
+console or Papyrus write already known to work with that menu open. Reads are never gated.
 
 **Hard requirement: the game must be running.** The server only exists while the game is genuinely
 running with a save loaded. In VR that normally means the headset is on (Skyrim VR errors at VR-init
@@ -59,8 +60,11 @@ again if the cause or state is unclear or anything material changed.
 an X4 session on one machine, never start a game over each other: `bash tools/vr-headless.sh run --desktop <choice>
 --owner <your session name> --queue [--approved-at <when the user approved>]`. It waits its turn, claims both
 shared slots for that owner, runs, and releases them afterwards (kept if restoration fails, until `off` succeeds).
-To reconfirm a delayed launch, add `--hold`: it stops at the turn with exit 10; after the user confirms, run the same
-command without `--queue --hold` within 30 minutes. A slot held by another owner is a live claim:
+To reconfirm a delayed launch, add `--hold`: it stops at the turn with exit 10 and prints the exact next command.
+After the user confirms, run `run --desktop <same> --owner <same>` (plus `--park`/`--emu` if used) within 30 minutes,
+leaving out `--queue`, `--hold`, `--approved-at`, `--reason`, `--queue-timeout`, `--test-file` and `--game-file`: the
+held turn already carries them. If the user declines, run the `if_declined` commands it printed (restore, then
+release). A slot held by another owner is a live claim:
 never clear it; `python tools/shared_claims.py status` shows who holds it, and `release-stale` frees one only when it
 reports `quiet-releasable`. With a machine pin (one ledger for the whole machine), `run` and `launch` refuse without a
 held turn. A user's own play session hands its turn to the game with `shared_claims.py bind-play --owner NAME --pid
@@ -74,7 +78,8 @@ Files the game itself rewrites during the run that must go back (SkyrimNet setti
 `game_files=[...]` / `--game-file PATH`: they are reset after exit, and the version the run left stays in the journal.
 List only files the game rewrites: until the restore, agents' edits to them are refused (W-/S-GAME-FILE-HELD).
 Drive DevBench through `python tools/devbench_own.py call ...
---pid <your game>` from any helper that could outlive its run, so it never acts on another session's game.
+--pid <your game>` from any helper that could outlive its run, so it never acts on another session's game. It checks
+only whose game it is, not the load, pause, menu or kill-move state: run `devbench-cli.sh safe` first before a write.
 
 **Headless Skyrim VR (no headset): `bash tools/vr-headless.sh run --desktop <choice> --owner NAME --queue [--park]`.**
 **Before every session ask the user: this desktop (`current`) or a private background desktop

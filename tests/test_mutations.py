@@ -12488,7 +12488,8 @@ MUTATIONS += [pytest.param(path + '/skills/devbench/SKILL.md', anchor, replaceme
     _FVR + 'test_devbench_skill_describes_kept_state', id='final-review-skill-' + path + '-' + name)
     for path in ('agent', '.agents', '.claude') for anchor, replacement, name in [
         ('not loading, then attempts restoration under the same checks', 'not loading, then restores', 'stop'),
-        ('restores byte-exact only once no owned or observed runtime remains', 'restores byte-exact always', 'off'),
+        ("(keeping other sessions' edits) only once no owned or observed runtime remains",
+         "(keeping other sessions' edits) always", 'off'),
     ]]
 
 _FG = 'tests/test_final_review_guards.py::'
@@ -13615,7 +13616,7 @@ MUTATIONS += [pytest.param(path, anchor, replacement, "tests/" + test, id="r450-
      "test_game_snapshot.py::test_a_busy_game_or_no_save_fails_the_capture_and_writes_nothing", "snapshot-loading-fails"),
     ("tools/housekeep.py", "    if planned:", "    if True:",
      "test_housekeep_rules.py::StaleReviewNote", "review-note-current-code"),
-    ("tools/shared_claims.py", "    if pending and Path(str(pending)).exists():", "    if False:",
+    ("tools/shared_claims.py", "    if not unrestored and pending and Path(str(pending)).exists():", "    if False:",
      "test_shared_claims.py::test_a_claim_kept_for_an_unfinished_restore_is_not_released_by_age",
      "kept-claim-not-stale"),
 ]]
