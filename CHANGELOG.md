@@ -20,8 +20,8 @@
   until it is retried; they cannot be released by age. A test file that keeps failing to restore (in use, access
   denied) can be given up on the user's word with `shared_claims.py restore --owner NAME --give-up`; it is left as it
   is and reported. While the test runs it shows as live (restore pending), and
-  other sessions cannot restore it mid-test. Every `shared_claims.py` command (claim, check, release, release-stale,
-  touch, status, seal, restore) reads the machine's queue ledger by default. `--hold` (exit 10, for a launch the user
+  other sessions cannot restore it mid-test. `shared_claims.py` claim, check, release, release-stale, touch, status, seal
+  and restore read the machine's queue ledger by default. `--hold` (exit 10, for a launch the user
   reconfirms) prints the next command to run (the preparation steps first when the emulator driver still needs
   them), and how to restore and release if the user declines.
 - **vr-headless cleanup keeps other sessions' edits.** `on` records the starting state in a journal after the queue
