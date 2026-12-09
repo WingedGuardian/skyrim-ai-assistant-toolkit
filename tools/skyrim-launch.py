@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""skyrim-launch -- start flat Skyrim (Special Edition / Anniversary Edition) for a test, through the shared launch
+queue. The SE/AE counterpart of tools/vr-headless.py (Skyrim VR), with the same queue contract.
+
+    python tools/skyrim-launch.py run --owner NAME --queue [--test-file PATH]... [--game-file PATH]...
+                                       [--approved-at WHEN] [--reason TEXT] [--queue-timeout MIN] [--hold] [--vanilla]
+
+`run` owns the session:
+ 1. It refuses on a Skyrim VR install (use vr-headless), without SkyrimSE.exe, or while any Skyrim, SKSE loader or
+    SteamVR process already runs.
+ 2. It waits for its turn in the shared launch queue (tools/shared_claims.py), which claims both shared slots for
+    NAME. The files listed with --test-file (other files the test changed) and --game-file (files the game itself
+    rewrites during the run that must go back, e.g. SkyrimNet's settings; never saves) are backed up when the turn
+    starts. `--hold` stops at the turn (exit 10) for a launch the user reconfirms.
+ 3. It seals the listed files and starts the game: skse64_loader.exe when present, else SkyrimSE.exe (`--vanilla`
+    forces SkyrimSE.exe). The game opens its window on the CURRENT desktop and may take focus: tell the user
+    before the launch. DevBench answers on port 8920 (or the port in Data/SKSE/Plugins/devbench/runtime.json).
+ 4. It waits until the game exits (a Steam relaunch of the game is followed), then restores the listed files
+    (keeping other sessions' edits) and releases the turn. A restore that does not finish keeps the turn, so no
+    other session launches on a half-restored install; finish it with
+    `python tools/shared_claims.py restore --owner NAME`.
+End a session early through DevBench (`bash tools/devbench-cli.sh exec qqq`, gated) or by closing the game; `run`
+notices the exit and cleans up.
+
+Approval: the queue decides WHEN a launch runs, never WHETHER. Ask the user before every launch (agent
+instructions, "Game launch approval").
+
+Not verified against a running SE/AE game by the toolkit's own tests (they use a fake game folder and fake
+processes); report what you observe.
+
+Exit: 0 the game ran and the files were restored; 2 refused or usage; 3 the game ran but the restore did not
+finish (turn kept); 10 held at the turn (`--hold`).
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+
+GAME_EXE = "SkyrimSE.exe"            # Steam SE and AE, and GOG AE
+LOADER = "skse64_loader.exe"
+VR_EXE = "SkyrimVR.exe"
+FIND_GAME_S = 180.0                  # how long after starting to wait for SkyrimSE.exe to appear
+RELAUNCH_S = 45.0                    # after the first game process exits, how long to look for Steam's relaunch
+TOUCH_EVERY_S = 60.0
+CREATE_NO_WINDOW = 0x08000000
+
+USAGE = ("usage: python tools/skyrim-launch.py run --owner NAME --queue [--test-file PATH]... [--game-file PATH]... "
+         "[--approved-at WHEN] [--reason TEXT] [--queue-timeout MIN] [--hold] [--vanilla]")
+
+
+class Refused(Exception):
+    pass
+
+
+def _vr():
+    """tools/vr-headless.py, for the launch-queue helpers both launchers share (wait_for_turn, seal_test_files,
+    restore_test_files, release_queued_claims, claim_live_test, refuse_foreign_claims)."""
+    spec = importlib.util.spec_from_file_location("vr_headless_queue", TOOLS / "vr-headless.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def game_dir() -> Path:
+    import skyrim_paths
+    try:
+        return Path(skyrim_paths.game_root()[0])
+    except ValueError as e:
+        raise Refused(str(e))
+
+
+def pick_program(root: Path, vanilla: bool) -> Path:
+    """The program to start, or Refused with the reason. VR has its own launcher; LE is not supported."""
+    if (root / VR_EXE).is_file():
+        raise Refused("{} is a Skyrim VR install: start it with `python tools/vr-headless.py run --desktop <choice> "
+                      "--owner NAME --queue`".format(root))
+    game = root / GAME_EXE
+    if not game.is_file():
+        raise Refused("no {} in {}: this launcher is for Skyrim Special Edition / Anniversary Edition (set "
+                      "SKYRIM_GAME_ROOT if the game is elsewhere)".format(GAME_EXE, root))
+    loader = root / LOADER
+    if not vanilla and loader.is_file():
+        return loader
+    return game
+
+
+def game_processes() -> list:
+    """[(pid, start)] for every running SkyrimSE.exe. A failed read raises Unknown (never 'not running')."""
+    import shared_claims
+    try:
+        result = subprocess.run(["tasklist", "/FI", "IMAGENAME eq " + GAME_EXE, "/FO", "CSV", "/NH"],
+                                capture_output=True, text=True, check=True, timeout=20,
+                                creationflags=CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise shared_claims.Unknown("the process list could not be read: {}".format(e)) from e
+    import csv
+    import io
+    out = []
+    for row in csv.reader(io.StringIO(result.stdout)):
+        if len(row) > 1 and row[0].casefold() == GAME_EXE.casefold():
+            pid = int(row[1])
+            start = shared_claims.process_start(pid)
+            if start:
+                out.append((pid, start))
+    return out
+
+
+def started_after(entries, since: float) -> list:
+    """The entries whose process started at or after `since` (epoch seconds), newest first."""
+    import shared_claims
+    floor = datetime.fromtimestamp(since - 2, tz=timezone.utc)
+    found = []
+    for pid, start in entries:
+        when = shared_claims.parse(start)
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        if when >= floor:
+            found.append((when, pid, start))
+    return [(pid, start) for _, pid, start in sorted(found, reverse=True)]
+
+
+def find_game(since: float, timeout: float, touch, sleep=time.sleep, clock=time.monotonic):
+    """The SkyrimSE.exe this run started (the newest started since `since`), or None after `timeout` seconds."""
+    import shared_claims
+    deadline = clock() + timeout
+    while True:
+        try:
+            found = started_after(game_processes(), since)
+        except shared_claims.Unknown:
+            found = []
+        if found:
+            return found[0]
+        if clock() >= deadline:
+            return None
+        touch()
+        sleep(2.0)
+
+
+def wait_for_exit(pid, start, touch, sleep=time.sleep, clock=time.monotonic) -> None:
+    """Return once the process (this PID AND this start time) has exited. An unreadable check is not an exit."""
+    import shared_claims
+    last = clock()
+    while True:
+        try:
+            if not shared_claims.process_alive(pid, start):
+                return
+        except shared_claims.Unknown:
+            pass
+        if clock() - last >= TOUCH_EVERY_S:
+            touch()
+            last = clock()
+        sleep(2.0)
+
+
+def refuse_running_game() -> None:
+    import shared_claims
+    try:
+        running = shared_claims.running_games()
+    except shared_claims.Unknown as e:
+        raise Refused("cannot tell whether a game is running ({}); not launching".format(e))
+    if running:
+        raise Refused("already running: {}; close it first (never stop someone else's game)".format(
+            ", ".join(running)))
+
+
+def devbench_port(root: Path) -> int:
+    runtime = root / "Data" / "SKSE" / "Plugins" / "devbench" / "runtime.json"
+    try:
+        return int(json.loads(runtime.read_text(encoding="utf-8")).get("port") or 8920)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 8920
+
+
+def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanilla, vr=None,
+        popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic, now=time.time) -> int:
+    root = game_dir()
+    program = pick_program(root, vanilla)
+    refuse_running_game()
+    vr = vr or _vr()
+    vr.refuse_foreign_claims(owner)
+    vr.wait_for_turn(owner, "current", reason, approved_at, timeout_min, files=files, game_files=game_files)
+    if hold:
+        print(json.dumps({"held": True, "exit": 10,
+                          "next": "reconfirm with the user, then run: python tools/skyrim-launch.py run --owner {} "
+                                  "--queue{} within 30 minutes (same owner; the held turn keeps the listed files)"
+                                  .format(owner, " --vanilla" if vanilla else ""),
+                          "if_declined": "python tools/shared_claims.py restore --owner {0}, then release each slot: "
+                                         "python tools/shared_claims.py release SLOT --owner {0}".format(owner)}))
+        return 10
+    claimed = vr.claim_live_test(owner)
+
+    def touch():
+        vr.touch_claim(owner)
+
+    started = False
+    try:
+        vr.seal_test_files(owner)
+        since = now()
+        popen([str(program)], cwd=str(root), creationflags=CREATE_NO_WINDOW,
+              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        started = True
+        print(json.dumps({"started": str(program), "devbench_port": devbench_port(root)}), flush=True)
+        game = find_game(since, FIND_GAME_S, touch, sleep=sleep, clock=clock)
+        if game is None:
+            print("WARNING: no {} appeared within {:.0f} s of starting {}; cleaning up".format(
+                GAME_EXE, FIND_GAME_S, program.name), file=sys.stderr)
+        while game is not None:
+            print(json.dumps({"game": {"pid": game[0], "start": game[1]}}), flush=True)
+            wait_for_exit(game[0], game[1], touch, sleep=sleep, clock=clock)
+            # Steam may close the first process and start the game again (DRM relaunch): follow the new one.
+            exited = now()
+            game = find_game(exited, RELAUNCH_S, touch, sleep=sleep, clock=clock)
+        print(json.dumps({"exited": True}), flush=True)
+    finally:
+        vr.restore_test_files(owner)
+        if test_files_restored(owner):
+            vr.release_queued_claims(owner)
+            vr.release_live_test(claimed)
+        else:
+            print("WARNING: the listed files were not restored, so {}'s turn is KEPT: no other session may launch "
+                  "on a half-restored install. Once the game has closed: `python tools/shared_claims.py restore "
+                  "--owner {}`, then release each slot".format(owner, owner), file=sys.stderr)
+            if started:
+                return 3
+    return 0 if started else 2
+
+
+def test_files_restored(owner) -> bool:
+    """True when the turn holds no listed files, or their restore finished."""
+    import shared_claims
+    try:
+        held = shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path()))
+    except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError):
+        return False
+    return not held or bool(held.get("restored"))
+
+
+def main(argv) -> int:
+    args = list(argv)
+    if not args or args[0] != "run":
+        print(USAGE, file=sys.stderr)
+        return 2
+    args = args[1:]
+    opts = {"owner": None, "files": [], "game_files": [], "approved_at": None, "reason": "skyrim-launch run",
+            "timeout": 240, "hold": False, "vanilla": False, "queue": False}
+    i = 0
+    try:
+        while i < len(args):
+            a = args[i]
+            if a in ("--queue", "--hold", "--vanilla"):
+                opts[a[2:]] = True
+                i += 1
+                continue
+            if a not in ("--owner", "--test-file", "--game-file", "--approved-at", "--reason", "--queue-timeout"):
+                raise ValueError("unknown option {}".format(a))
+            value = args[i + 1]
+            if a == "--owner":
+                opts["owner"] = value
+            elif a == "--test-file":
+                opts["files"].append(value)
+            elif a == "--game-file":
+                opts["game_files"].append(value)
+            elif a == "--approved-at":
+                opts["approved_at"] = value
+            elif a == "--reason":
+                opts["reason"] = value
+            else:
+                opts["timeout"] = int(value)
+            i += 2
+    except (IndexError, ValueError) as e:
+        print("skyrim-launch: {}\n{}".format(e, USAGE), file=sys.stderr)
+        return 2
+    if not opts["owner"] or not opts["queue"]:
+        print("skyrim-launch: a launch needs --owner NAME and --queue (it always waits for its turn)\n" + USAGE,
+              file=sys.stderr)
+        return 2
+    try:
+        return run(opts["owner"], opts["files"], opts["game_files"], opts["approved_at"], opts["reason"],
+                   opts["timeout"], opts["hold"], opts["vanilla"])
+    except Refused as e:
+        print("REFUSED: {}".format(e), file=sys.stderr)
+        return 2
+    except Exception as e:                       # the vr-headless helpers raise their own Refused
+        if type(e).__name__ == "Refused":
+            print("REFUSED: {}".format(e), file=sys.stderr)
+            return 2
+        raise
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

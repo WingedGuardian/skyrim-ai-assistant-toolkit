@@ -1,0 +1,206 @@
+"""tools/skyrim-launch.py (flat SE/AE launcher through the launch queue) against a fake game folder, fake processes and
+a fake queue -- never a real game."""
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+TOOL = REPO / "tools" / "skyrim-launch.py"
+
+
+@pytest.fixture
+def sl(monkeypatch):
+    sys.path.insert(0, str(REPO / "tools"))
+    spec = importlib.util.spec_from_file_location("skyrim_launch", TOOL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class FakeQueue:
+    """The vr-headless queue helpers, recording the order they were called in."""
+
+    def __init__(self, restored=True):
+        self.calls = []
+        self.restored = restored
+
+    def refuse_foreign_claims(self, owner):
+        self.calls.append("foreign")
+
+    def wait_for_turn(self, owner, desktop, reason, approved_at, timeout_min, files=(), game_files=()):
+        self.calls.append(("turn", desktop, tuple(files), tuple(game_files)))
+        return {"turn": True}
+
+    def claim_live_test(self, owner):
+        self.calls.append("claim")
+        return owner
+
+    def touch_claim(self, owner):
+        pass
+
+    def seal_test_files(self, owner):
+        self.calls.append("seal")
+
+    def restore_test_files(self, owner):
+        self.calls.append("restore")
+
+    def release_queued_claims(self, owner):
+        self.calls.append("release")
+
+    def release_live_test(self, name):
+        self.calls.append("release-live")
+
+
+def game(tmp_path, *names):
+    for name in names:
+        (tmp_path / name).write_bytes(b"")
+    return tmp_path
+
+
+def wire(sl, monkeypatch, root, queue, games, restored=True, running=()):
+    """games: the list of (pid, start) lists find_game returns in turn (None = nothing found)."""
+    monkeypatch.setattr(sl, "game_dir", lambda: root)
+    monkeypatch.setattr(sl, "refuse_running_game",
+                        lambda: (_ for _ in ()).throw(sl.Refused("already running: x")) if running else None)
+    seq = list(games)
+    monkeypatch.setattr(sl, "find_game", lambda since, timeout, touch, **kw: seq.pop(0) if seq else None)
+    waited = []
+    monkeypatch.setattr(sl, "wait_for_exit", lambda pid, start, touch, **kw: (waited.append(pid),
+                                                                              queue.calls.append(("exit", pid))))
+    monkeypatch.setattr(sl, "test_files_restored", lambda owner: restored)
+    started = []
+
+    def popen(argv, **kw):
+        started.append((argv, kw))
+        queue.calls.append(("start", Path(argv[0]).name))
+    return started, popen
+
+
+def call(sl, queue, popen, hold=False, vanilla=False, files=(), game_files=()):
+    return sl.run("tester", list(files), list(game_files), None, "test", 5, hold, vanilla, vr=queue, popen=popen,
+                  sleep=lambda s: None, now=lambda: 1000.0)
+
+
+def test_a_vr_install_is_sent_to_vr_headless(sl, tmp_path, monkeypatch):
+    root = game(tmp_path, "SkyrimVR.exe", "SkyrimSE.exe")
+    monkeypatch.setattr(sl, "game_dir", lambda: root)
+    with pytest.raises(sl.Refused, match="vr-headless"):
+        call(sl, FakeQueue(), lambda *a, **k: None)
+
+
+def test_no_skyrimse_exe_refuses_before_queueing(sl, tmp_path, monkeypatch):
+    queue = FakeQueue()
+    monkeypatch.setattr(sl, "game_dir", lambda: tmp_path)
+    with pytest.raises(sl.Refused, match="SkyrimSE.exe"):
+        call(sl, queue, lambda *a, **k: None)
+    assert queue.calls == []
+
+
+def test_a_running_game_refuses_before_queueing(sl, tmp_path, monkeypatch):
+    queue = FakeQueue()
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [], running=True)
+    with pytest.raises(sl.Refused, match="already running"):
+        call(sl, queue, popen)
+    assert queue.calls == []
+
+
+@pytest.mark.parametrize("names,vanilla,want", [
+    (("SkyrimSE.exe", "skse64_loader.exe"), False, "skse64_loader.exe"),
+    (("SkyrimSE.exe", "skse64_loader.exe"), True, "SkyrimSE.exe"),
+    (("SkyrimSE.exe",), False, "SkyrimSE.exe"),
+])
+def test_the_loader_is_started_when_present(sl, tmp_path, monkeypatch, names, vanilla, want):
+    queue = FakeQueue()
+    root = game(tmp_path, *names)
+    started, popen = wire(sl, monkeypatch, root, queue, [(77, "s")])
+    assert call(sl, queue, popen, vanilla=vanilla) == 0
+    assert Path(started[0][0][0]).name == want
+    assert started[0][1]["creationflags"] & 0x08000000        # no console window for the loader
+
+
+def test_order_turn_seal_start_exit_restore_release(sl, tmp_path, monkeypatch):
+    queue = FakeQueue()
+    root = game(tmp_path, "SkyrimSE.exe", "skse64_loader.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")])
+    assert call(sl, queue, popen, files=["C:/x/a.ini"], game_files=["C:/x/b.yaml"]) == 0
+    assert queue.calls == ["foreign", ("turn", "current", ("C:/x/a.ini",), ("C:/x/b.yaml",)), "claim", "seal",
+                           ("start", "skse64_loader.exe"), ("exit", 77), "restore", "release", "release-live"]
+
+
+def test_a_steam_relaunch_is_followed_to_the_second_game(sl, tmp_path, monkeypatch):
+    queue = FakeQueue()
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [(77, "a"), (78, "b")])
+    assert call(sl, queue, popen) == 0
+    assert [c for c in queue.calls if isinstance(c, tuple) and c[0] == "exit"] == [("exit", 77), ("exit", 78)]
+    assert queue.calls.index("restore") > queue.calls.index(("exit", 78))
+
+
+def test_an_unfinished_restore_keeps_the_turn(sl, tmp_path, monkeypatch, capsys):
+    queue = FakeQueue()
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")], restored=False)
+    assert call(sl, queue, popen, files=["C:/x/a.ini"]) == 3
+    assert "release" not in queue.calls and "release-live" not in queue.calls
+    assert "KEPT" in capsys.readouterr().err
+
+
+def test_hold_stops_at_the_turn_without_starting(sl, tmp_path, monkeypatch, capsys):
+    queue = FakeQueue()
+    root = game(tmp_path, "SkyrimSE.exe")
+    started, popen = wire(sl, monkeypatch, root, queue, [(77, "s")])
+    assert call(sl, queue, popen, hold=True) == 10
+    assert started == [] and "seal" not in queue.calls
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert "skyrim-launch.py run --owner tester --queue" in out["next"] and "restore --owner tester" in out["if_declined"]
+
+
+def test_a_game_that_never_appears_still_restores_and_releases(sl, tmp_path, monkeypatch):
+    queue = FakeQueue()
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [])
+    assert call(sl, queue, popen) == 0
+    assert queue.calls[-3:] == ["restore", "release", "release-live"]
+
+
+def test_a_failed_start_restores_and_releases(sl, tmp_path, monkeypatch):
+    queue = FakeQueue()
+    root = game(tmp_path, "SkyrimSE.exe")
+    wire(sl, monkeypatch, root, queue, [])
+
+    def broken(*a, **k):
+        raise OSError("cannot start")
+    with pytest.raises(OSError):
+        call(sl, queue, broken)
+    assert queue.calls[-3:] == ["restore", "release", "release-live"]
+
+
+def test_started_after_keeps_only_processes_from_this_run(sl, monkeypatch):
+    import shared_claims
+    monkeypatch.setattr(shared_claims, "parse", lambda s: __import__("datetime").datetime.fromisoformat(s))
+    entries = [(1, "1970-01-01T00:16:00+00:00"), (2, "1970-01-01T00:16:50+00:00"), (3, "1970-01-01T00:17:00+00:00")]
+    # since = 1000 s = 00:16:40 (2 s grace): 2 and 3 qualify, newest first
+    assert sl.started_after(entries, 1000.0) == [(3, "1970-01-01T00:17:00+00:00"), (2, "1970-01-01T00:16:50+00:00")]
+
+
+@pytest.mark.parametrize("argv", [["run", "--queue"], ["run", "--owner", "x"], ["launch"], ["run", "--owner"]])
+def test_usage_needs_run_owner_and_queue(sl, argv):
+    assert sl.main(argv) == 2
+
+
+def test_wait_for_exit_does_not_count_an_unreadable_check_as_an_exit(sl, monkeypatch):
+    import shared_claims
+    answers = [shared_claims.Unknown("busy"), True, False]
+
+    def alive(pid, start):
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    monkeypatch.setattr(shared_claims, "process_alive", alive)
+    sl.wait_for_exit(1, "s", lambda: None, sleep=lambda s: None, clock=lambda: 0.0)
+    assert answers == []

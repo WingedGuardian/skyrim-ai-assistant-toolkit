@@ -115,6 +115,7 @@ CORE_REQUIRED = (
     "tools/vr-headless.sh",
     "tools/vr-headless.py",
     "tools/vr_test_context.py",
+    "tools/skyrim-launch.py",          # v4.5.0: the SE/AE launcher through the launch queue
     "tools/modding_harness/context_windows.py",
     "tools/modding_harness/test_context.py",
     "tools/shared_claims.py",         # v4.5.0: the launch queue and shared claims every launcher checks

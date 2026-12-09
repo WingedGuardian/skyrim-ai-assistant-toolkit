@@ -13655,3 +13655,22 @@ MUTATIONS += [pytest.param(path, anchor, replacement, "tests/" + test, id="r450-
      "kept-claim-not-stale"),
 ]]
 
+# 4.5.0: tools/skyrim-launch.py, the SE/AE launcher through the launch queue (user ruling 2026-12-09: a Skyrim toolkit,
+# not a VR toolkit; flat Skyrim keeps an agent launch route).
+_SL = "tests/test_skyrim_launch.py::"
+MUTATIONS += [pytest.param("tools/skyrim-launch.py", anchor, replacement, _SL + test, id="skyrim-launch-" + name)
+              for anchor, replacement, test, name in [
+    ("    if (root / VR_EXE).is_file():", "    if False:", "test_a_vr_install_is_sent_to_vr_headless", "vr-refused"),
+    ("    if not vanilla and loader.is_file():", "    if False:", "test_the_loader_is_started_when_present", "loader"),
+    ("        if test_files_restored(owner):", "        if True:", "test_an_unfinished_restore_keeps_the_turn",
+     "restore-keeps-turn"),
+    ("            game = find_game(exited, RELAUNCH_S, touch, sleep=sleep, clock=clock)", "            game = None",
+     "test_a_steam_relaunch_is_followed_to_the_second_game", "relaunch-followed"),
+    ("    refuse_running_game()\n    vr = vr or _vr()", "    vr = vr or _vr()",
+     "test_a_running_game_refuses_before_queueing", "running-game-refused"),
+    ("        except shared_claims.Unknown:\n            pass\n        if clock() - last >= TOUCH_EVERY_S:",
+     "        except shared_claims.Unknown:\n            return\n        if clock() - last >= TOUCH_EVERY_S:",
+     "test_wait_for_exit_does_not_count_an_unreadable_check_as_an_exit", "unknown-not-exit"),
+    ("        vr.seal_test_files(owner)\n        since = now()", "        since = now()",
+     "test_order_turn_seal_start_exit_restore_release", "seal-before-start"),
+]]
