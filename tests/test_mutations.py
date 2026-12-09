@@ -9216,12 +9216,21 @@ _QL = [
      'rule-S-LAUNCH-OUTSIDE-QUEUE-segments'),
 ]
 _QL.append(('tools/skyguard/queue_launch.py',
-             '        elif (braced := BRACED_VAR_RE.match(command, i)) and (i == 0 or command[i - 1] != "\\\\"):\n', '        elif False:\n',
+             '        elif braced := BRACED_VAR_RE.match(command, i):\n', '        elif False:\n',
              'tests/test_queue_launch.py::test_a_command_that_only_names_the_game_is_not[braced-var-hash]',
              'rule-S-LAUNCH-OUTSIDE-QUEUE-braced-variable'))
-_QL.append(('tools/skyguard/queue_launch.py', 'BRACED_VAR_RE = re.compile(r"\\$\\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*[^}\\s;|&]*\\}")', 'BRACED_VAR_RE = re.compile(r"\\$\\{[^}]*\\}")',
+_QL.append(('tools/skyguard/queue_launch.py', 'BRACED_VAR_RE = re.compile(r"""\\$\\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*[^}\\s;|&\'"`$(){}<>]*\\}""")', 'BRACED_VAR_RE = re.compile(r"\\$\\{[^}]*\\}")',
              'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[dollar-brace-across-lines]',
              'rule-S-LAUNCH-OUTSIDE-QUEUE-braced-variable-bounded'))
+_QL.append(('tools/skyguard/queue_launch.py', 'BRACED_VAR_RE = re.compile(r"""\\$\\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*[^}\\s;|&\'"`$(){}<>]*\\}""")', 'BRACED_VAR_RE = re.compile(r"\\$\\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*[^}\\s;|&]*\\}")',
+             'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[quoted-brace-in-default]',
+             'rule-S-LAUNCH-OUTSIDE-QUEUE-braced-body-narrow'))
+_QL.append(('tools/skyguard/queue_launch.py', '        elif command[i:i + 2] == "$(" or ch == "`":\n', '        elif False:\n',
+             'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[command-substitution]',
+             'rule-S-LAUNCH-OUTSIDE-QUEUE-substitution'))
+_QL.append(('tools/skyguard/queue_launch.py', '        if quote == \'"\' and (command[i:i + 2] == "$(" or ch == "`"):\n', '        if False:\n',
+             'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[quoted-substitution]',
+             'rule-S-LAUNCH-OUTSIDE-QUEUE-quoted-substitution'))
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _QL]
 
 # Held game files (2026-12-09): W-/S-GAME-FILE-HELD, its engine wiring, the queue's restored check and both target kinds.

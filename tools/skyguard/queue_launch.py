@@ -34,7 +34,9 @@ SHELLS = frozenset(("bash", "sh", "pwsh", "powershell"))
 ASSIGNMENT_RE = re.compile(r"^\w+=")
 STEAM_RUNNERS = RUNNERS | {"steam", "explorer"}
 SHELL_TEXT_FLAGS = frozenset(("-c", "-lc", "-ic", "-command", "/c"))
-BRACED_VAR_RE = re.compile(r"\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*[^}\s;|&]*\}")
+# The body may not hold anything that lets bash keep the brace open (a quoted or nested `}`) or that runs code
+# (`$(`, backticks): `${x:-'}'} ; ./sksevr_loader.exe` must split (re-review round 2).
+BRACED_VAR_RE = re.compile(r"""\$\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*[^}\s;|&'"`$(){}<>]*\}""")
 
 
 def _name(word):
@@ -195,6 +197,12 @@ def _segments(command):
     i = 0
     while i < len(command):
         ch = command[i]
+        if quote == '"' and (command[i:i + 2] == "$(" or ch == "`"):
+            # bash runs a substitution inside double quotes too: judge its body as a command (round 2).
+            parts.append("".join(current))
+            current = []
+            i += 2 if ch == "$" else 1
+            continue
         if quote:
             current.append(ch)
             if ch == "\\" and quote == '"' and i + 1 < len(command):
@@ -206,11 +214,17 @@ def _segments(command):
         elif ch in "'\"":
             quote = ch
             current.append(ch)
-        elif (braced := BRACED_VAR_RE.match(command, i)) and (i == 0 or command[i - 1] != "\\"):
+        elif braced := BRACED_VAR_RE.match(command, i):
             # `${GAME}/SkyrimVR.exe` / `${env:G}`: one well-formed variable, never spanning ; | & or a newline
             # (review A-M1; re-review N1: an unbounded match swallowed `${ ; ./sksevr_loader.exe ; }` whole).
             current.append(braced.group())
             i = braced.end()
+            continue
+        elif command[i:i + 2] == "$(" or ch == "`":
+            # A command substitution runs its body: judge it as a command of its own (re-review round 2).
+            parts.append("".join(current))
+            current = []
+            i += 2 if ch == "$" else 1
             continue
         elif ch in ";|\n{}" or (ch == "&" and command[i:i + 2] == "&&"):
             parts.append("".join(current))
