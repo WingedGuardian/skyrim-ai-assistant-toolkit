@@ -28,8 +28,9 @@
 #
 # exec, call, notify and tool (except read-only inspect/ping/capture) first run `safe` and refuse with
 # exit 7 (unsafe NOW: wait and retry) while a load is in progress, frames are not advancing (paused, or a load or
-# save holding the main thread), main-thread tasks are queued, a blocking menu is open or the player is in a kill
-# move. Exit 4 stays DevBench's 400 (bad arguments: a retry will not help).
+# save holding the main thread), main-thread tasks are queued, any menu is open or the player is in a kill
+# move. Exit 4 stays DevBench's 400 (bad arguments: a retry will not help); exit 1 means DevBench did not answer
+# at all (the game is not running with a save loaded: retrying will not help either).
 # Override deliberately with --force right after the command (or DEVBENCH_FORCE=1).
 #
 # Port: read from Data/SKSE/Plugins/devbench/runtime.json when present, else the per-runtime default
@@ -113,6 +114,8 @@ jstr() { # $1 as the inside of a JSON string, for the no-jq path (review 2026-12
     s=${s//$'\t'/"${bs}t"}
     s=${s//$'\n'/"${bs}n"}
     s=${s//$'\r'/}
+    # Any other control character is invalid inside a JSON string: drop it (review 2026-12-09).
+    s=$(printf '%s' "$s" | tr -d '\000-\010\013\014\016-\037')
     printf '%s' "$s"
 }
 
@@ -148,9 +151,10 @@ safe_check() {
     local h1 h2 rc f1 f2 pend life st blocked km ret
     h1=$(http GET /api/health); rc=$?
     [ $rc -eq 5 ] && { echo "UNSAFE: this DevBench predates /api/health, so safety cannot be checked"; return 7; }
-    [ $rc -eq 0 ] || return 1
+    # 1 = DevBench did not answer (no game): the caller exits 1. Anything else (504 busy, HTTP error) is 7: unsafe now.
+    [ $rc -eq 0 ] || { [ $rc -eq 1 ] && return 1; return 7; }
     sleep 0.5
-    h2=$(http GET /api/health) || return 1
+    h2=$(http GET /api/health) || { rc=$?; [ $rc -eq 1 ] && return 1; return 7; }
     f1=$(printf '%s' "$h1" | jget '.frame'); f2=$(printf '%s' "$h2" | jget '.frame')
     pend=$(printf '%s' "$h2" | jget '.pendingTasks'); life=$(printf '%s' "$h2" | jget '.lastLifecycle')
     [ -n "$f2" ] || { echo "UNSAFE: /api/health carried no frame counter"; return 7; }
@@ -158,18 +162,20 @@ safe_check() {
     [ "$life" = "preLoadGame" ] && { echo "UNSAFE: a load is in progress (last lifecycle preLoadGame)"; return 7; }
     [ "$f1" != "$f2" ] || { echo "UNSAFE: frames are not advancing ($f2): paused, loading or saving"; return 7; }
     [ "${pend:-0}" = "0" ] || { echo "UNSAFE: the main thread has $pend task(s) queued"; return 7; }
-    st=$(post inspect '{"kind":"state"}') || return 1
+    st=$(post inspect '{"kind":"state"}') || { rc=$?; [ $rc -eq 1 ] && return 1; return 7; }
     if [ "$HAVE_JQ" -eq 1 ]; then
         blocked=$(printf '%s' "$st" | jq -r '[.blockedBy[]?.name] | join(", ")' 2>/dev/null)
     else
         blocked=$(printf '%s' "$st" | tr -d '\n' | sed -n 's/.*"blockedBy"[[:space:]]*:[[:space:]]*\[[^]]*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
     fi
-    [ -z "$blocked" ] || { echo "UNSAFE: a blocking menu is open ($blocked)"; return 7; }
-    km=$(post papyrus '{"action":"call","script":"Actor","function":"IsInKillMove","args":[],"self":{"form":"0x14"}}') || return 1
+    # Every menu DevBench reports in blockedBy refuses (Journal, inventory and quick menu included): a write that
+    # is known to work with one open goes through --force, after checking the effect in game.
+    [ -z "$blocked" ] || { echo "UNSAFE: a menu is open ($blocked); --force if this write is known to work with it open"; return 7; }
+    km=$(post papyrus '{"action":"call","script":"Actor","function":"IsInKillMove","args":[],"self":{"form":"0x14"}}') || { rc=$?; [ $rc -eq 1 ] && return 1; return 7; }
     ret=$(printf '%s' "$km" | jget '.returned')
     [ "$ret" = "true" ] && { echo "UNSAFE: the player is in a kill move"; return 7; }
     [ "$ret" = "false" ] || { echo "UNSAFE: the kill-move check gave no answer"; return 7; }
-    echo "SAFE (frame $f1 -> $f2, nothing queued, no blocking menu, no kill move)"
+    echo "SAFE (frame $f1 -> $f2, nothing queued, no menu open, no kill move)"
 }
 
 # Writes refuse unless safe; --force (or DEVBENCH_FORCE=1) is a deliberate, visible override.
@@ -179,6 +185,8 @@ gate() {
     out=$(safe_check); rc=$?
     [ $rc -eq 0 ] && return 0
     [ -n "$out" ] && echo "$out" >&2
+    # No answer at all is not "wait and retry": the game is not running (dead_port said so). Exit 1 as before 4.5.0.
+    [ $rc -eq 1 ] && exit 1
     echo "  refusing to act; retry when \`devbench-cli.sh safe\` says SAFE, or pass --force deliberately" >&2
     exit 7
 }

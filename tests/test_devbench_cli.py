@@ -265,6 +265,26 @@ def test_writes_refuse_and_send_nothing_when_unsafe(mode, why, args, tmp_path, m
     assert writes == [], writes
 
 
+@pytest.mark.parametrize("args", [("exec", "player.getav health"), ("notify", "hello")])
+def test_a_write_with_no_devbench_at_all_exits_1_not_7(args):
+    """Review 2026-12-09: a write with the game closed used to exit 7 ("wait and retry"), so an agent could retry
+    for ever. No answer at all is exit 1, as before 4.5.0, with the closed-game message."""
+    sock, port = held_dead_port()
+    try:
+        r = run_cli(*args, port=port)
+    finally:
+        sock.close()
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "no response" in r.stderr.lower()
+
+
+def test_a_write_while_the_main_thread_is_busy_is_7(tmp_path, monkeypatch):
+    """A 504 from the safety check means the game is busy now: wait and retry (7), not 'not running' (1)."""
+    r, writes = _gated("busy504", ("exec", "player.getav health"), tmp_path, monkeypatch)
+    assert r.returncode == 7, r.stdout + r.stderr
+    assert writes == [], writes
+
+
 def test_a_safe_game_lets_the_write_through(tmp_path, monkeypatch):
     r, writes = _gated("running", ("exec", "player.getav health"), tmp_path, monkeypatch)
     assert r.returncode == 0, r.stdout + r.stderr
@@ -297,6 +317,8 @@ def test_safe_reports_the_reason(mode, code, why, mask_jq, tmp_path, monkeypatch
     (("exec", 'help "Foo" 4'), "command", 'help "Foo" 4'),
     (("exec", "say a" + chr(92) + "b"), "command", "say a" + chr(92) + "b"),
     (("notify", 'the "hero" is here'), "args", ['the "hero" is here']),
+    # Other control characters: jq escapes them, the no-jq path drops them; either way the body is valid JSON.
+    (("notify", "bell" + chr(7) + "here" + chr(27)), "args", ["bell" + chr(7) + "here" + chr(27)]),
 ])
 def test_writes_send_valid_json_with_and_without_jq(args, key, want, mask_jq, tmp_path, monkeypatch):
     # review 2026-12-08: without jq the body was built by interpolation, so a quote broke the JSON (DevBench: 400)
@@ -310,4 +332,6 @@ def test_writes_send_valid_json_with_and_without_jq(args, key, want, mask_jq, tm
     assert r.returncode == 0, r.stdout + r.stderr
     sent = [json.loads(x.split(" ", 1)[1]) for x in log.read_text(encoding="utf-8").splitlines()
             if x.startswith(("/api/tool/console", "/api/tool/papyrus")) and "IsInKillMove" not in x]
+    if mask_jq and isinstance(want, list):
+        want = ["".join(c for c in w if c in "\t\n" or ord(c) >= 32) for w in want]
     assert sent and sent[0][key] == want, sent

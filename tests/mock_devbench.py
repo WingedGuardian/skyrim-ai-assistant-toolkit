@@ -38,7 +38,7 @@ def health_body() -> dict:
         # Frames tick on the loading screen, but the last lifecycle event is the load starting.
         return {"ok": True, "lastLifecycle": "preLoadGame", "frame": 1000 + n * 90,
                 "lastTaskFrame": 990 + n * 90, "pendingTasks": 0, **common}
-    if MODE in ("running", "bench", "blocked", "killmove"):
+    if MODE in ("running", "bench", "blocked", "killmove", "busy504"):   # busy504: health answers, tools 504
         return {"ok": True, "lastLifecycle": "postLoadGame", "frame": 1000 + n * 90,
                 "lastTaskFrame": 990 + n * 90, "pendingTasks": 0, **common}
     if MODE == "paused":
