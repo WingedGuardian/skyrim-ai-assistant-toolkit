@@ -26,7 +26,8 @@ queue (tools/shared_claims.py) for its turn instead of refusing; `--hold` stops 
 can reconfirm the launch with the user first, then runs the same command without `--queue --hold` (same `--owner`).
 `--test-file PATH` (repeatable, with `--queue`) lists other files the caller's test changes: the queue backs them up at
 the turn, `run` seals them just before the game starts and restores them after it exits (other sessions' edits to them
-are kept), before the turn is released.
+are kept), before the turn is released. `--game-file PATH` lists a file the game itself rewrites during the run
+(SkyrimNet settings, not saves): it is reset to its original after exit, the live copy kept in the journal.
 The held turn is bound to the process that exited, so after 30 quiet minutes another session may release it.
 While waiting, X4 and flat Skyrim count as running games (shared_claims.running_games); a run without `--queue` checks
 only for Skyrim VR and SteamVR. Managed tests need a verified turn in the pinned launch queue. They record
@@ -1451,7 +1452,7 @@ def touch_claim(owner) -> None:
 
 
 def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, sleep=time.sleep, clock=time.monotonic,
-                  files=()):
+                  files=(), game_files=()):
     """Queue this process (shared_claims launch queue) and wait until it is first and the install is free; the turn
     claims both slots for `owner`, bound to this process. Returns the turn record; raises Refused on timeout (the
     ticket is removed). The queue decides WHEN a launch runs, never WHETHER: consent stays per launch.
@@ -1460,11 +1461,14 @@ def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, s
     from the queue ends the wait as a clean refusal.
     FILES: other files the caller's test changes (user ruling 2026-12-08). This launcher's own rollback journal
     covers what it stages; the queue backs FILES up at the turn, `run` seals them just before the game starts and
-    restores them (keeping other sessions' edits) after it exits, before the turn is released."""
+    restores them (keeping other sessions' edits) after it exits, before the turn is released. GAME_FILES: files the
+    game itself rewrites during the run that must go back (SkyrimNet settings, not saves): reset to the original
+    after exit, the live copy kept in the queue's journal."""
     import shared_claims
     try:
         ticket = shared_claims.enqueue(owner, reason, os.getpid(), desktop, approved_at=approved_at,
-                                       files=[str(Path(f).resolve()) for f in files])
+                                       files=[str(Path(f).resolve()) for f in files],
+                                       game_files=[str(Path(f).resolve()) for f in game_files])
     except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
         raise Refused("could not join the launch queue: {}".format(e))
     print(json.dumps({"queued": ticket}), flush=True)
@@ -1522,6 +1526,9 @@ def restore_test_files(owner) -> None:
             return
         report = shared_claims.restore(owner, path=path)
         print(json.dumps({"test_files_restored": report}), flush=True)
+        for name in report.get("reset", []):
+            print("note: {} was reset to its original; the version the run left is kept in {}".format(
+                name, held["folder"]), file=sys.stderr)
         for name, why in report["kept"].items():
             print("WARNING: kept as it is now, not restored: {} ({}); its original is in {}".format(
                 name, why, held["folder"]), file=sys.stderr)
@@ -1973,7 +1980,7 @@ def cmd_status() -> int:
 
 
 USAGE = ("usage: vr-headless {status | run --desktop background|current [--park] [--emu] [--force] [--owner NAME] "
-         "[--queue [--hold] [--approved-at T] [--reason R] [--queue-timeout MIN] [--test-file PATH ...]] | on [--force] [--park] | "
+         "[--queue [--hold] [--approved-at T] [--reason R] [--queue-timeout MIN] [--test-file PATH ...] [--game-file PATH ...]] | on [--force] [--park] | "
          "launch --desktop background|current [--owner NAME] | stop | off [--skyrimnet-db restore|keep] | emu on|off}")
 
 
@@ -2002,15 +2009,16 @@ def main(argv) -> int:
         queue = None
         if args[0] == "run" and ("--queue" in args or "--hold" in args):
             queue = {"hold": "--hold" in args, "approved_at": None, "reason": "headless run", "timeout": 240,
-                     "files": []}
+                     "files": [], "game_files": []}
             if "--queue" not in args:
                 raise Refused("--hold needs --queue")
-            while "--test-file" in args:
-                i = args.index("--test-file")
-                if i + 1 >= len(args) or args[i + 1].startswith("--"):
-                    raise Refused("--test-file needs a path")
-                queue["files"].append(args[i + 1])
-                args = args[:i] + args[i + 2:]
+            for flag, key in (("--test-file", "files"), ("--game-file", "game_files")):
+                while flag in args:
+                    i = args.index(flag)
+                    if i + 1 >= len(args) or args[i + 1].startswith("--"):
+                        raise Refused("{} needs a path".format(flag))
+                    queue[key].append(args[i + 1])
+                    args = args[:i] + args[i + 2:]
             args = [a for a in args if a not in ("--queue", "--hold")]
             for flag, key, cast in (("--approved-at", "approved_at", str), ("--reason", "reason", str),
                                     ("--queue-timeout", "timeout", int)):
@@ -2033,7 +2041,7 @@ def main(argv) -> int:
                     return 0
                 if queue:
                     wait_for_turn(CLAIM_OWNER, desktop, queue["reason"], queue["approved_at"], queue["timeout"],
-                                  files=queue["files"])
+                                  files=queue["files"], game_files=queue["game_files"])
                     if queue["hold"]:
                         print(json.dumps({"held": True, "exit": 10, "next": "reconfirm with the user, then run "
                                           "--desktop {} --owner {} (same owner, without --queue/--hold) within 30 "

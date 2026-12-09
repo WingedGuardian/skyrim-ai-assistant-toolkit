@@ -70,6 +70,8 @@ files=[absolute paths])`, or `files=[]` when it changes none or keeps its own jo
 refuses a test without the list, backs the files up when it grants the turn, and keeps the turn's slots until
 `python tools/shared_claims.py restore --owner NAME` has run after the game closed: it puts the originals back and
 keeps other sessions' edits to the same files. Run `seal --owner NAME` just before starting the game, after staging.
+Files the game itself rewrites during the run that must go back (SkyrimNet settings; never saves) are listed with
+`game_files=[...]` / `--game-file PATH`: they are reset after exit, and the version the run left stays in the journal.
 Drive DevBench through `python tools/devbench_own.py call ...
 --pid <your game>` from any helper that could outlive its run, so it never acts on another session's game.
 

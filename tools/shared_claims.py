@@ -660,12 +660,15 @@ def _save_queue(ledger: Ledger, tickets: list) -> None:
 
 
 def enqueue(owner, reason, pid, desktop, approved_at=None, session=None, path=None, now=None,
-            alive=process_alive, files=None, kind="test") -> dict:
+            alive=process_alive, files=None, kind="test", game_files=None) -> dict:
     """Add a ticket for OWNER bound to process PID (re-entrant for the same process: its live ticket is returned).
     A live ticket of OWNER held by ANOTHER process refuses: sharing it would hand that process's turn, bound to its
     pid, to this one, and either one's exit would remove the other's place (review 2026-12-08)."""
     owner = _owner_name(owner)
     declared = _declared_files(kind, files)
+    game = _declared_files(kind, game_files or []) if kind == "test" else None
+    if kind == "play" and game_files:
+        raise Refused("a play session lists no test files")
     ledger_file = write_ledger_path(path)
     now = now or now_utc()
     start = process_start(pid)
@@ -687,6 +690,8 @@ def enqueue(owner, reason, pid, desktop, approved_at=None, session=None, path=No
                   "approved_at": approved_at, "enqueued_at": stamp(now), "kind": kind}
         if kind == "test":
             ticket["files"] = declared
+            if game:
+                ticket["game_files"] = game
         tickets.append(ticket)
         _save_queue(ledger, tickets)
         ledger.save(now)
@@ -754,10 +759,11 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
         if ticket.get("kind", "test") == "test":
             if not isinstance(ticket.get("files"), list):
                 raise Refused(NO_FILES.format(owner))
-        if ticket.get("files"):
+        if ticket.get("files") or ticket.get("game_files"):
             folder = _contexts_dir(ledger_file) / ticket["ticket"]
             try:
-                _declared_module().DeclaredFiles.capture(folder, owner, ticket["ticket"], ticket["files"])
+                _declared_module().DeclaredFiles.capture(folder, owner, ticket["ticket"], ticket["files"],
+                                                         game_files=ticket.get("game_files") or [])
             except (OSError, ValueError) as error:
                 raise Refused("the test's files could not be backed up, so it gets no turn: {}".format(error))
             context = str(folder)
@@ -790,7 +796,10 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
 # Every queued TEST lists the files it will change (an empty list for a run that changes none, or whose launcher
 # keeps its own journal, as x4run and vr-headless do). `take_turn` backs them up before granting the turn, `seal`
 # records what the test wrote just before launch, and `restore` (after the game closed) puts originals back while
-# keeping other sessions' edits (modding_harness.declared_context). The turn's slots cannot be released, by the owner
+# keeping other sessions' edits (modding_harness.declared_context). GAME files (game_files=[...], user ruling
+# 2026-12-09) are files the test's game itself rewrites during the run (SkyrimNet settings, not saves): restore puts
+# their original back whatever changed them, after keeping the live copy in the journal. The turn's slots cannot be
+# released, by the owner
 # or as stale, until that restore has run. A play session (kind "play") restores nothing and lists nothing.
 
 NO_FILES = ("{!r}: a queued test must list the files it will change (files=[...], or files=[] if it changes none) "

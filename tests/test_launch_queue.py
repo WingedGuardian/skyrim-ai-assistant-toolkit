@@ -491,3 +491,29 @@ def test_cli_test_file_needs_a_path_and_the_queue(L, capsys):
     assert "--test-file needs a path" in capsys.readouterr().err
     assert vrh.main(["run", "--owner", "a", "--test-file", "C:/x.yaml", "--desktop", "background"]) == 2
     assert sc.queue_status() == []
+
+
+def test_game_files_are_reset_after_the_run_and_their_live_copy_kept(L, tmp_path, monkeypatch, capsys):
+    """User ruling 2026-12-09: SkyrimNet settings the test's game rewrites go back after the run (not saves)."""
+    vrh = _vrh()
+    settings = tmp_path / "Agents.yaml"
+    settings.write_bytes(b"model: a\n")
+    with pytest.raises(sc.Refused, match="play session lists no"):
+        sc.enqueue("p", "play", ME, "main", alive=live, kind="play", game_files=[str(settings)])
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    turn = vrh.wait_for_turn("g", "background", "r", None, 1, sleep=lambda s: None, game_files=[str(settings)])
+    assert turn["game_files"] == [str(settings.resolve())] and turn["context"]
+    vrh.seal_test_files("g")
+    settings.write_bytes(b"model: rewritten by the game\n")
+    vrh.restore_test_files("g")
+    assert settings.read_bytes() == b"model: a\n"
+    assert "reset to its original" in capsys.readouterr().err
+    assert (Path(turn["context"]) / "0000.after-run").read_bytes() == b"model: rewritten by the game\n"
+    vrh.release_queued_claims("g")
+    assert all(sc.Ledger(L).value.get(s) is None for s in sc.SLOTS)
+
+
+def test_cli_game_file_needs_a_path(L, capsys):
+    vrh = _vrh()
+    assert vrh.main(["run", "--queue", "--owner", "a", "--game-file", "--desktop", "background"]) == 2
+    assert "--game-file needs a path" in capsys.readouterr().err
