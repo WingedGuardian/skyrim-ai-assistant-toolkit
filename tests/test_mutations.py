@@ -1625,11 +1625,9 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
     # --- vr-headless ----------------------------------------------------------
     *[pytest.param("tools/vr-headless.py", find, replace, "tests/test_vr_headless.py::" + test, id="vr-headless-" + tid)
       for tid, find, replace, test in [
-          ("no-restore-on-failure", "        problems = restore_entries(entries)\n        if problems:\n            print(\"ERROR: `on`",
+          ("no-restore-on-failure", '        problems = restore_context(state, "test_context", entries)\n        if problems:\n            print("ERROR: `on`',
            "        problems = []\n        if problems:\n            print(\"ERROR: `on`",
            "test_a_failure_midway_restores_both_files"),
-          ("backup-unverified", "            if not bak.is_file() or sha(bak) != want:", "            if not bak.is_file():",
-           "test_off_refuses_a_backup_that_does_not_verify_and_keeps_the_state"),
           ("se-not-refused", '    if not (game / "SkyrimVR.exe").is_file():', "    if False:",
            "test_se_and_ae_are_refused"),
           ("stop-trusts-one-missed-listing", " and still_alive(o, port)]", " and False]",
@@ -1637,14 +1635,10 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
           ("state-recorded-after-change", "    save_state(state)                              # recorded BEFORE the first change",
            "    pass                              # recorded BEFORE the first change",
            "test_backups_are_taken_and_recorded_before_the_first_change"),
-          ("steamvr-running-ignored", "    if steamvr_running() and not force:", "    if False:",
+          ("steamvr-running-ignored", "    if cold and steamvr_running():", "    if False:",
            "test_steamvr_running_is_refused_unless_forced"),
-          # Review L5 F1: a file changed after `on` is kept before the backup goes back over it ...
-          ("changed-after-on-overwritten", '            if current is not None and current != e.get("applied_sha256"):',
-           "            if False:", "test_off_keeps_a_file_that_changed_after_on_before_restoring_over_it"),
-          # ... and only such a file: what `on` itself wrote is recognised, so no copy piles up on every `off`.
-          ("applied-hash-not-recorded", '        entries[0]["applied_sha256"] = sha(p["vrsettings"])',
-           "        pass", "test_off_keeps_a_file_that_changed_after_on_before_restoring_over_it"),
+          ("applied-hash-not-recorded", '"applied_sha256": row["temporary"]', '"applied_sha256": None',
+           "test_backups_are_taken_and_recorded_before_the_first_change"),
           # Review L5 F4: the state file is closed by a rename, never deleted.
           ("state-file-deleted",
            '        os.replace(str(p), str(p.with_name("state-closed-{}.json".format(stamp))))',
@@ -1689,8 +1683,6 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
            "test_on_refuses_settings_that_already_force_the_null_driver"),
           ("on-over-enabled-null", '            settings.get("driver_null", {}).get("enable") is True)', "            False)",
            "test_on_refuses_settings_that_already_enable_the_null_driver"),
-          ("park-deletes", '                set_aside(Path(e["path"]), bdir / "set-aside")', '                os.remove(e["path"])',
-           "test_park_sets_oc_plugins_aside_and_off_puts_them_back"),
           # The emulator swap.
           ("emu-pin-unchecked", "    if sha(files[fetch.DLL]) != fetch.DRIVER_DLL_SHA256:", "    if False:",
            "test_emu_refuses_a_package_that_is_not_the_pinned_build"),
@@ -9763,22 +9755,40 @@ MUTATIONS += [pytest.param(*m[:4], id="r432-review2-" + m[4]) for m in _R432_REV
 
 # ---- 4.3.2 item 10: `off` keeps a SteamVR update of its own null driver instead of downgrading it ----
 _VHT = "tests/test_vr_headless.py::"
+MUTATIONS += [pytest.param(path, anchor, replacement, _VHT + test, id="vr-context-" + name)
+              for path, anchor, replacement, test, name in [
+    ("tools/modding_harness/test_context.py",
+     '            if sha256(original) != ordinary:\n                raise ContextConflict("the retained original failed verification")',
+     '            if False:\n                raise ContextConflict("the retained original failed verification")',
+     "test_off_refuses_a_backup_that_does_not_verify_and_keeps_the_state", "backup-proof"),
+    ("tools/modding_harness/test_context.py",
+     '            if backend.read(file)[0] != publication:\n                raise ContextConflict("file identity, bytes or metadata no longer match this publication")',
+     '            if False:\n                raise ContextConflict("file identity, bytes or metadata no longer match this publication")',
+     "test_off_keeps_a_file_that_changed_after_on_before_restoring_over_it", "publication-proof"),
+    ("tools/vr_test_context.py", "                self.journal.park(target, self.backend, baseline)",
+     "                pass", "test_park_sets_oc_plugins_aside_and_off_puts_them_back", "park-publication"),
+    ("tools/vr_test_context.py", '        if authority() != self.journal.read("queue-turn"):',
+     "        if False:", "test_launch_refuses_a_new_turn_with_the_same_owner_name", "same-queue-turn"),
+    ("tools/vr-headless.py", "        wait_for_room_setup(p, desktop, session, record, st)\n        fence()",
+     "        wait_for_room_setup(p, desktop, session, record, st)",
+     "test_launch_refuses_configuration_drift_after_steamvr_start", "final-launch-fence"),
+]]
 _R432_EMU = [
     ("tools/vr-headless.py", ' and e["path"] in steamvr_update and (\n', ' and False and (\n',
-     _VHT + "test_a_steamvr_update_during_the_session_is_kept_not_downgraded", "update-kept"),
+     _VHT + "test_legacy_recovery_recognizes_only_verified_steamvr_updates[2]", "update-kept"),
     ("tools/vr-headless.py", '                    e.get("applied_sha256") is not None or e.get("set_aside")):\n',
-     '                    True):\n', _VHT + "test_an_unverified_swap_goes_back_to_stock_even_after_an_update",
+     '                    True):\n', _VHT + "test_legacy_recovery_recognizes_only_verified_steamvr_updates[2]",
      "only-after-our-change-verified"),
     ("tools/vr-headless.py", '                    e.get("applied_sha256") is not None or e.get("set_aside")):\n',
      '                    e.get("applied_sha256") is not None):\n',
-     _VHT + "test_a_steamvr_update_during_the_session_is_kept_not_downgraded", "new-signature-kept"),
+     _VHT + "test_legacy_recovery_recognizes_only_verified_steamvr_updates[2]", "new-signature-kept"),
     ("tools/vr-headless.py", ' and e["path"] in steamvr_update and (\n', ' and (\n',
-     _VHT + "test_a_changed_null_driver_without_a_steamvr_update_goes_back_to_stock[27046144]", "needs-an-update"),
+     _VHT + "test_legacy_recovery_recognizes_only_verified_steamvr_updates[1]", "needs-an-update"),
     ("tools/vr-headless.py", "    if not now or before == now:\n", "    if before == now:\n",
-     _VHT + "test_a_changed_null_driver_without_a_steamvr_update_goes_back_to_stock[None]", "unreadable-build-is-no-update"),
+     _VHT + "test_legacy_recovery_recognizes_only_verified_steamvr_updates[None]", "unreadable-build-is-no-update"),
     ("tools/vr-headless.py", '    return frozenset(e["path"] for e in emu_entries(st) if not e.get("controls"))\n',
      '    return frozenset(e["path"] for e in emu_entries(st) + st.get("files", []))\n',
-     _VHT + "test_a_file_changed_outside_steamvrs_driver_is_still_restored_after_an_update", "only-emulator-files"),
+     _VHT + "test_legacy_recovery_recognizes_only_verified_steamvr_updates[2]", "only-emulator-files"),
 ]
 _DBG = "tools/skyrimnet_db_guard.py"
 _R432_DBREVIEW = [

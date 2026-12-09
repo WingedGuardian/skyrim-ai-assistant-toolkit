@@ -4,11 +4,11 @@
 #
 #   bash tools/vr-headless.sh status
 #   bash tools/vr-headless.sh run --desktop background|current [--park] [--emu] [--force]   # managed session
-#   bash tools/vr-headless.sh on [--force] [--park]
-#   bash tools/vr-headless.sh launch --desktop background|current
+#   bash tools/vr-headless.sh on --owner NAME [--park]
+#   bash tools/vr-headless.sh launch --desktop background|current --owner NAME
 #   bash tools/vr-headless.sh stop             # orderly exit of the owned game, then off
-#   bash tools/vr-headless.sh off              # byte-exact restore; safe to repeat, safe after a crash
-#   bash tools/vr-headless.sh emu on|off       # only after: python tools/vr-emu-driver/fetch.py
+#   bash tools/vr-headless.sh off              # resume or verify restoration of test publications
+#   bash tools/vr-headless.sh emu on|off --owner NAME
 # Ask the user every session: this desktop (current) or a private background desktop (background)?
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"

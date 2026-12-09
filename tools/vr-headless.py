@@ -5,11 +5,11 @@
     bash tools/vr-headless.sh run --desktop background|current [--park] [--emu] [--force] [--owner NAME]
                                                # the managed session: prepare, launch, wait for the game to
                                                # exit, then restore when ownership and runtime checks permit
-    bash tools/vr-headless.sh on [--force] [--park]   # headless: SteamVR null driver (and Valve's openvr_api.dll)
-    bash tools/vr-headless.sh launch --desktop background|current   # start SteamVR + the game on `on` files
+    bash tools/vr-headless.sh on --owner NAME [--park]   # stage with an existing queue turn
+    bash tools/vr-headless.sh launch --desktop background|current --owner NAME
     bash tools/vr-headless.sh stop             # orderly exit of the owned game, its helpers, then `off`
     bash tools/vr-headless.sh off              # back to normal VR, byte-exact; safe to repeat, safe after a crash
-    bash tools/vr-headless.sh emu on|off       # the official SkyrimVR Devkit driver, once you have FETCHED it
+    bash tools/vr-headless.sh emu on|off --owner NAME   # the fetched official SkyrimVR Devkit driver
 
 Skyrim VR only: SE/AE has no OpenVR path, and the tool refuses there.
 
@@ -26,11 +26,9 @@ queue (tools/shared_claims.py) for its turn instead of refusing; `--hold` stops 
 can reconfirm the launch with the user first, then runs the same command without `--queue --hold` (same `--owner`).
 The held turn is bound to the process that exited, so after 30 quiet minutes another session may release it.
 While waiting, X4 and flat Skyrim count as running games (shared_claims.running_games); a run without `--queue` checks
-only for Skyrim VR and SteamVR. DevBench callers: tools/devbench_own.py refuses another session's game. A configured ledger that is missing or unreadable
-refuses too; with none configured the launch goes ahead and says it is not coordinated. `run` then holds the
-live-test slot for its own process (as NAME, default `vr-headless`) until restoration has finished, unless NAME
-already holds it; when restoration fails, the run's claims (and a queued turn) are kept until `off` succeeds. It records activity at launch and again when the game exits, so the quiet period that lets another
-session release a forgotten claim starts only after the game has stopped.
+only for Skyrim VR and SteamVR. Managed tests need a verified turn in the pinned launch queue. They record
+activity at startup and again at game exit. When restoration remains unresolved, the run keeps its claims.
+DevBench callers use tools/devbench_own.py to check their ownership.
 
 What `on` changes, and nothing else:
   * <Steam>/config/steamvr.vrsettings: the null driver is enabled and forced, the HMD requirement dropped,
@@ -45,21 +43,18 @@ What `on` changes, and nothing else:
     runs, and nothing prunes it), so `off` can put the test's changes back. A change made after the test game was
     last seen running is held for the user (`off --skyrimnet-db restore|keep`; exit 4). A manual on / launch / off
     records no sightings, so any SkyrimNet write more than 2 min after `on` is held for that decision.
-BEFORE changing anything, every file is copied to the backup area, hashed, the copies verified, and a state file
-written. If any step fails, everything is put back from those copies before the tool exits. `on` refuses a
-steamvr.vrsettings that ALREADY forces the null driver: `off` would faithfully restore a headless setup, and
-"restored byte-exact" would not mean "ready for the headset".
+After the queue turn, `on` captures the ordinary inputs and records the journal before changing them.
+It refuses a configuration that already enables the null driver. Immediately before starting SteamVR
+and again before starting Skyrim, the launcher checks the prepared journal against the live files and
+the same queue turn.
 
-`off` restores every file byte-exact from the backups and verifies each hash. A file that changed AFTER `on` (an
-OpenComposite update, a settings edit) is first copied, hash-verified, into the run's backup folder
-(changed-after-on-<stamp>/), so nothing is lost. The closed state file is kept as state-closed-<stamp>.json. With no
-state file it has nothing to do and says so, so it is safe to run again, or after a crash or a reboot. A restore that does not verify keeps the
-state file and the backups, and exits 3. Run `off` again once the reported problem is resolved. While any game or
-SteamVR process is observed, `off` refuses; missing owned processes also need absent health/handle backstops.
+`off` restores each proved test publication and verifies the resulting bytes. An independent edit,
+replacement or ambiguous partial write stays live. An unresolved restore keeps its state and references
+and exits 3. Once it verifies, the state is retained as state-closed-<stamp>.json. While any game or
+SteamVR process is observed, `off` refuses. Missing owned processes also need absent health/handle backstops.
 Use `stop` for owned processes, and close foreign processes yourself.
 
-Close SteamVR first: it rewrites steamvr.vrsettings when it exits. `on` refuses while vrserver.exe runs (--force
-overrides).
+Close SteamVR first. It rewrites steamvr.vrsettings when it exits, and test contexts require a cold setup.
 
 `launch` (Windows): refuses while any game or SteamVR process runs. `--desktop background` needs the user's Steam
 client already OPEN (it stays theirs, on their desktop) and starts SteamVR's vrstartup.exe directly on a new
@@ -110,8 +105,8 @@ The emulator driver (tools/vr-emu-driver/) is never shipped: `python tools/vr-em
 official SkyrimVR Devkit v2.0.1 package from its pinned release commit and verifies its hashes. `emu on` (Steam and
 SteamVR closed: they hold the driver files) swaps it in for SteamVR's null driver files, backed up and verified the
 same way, sets the Devkit's mouse look off in an existing %LOCALAPPDATA%/SkyrimVR Devkit/Actions/controls.txt, and
-sets aside a stale Valve driver_null.dll.sig; `emu off` (and `off`) restore all of it, except a null-driver file
-SteamVR itself updated during the session (that newer stock file stays; the pre-session copy stays in the backup). `run` adopts a session
+parks the stock Valve driver_null.dll.sig. `emu off` and `off` restore the emulator's verified publications
+and keep independent changes live. `run` can adopt a context on the same queue turn
 prepared by `on` + `emu on`, so the background desktop (which needs Steam open) can still use the emulator.
 
 Headless is for pose-independent tests. It is NOT valid for anything that depends on where the head and hands are
@@ -142,6 +137,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import skyrim_paths  # noqa: E402
 import skyrimnet_db_guard  # noqa: E402  (beside this file)
 from vr_background_desktop import LaunchIdentityError  # noqa: E402
+from vr_test_context import VrTestContext  # noqa: E402
 
 DEFAULT_DIR = skyrim_paths.TOOLKIT_ROOT / ".claude" / "backups" / "vr-headless"
 EMU_DIR = Path(__file__).resolve().parent / "vr-emu-driver"
@@ -749,44 +745,67 @@ def steamvr_updated(st) -> frozenset:
 
 
 def restore_entries(entries, steamvr_update=frozenset()) -> list:
-    """Put each recorded file back from its backup and verify it. Returns the problems (empty = all verified).
-    steamvr_update: paths SteamVR's own update may have rewritten (steamvr_updated); a changed one is left as is."""
+    """Reconcile older records that predate file publication evidence."""
     problems = []
     for e in entries:
         live, bak, want = Path(e["path"]), Path(e["backup"]), e["sha256"]
         try:
             current = sha(live) if live.is_file() else None
             if current == want:
-                continue                           # never changed, or already restored
-            if not bak.is_file() or sha(bak) != want:
-                problems.append("{}: its backup {} is missing or does not match the recorded hash; restore it by "
-                                "hand".format(live, bak))
                 continue
             if current is not None and current != e.get("applied_sha256") and e["path"] in steamvr_update and (
                     e.get("applied_sha256") is not None or e.get("set_aside")):
-                # 4.3.2: SteamVR's build id changed during the session and it rewrote its own null driver (a new
-                # driver_null.dll, a new .sig): the newer stock file stays, or SteamVR would be downgraded. Only after
-                # OUR change of that file verified (or it was set aside): a swap that failed half way left its own
-                # bytes, which go back to stock as before.
                 print("  {} was updated by SteamVR during the session (its build changed); the new version stays "
                       "(the pre-session copy is kept at {})".format(live, bak))
                 continue
-            if current is not None and current != e.get("applied_sha256"):
-                # Changed AFTER `on` (an OpenComposite update, a SteamVR settings change): keep those bytes before
-                # the backup goes back over them (review L5 F1). A copy that does not verify stops this restore.
-                kept = bak.parent / "changed-after-on-{}".format(datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
-                try:
-                    backup(live, kept / live.name)
-                except Refused as ex:
-                    problems.append("{}: it changed after `on` and {}; nothing was restored".format(live, ex))
-                    continue
-                print("  {} changed after `on`; that version is kept at {}".format(live, kept / live.name))
-            replace_file(bak, live)
-            if sha(live) != want:
-                problems.append("{}: restored, but its hash does not verify".format(live))
+            problems.append("{}: this older session cannot prove publication identity; the live path stays "
+                            "as-is and the ordinary reference is {}".format(live, bak))
         except OSError as ex:
             problems.append("{}: {} (is a program holding it? Close SteamVR/Steam and run off again)".format(live, ex))
     return problems
+
+
+def require_context_turn(owner, *, cold=False):
+    import shared_claims as sc
+
+    ledger = pinned_ledger()
+    if not owner or ledger is None:
+        raise Refused("a VR test context needs an owner and a turn in the pinned launch queue")
+    book = sc.Ledger(ledger)
+    keys = ("owner", "kind", "pid", "pid_start", "claimed_at", "reason")
+    details = [book.details(slot) or {} for slot in sc.SLOTS]
+    turns = [{key: row.get(key) for key in keys} for row in details]
+    if (not book.trusted() or any(book.value.get(slot) != owner for slot in sc.SLOTS)
+            or turns[0] != turns[1] or turns[0]["owner"] != owner or turns[0]["kind"] != "process"
+            or not str(turns[0]["reason"]).startswith("queued launch:")):
+        raise Refused("the VR test needs both slots from the same verified queue turn")
+    if cold and steamvr_running():
+        raise Refused("VR test files may only be staged or restored while the game and SteamVR are idle")
+    return turns[0]
+
+
+def open_context(st, key):
+    record = st.get(key)
+    if record is None:
+        raise Refused("the VR test needs a prepared shared context; finish this state with `off` first")
+    return VrTestContext(state_dir(), record)
+
+
+def context_entries(context):
+    return [{"path": row["path"], "backup": str(context.journal.entry(Path(row["path"]), "original")),
+             "sha256": row["ordinary"], "applied_sha256": row["temporary"], "park": row["temporary"] is None}
+            for row in context.record["changes"]]
+
+
+def restore_context(st, key, entries):
+    if key not in st:
+        return restore_entries(entries, steamvr_updated(st))
+    context = open_context(st, key)
+    owner = context.record["owner"]
+    result = context.restore(lambda: require_context_turn(owner, cold=True))
+    if result["preserved"]:
+        print("  kept independent changes live: " + ", ".join(result["preserved"]))
+    return [f"{path}: {reason}" for path, reason in result["conflicts"].items()]
 
 
 def owned_running(st) -> list:
@@ -1040,10 +1059,11 @@ def cmd_on(force=False, park=False) -> int:
     for k in ("live_dll", "valve_dll", "vrsettings", "null_driver"):
         if not p[k].is_file():
             raise Refused("{} not found: {}".format(k.replace("_", " "), p[k]))
-    if steamvr_running() and not force:
-        raise Refused("SteamVR or the game is running (or tasklist could not tell); SteamVR rewrites steamvr.vrsettings when it "
-                      "exits. Close it, then run `on` again "
-                      "(--force to proceed anyway).")
+    owner = CLAIM_OWNER
+    def authority():
+        return require_context_turn(owner, cold=True)
+
+    authority()
     if already_headless(json.loads(p["vrsettings"].read_text(encoding="utf-8"))):
         raise Refused("{} already forces or enables the null driver, so `off` would restore a headless setup. Put "
                       "SteamVR back on your headset's driver first (SteamVR settings, or remove the driver_null / "
@@ -1052,50 +1072,45 @@ def cmd_on(force=False, park=False) -> int:
     # that is running, raises here, so nothing starts. None when SkyrimNet is not installed.
     skyrimnet_db = skyrimnet_db_guard.take(p["game"], state_dir() / "skyrimnet-db-store", game_idle)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    bdir = state_dir() / stamp
     swap = is_opencomposite(p["live_dll"])
-    entries = [{"path": str(p["vrsettings"]), "backup": str(bdir / "steamvr.vrsettings"),
-                "sha256": backup(p["vrsettings"], bdir / "steamvr.vrsettings")},
-               {"path": str(p["live_dll"]), "backup": str(bdir / "openvr_api.dll"),
-                "sha256": backup(p["live_dll"], bdir / "openvr_api.dll")}]
     controls = devkit_controls()
-    controls_entry = None
+    def settings(data, _captured):
+        text = data.decode("utf-8")
+        if already_headless(json.loads(text)):
+            raise Refused("SteamVR settings changed to headless before context capture")
+        return headless_settings(text).encode("utf-8")
+
+    operations = {p["vrsettings"]: settings}
     if controls.is_file():
-        controls_entry = {"path": str(controls), "backup": str(bdir / "controls.txt"),
-                          "sha256": backup(controls, bdir / "controls.txt")}
-        entries.append(controls_entry)
+        operations[controls] = lambda data, _captured: mouse_look_off(data)
+    if swap:
+        operations[p["live_dll"]] = lambda _data, captured: captured[p["valve_dll"]]
     for name in (OC_PLUGINS if park else ()):
         plugin = p["plugins"] / name
         if plugin.is_file():
-            entries.append({"path": str(plugin), "backup": str(bdir / "parked" / name),
-                            "sha256": backup(plugin, bdir / "parked" / name), "applied_sha256": None, "park": True})
-    state = {"mode": "backed-up", "since": stamp, "game": str(p["game"]), "swapped_dll": swap, "files": entries}
+            operations[plugin] = lambda _data, _captured: None
+    watched = (p["vrsettings"], p["live_dll"], p["valve_dll"], controls)
+    context, baseline, payloads = VrTestContext.capture(state_dir(), owner, operations, watched, authority)
+    entries = context_entries(context)
+    state = {"mode": "backed-up", "since": stamp, "game": str(p["game"]), "swapped_dll": swap, "files": entries,
+             "test_context": context.record}
     if skyrimnet_db:
         state["skyrimnet_db"] = skyrimnet_db
     save_state(state)                              # recorded BEFORE the first change
     try:
-        if controls_entry:
-            write_bytes_atomic(controls, mouse_look_off(controls.read_bytes()))
-            controls_entry["applied_sha256"] = sha(controls)
-        write_text_atomic(p["vrsettings"], headless_settings(p["vrsettings"].read_text(encoding="utf-8")))
-        entries[0]["applied_sha256"] = sha(p["vrsettings"])     # what `off` may overwrite without keeping a copy
+        context.publish(baseline, payloads, authority)
         print("  steamvr.vrsettings: null driver enabled ({})".format(p["vrsettings"]))
         if swap:
-            replace_file(p["valve_dll"], p["live_dll"])
-            if sha(p["live_dll"]) != sha(p["valve_dll"]):
-                raise OSError("the game's openvr_api.dll does not match SteamVR's after the copy")
-            entries[1]["applied_sha256"] = sha(p["live_dll"])
             print("  openvr_api.dll: OpenComposite replaced by SteamVR's ({})".format(p["valve_dll"]))
         else:
             print("  openvr_api.dll: not OpenComposite; left alone")
         for e in entries:
             if e.get("park"):
-                set_aside(Path(e["path"]), bdir / "set-aside")
                 print("  parked for the session: {}".format(e["path"]))
         if not park and any((p["plugins"] / n).is_file() for n in OC_PLUGINS):
             print("  note: OpenComposite SKSE plugins are installed; --park takes them out of play for the session")
     except (OSError, ValueError) as e:
-        problems = restore_entries(entries)
+        problems = restore_context(state, "test_context", entries)
         if problems:
             print("ERROR: `on` failed ({}) and the restore did not verify:".format(e), file=sys.stderr)
             for pr in problems:
@@ -1105,7 +1120,7 @@ def cmd_on(force=False, park=False) -> int:
         raise Refused("`on` failed ({}); every file was restored and verified, nothing is changed".format(e))
     state["mode"] = "on"
     save_state(state)
-    print("HEADLESS ON. `run`/`launch` start SteamVR and the game (or start them yourself). `off` puts it all back.")
+    print("HEADLESS ON. `run`/`launch` verify this queue turn's test context. `off` restores its publications.")
     if skyrimnet_db:
         print("  SkyrimNet database backed up ({} file(s)); `off` puts it back".format(len(skyrimnet_db["files"])))
     return 0
@@ -1147,7 +1162,12 @@ def cmd_off(skyrimnet_db=None) -> int:
                       "them), then `off`".format(", ".join(sorted({x["ProcessName"] for x in alive})) + " is"))
     db_result = skyrimnet_db_step(st, skyrimnet_db)
     entries = list(st.get("files", [])) + emu_entries(st)
-    problems = restore_entries(entries, steamvr_updated(st))
+    if "test_context" in st:
+        problems = restore_context(st, "test_context", st.get("files", []))
+        if emu_entries(st):
+            problems.extend(restore_context(st, "emu_context", emu_entries(st)))
+    else:
+        problems = restore_entries(entries, steamvr_updated(st))
     if problems:
         print("ERROR: restore did not verify; the state file and backups are kept:", file=sys.stderr)
         for pr in problems:
@@ -1181,6 +1201,13 @@ def cmd_emu(arg) -> int:
         files = emu_package()
         if not st or st.get("mode") != "on":
             raise Refused("turn headless on first (`on`); `off` then restores the emulator swap too")
+        headless = open_context(st, "test_context")
+        if headless.record["owner"] != CLAIM_OWNER:
+            raise Refused("emulator setup needs the headless context's own queue turn")
+        def authority():
+            return require_context_turn(CLAIM_OWNER, cold=True)
+
+        authority()
         if st.get("emu"):
             if st.get("emu_recovery_pending"):
                 raise Refused("emulator recovery is incomplete; run `emu off` or `off` to retry it")
@@ -1193,42 +1220,29 @@ def cmd_emu(arg) -> int:
         if busy:
             raise Refused("close Steam and SteamVR first ({} running): they hold the driver files".format(", ".join(busy)))
         null_dir = p["null_driver"].parents[2]
-        bak = state_dir() / st["since"] / "emu-{}".format(datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
-        entries = []
+        operations = {}
         for rel, src in files.items():
             live = null_dir.joinpath(*rel.split("/"))
             if not live.is_file():
                 raise Refused("SteamVR's null driver has no {}: not the layout this tool expects; nothing changed"
                               .format(live))
-            entries.append({"path": str(live), "backup": str(bak / rel), "sha256": backup(live, bak / rel),
-                            "source": str(src)})
+            operations[live] = lambda _data, captured, source=src: captured[source]
         sig = p["null_driver"].with_name("driver_null.dll.sig")
         if sig.is_file():          # Valve's signature of the stock DLL; it does not describe the swapped one
-            entries.append({"path": str(sig), "backup": str(bak / "bin/win64/driver_null.dll.sig"),
-                            "sha256": backup(sig, bak / "bin/win64/driver_null.dll.sig"), "applied_sha256": None,
-                            "set_aside": True})
+            operations[sig] = lambda _data, _captured: None
         controls = devkit_controls()
         if controls.is_file() and not any(e["path"] == str(controls) for e in st.get("files", [])):
-            entries.append({"path": str(controls), "backup": str(bak / "controls.txt"),
-                            "sha256": backup(controls, bak / "controls.txt"), "controls": True})
+            operations[controls] = lambda data, _captured: mouse_look_off(data)
+        context, baseline, payloads = VrTestContext.capture(state_dir(), CLAIM_OWNER, operations, files.values(), authority)
+        entries = context_entries(context)
         st["emu"] = entries
+        st["emu_context"] = context.record
         st["emu_steamvr_build"] = steamvr_build(p["steamvr"])
         save_state(st)                             # every emulator backup recorded before the first swap
         try:
-            for e in entries:
-                live = Path(e["path"])
-                if e.get("set_aside"):
-                    set_aside(live, bak / "set-aside")
-                elif e.get("controls"):
-                    write_bytes_atomic(live, mouse_look_off(live.read_bytes()))
-                    e["applied_sha256"] = sha(live)
-                else:
-                    replace_file(Path(e["source"]), live)
-                    if sha(live) != sha(Path(e["source"])):
-                        raise OSError("{} does not match the fetched driver after the copy".format(live))
-                    e["applied_sha256"] = sha(live)
-        except OSError as e:
-            problems = restore_entries(entries)
+            context.publish(baseline, payloads, authority)
+        except (OSError, ValueError) as e:
+            problems = restore_context(st, "emu_context", entries)
             if problems:
                 st["emu_recovery_pending"] = True
                 save_state(st)
@@ -1236,6 +1250,7 @@ def cmd_emu(arg) -> int:
                     e, "; ".join(problems)), file=sys.stderr)
                 return 3
             st.pop("emu", None)
+            st.pop("emu_context", None)
             st.pop("emu_recovery_pending", None)
             save_state(st)
             raise Refused("`emu on` failed ({}); the stock driver is restored".format(e))
@@ -1252,12 +1267,13 @@ def cmd_emu(arg) -> int:
             raise Refused("{}; cannot establish that the emulator is idle".format(e))
         if busy:
             raise Refused("the session still runs; use `stop` before restoring the emulator")
-        problems = restore_entries(emu_entries(st), steamvr_updated(st))
+        problems = restore_context(st, "emu_context", emu_entries(st))
         if problems:
             for pr in problems:
                 print("ERROR: " + pr, file=sys.stderr)
             return 3
         st.pop("emu")
+        st.pop("emu_context", None)
         st.pop("emu_steamvr_build", None)
         st.pop("emu_recovery_pending", None)
         save_state(st)
@@ -1505,6 +1521,8 @@ def cmd_launch(desktop) -> dict:
         raise Refused("this headless session already launched once; `stop` it, then start a new one")
     refuse_foreign_claims(CLAIM_OWNER)
     require_held_turn(CLAIM_OWNER)
+    test_context = open_context(st, "test_context")
+    emulator_context = open_context(st, "emu_context") if emu_entries(st) else None
     touch_claim(CLAIM_OWNER)
     if not p["loader"].is_file():
         raise Refused("no sksevr_loader.exe in {}: SKSE VR is required to launch the game".format(p["game"]))
@@ -1597,6 +1615,14 @@ def cmd_launch(desktop) -> dict:
 
     try:
         record()
+        def fence():
+            def authority():
+                game_idle()
+                return require_context_turn(CLAIM_OWNER)
+            test_context.verify(CLAIM_OWNER, authority)
+            if emulator_context is not None:
+                emulator_context.verify(CLAIM_OWNER, authority)
+        fence()
         if desktop == "background":
             _, child = desk.start([p["vrstartup"]], p["vrstartup"].parent)
             session["runtime_launch"] = child
@@ -1610,6 +1636,7 @@ def cmd_launch(desktop) -> dict:
                 raise Refused("SteamVR did not start within 90 s; the session is kept for `stop`")
             time.sleep(1)
         wait_for_room_setup(p, desktop, session, record, st)
+        fence()
         _, child = desk.start([p["loader"]], p["game"])
         session["game_launch"] = child
         save_state(st)
@@ -1913,6 +1940,12 @@ def main(argv) -> int:
     global CLAIM_OWNER
     args = list(argv) or ["status"]
     try:
+        if args[0] in ("on", "run", "launch", "emu", "off", "stop") and "--owner" in args:
+            i = args.index("--owner")
+            if i + 1 >= len(args) or args[i + 1].startswith("--"):
+                raise Refused("--owner needs a name")
+            CLAIM_OWNER = args[i + 1]
+            args = args[:i] + args[i + 2:]
         if args == ["status"]:
             return cmd_status()
         if args[0] == "on" and set(args[1:]) <= {"--force", "--park"} and len(set(args[1:])) == len(args[1:]):
@@ -1925,12 +1958,6 @@ def main(argv) -> int:
             return cmd_stop()
         if args[0] == "emu" and len(args) == 2:
             return cmd_emu(args[1])
-        if args[0] in ("run", "launch") and "--owner" in args:
-            i = args.index("--owner")
-            if i + 1 >= len(args) or args[i + 1].startswith("--"):
-                raise Refused("--owner needs a name")
-            CLAIM_OWNER = args[i + 1]
-            args = args[:i] + args[i + 2:]
         queue = None
         if args[0] == "run" and ("--queue" in args or "--hold" in args):
             queue = {"hold": "--hold" in args, "approved_at": None, "reason": "headless run", "timeout": 240}

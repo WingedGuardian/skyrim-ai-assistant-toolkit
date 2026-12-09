@@ -1,13 +1,14 @@
 {
   "v": 1,
   "project": "modding-agent-harness",
-  "revision": "4c8faab2d9ed168b382ac9305bd2effaf971bb76",
+  "revision": "7c0ca7bd6c1961dd9aeb23359b8c5023c3616635",
   "api_version": 1,
   "files": {
     "tools/modding_harness/LICENSE": "07a5c5e4aac6c4eda67565a716c8f4967dc318abe03098e5dee6a8fa7672d619",
     "tools/modding_harness/__init__.py": "a8fde02ae542cf24e1e7652e171e0744e1009fb9e5ebe55486dec866456f1cf3",
     "tools/modding_harness/approval.py": "257f5ba1acbc1b6731b676d6c8dcc310c6e8ee8769df38b0eff896956d5d1334",
     "tools/modding_harness/charter.py": "671684e02bceaab723d4f5ef5a56b57121ceb4875e2270c2a4884dd590e17237",
+    "tools/modding_harness/context_windows.py": "17ea8fc7fc3594a3802d1eac153d2d4f5b0c5a894845a18835349254aa15b23a",
     "tools/modding_harness/contracts.py": "306a5bb0cf7fc8cb02a51b9919a3200e1a647675b579141abd3e06b152b8a5ec",
     "tools/modding_harness/detached.py": "a3750e89db0d950af5bfcb833e1503a09c5f9afe8dc4e64af2e189bfeb49c225",
     "tools/modding_harness/discovery.py": "05e335477d7ea707436606bde533c1197f43608ff1fdd1bd52ecd936b488ae4e",
@@ -30,6 +31,7 @@
     "tools/modding_harness/save_lock.py": "ee5ebd592f6a6aa43e39d3f4b258ad49bf40312a949e2a20109e8cb670461fc9",
     "tools/modding_harness/sentinel.py": "40e00c9487e984ec4f0ca1f7fa72bf74a6490bda79bd0f1d0c7af83fb66fb9a1",
     "tools/modding_harness/telemetry.py": "fdfd78ad65dd681fe311bf35b459d6969f032edf6b7bde177ec3b76d2e396f40",
+    "tools/modding_harness/test_context.py": "962aec85c2676b84765662e06149477b969645708cdd992575085bbc161a318f",
     "tools/modding_harness/transport.py": "fa01781cea531e16c26f66ec89ffeea0de023f2ccb5486e59e7a849be0393db5",
     "tools/modding_harness/update_review.py": "5bb7f7eeb7558ec642f13753d665237eac756e73dddeac43d5cfbf7f102ed758",
     "tools/modding_harness/upgrade.py": "f68992c741901459c469276fc571563bf2367cb1d04e192f7dd817234a162912",

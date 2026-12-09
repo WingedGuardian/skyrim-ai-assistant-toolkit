@@ -114,6 +114,9 @@ CORE_REQUIRED = (
     "tools/bench-vr.py",
     "tools/vr-headless.sh",
     "tools/vr-headless.py",
+    "tools/vr_test_context.py",
+    "tools/modding_harness/context_windows.py",
+    "tools/modding_harness/test_context.py",
     "tools/shared_claims.py",         # v4.5.0: the launch queue and shared claims every launcher checks
     "tools/devbench_own.py",
     "tools/devbench-cli.sh",           # the README tells users to run it; its safety gate is new in 4.5.0

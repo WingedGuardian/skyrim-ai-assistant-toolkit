@@ -45,8 +45,10 @@ def play(t, name="SkyrimNet-111.db", data=b"changed by the test game", late=Fals
 
 
 def repair_vr_by_hand(t):
-    """The user puts SteamVR back on the headset driver: the headless setup is no longer in place."""
-    t["settings"].write_text(json.dumps({"steamvr": {"enableHomeApp": False}}) + "\n", encoding="utf-8")
+    """The user restores the exact ordinary settings, ending the headless setup."""
+    ordinary = next(Path(entry["backup"]) for entry in state(t)["files"]
+                    if Path(entry["path"]) == t["settings"])
+    t["settings"].write_bytes(ordinary.read_bytes())
 
 
 def test_a_session_puts_every_database_back_byte_for_byte(net, capsys):
@@ -381,10 +383,10 @@ def _held_with_vr_restore_failing_once(net, monkeypatch):
     mod.main(["on"])
     repair_vr_by_hand(net)
     play(net, late=True)
-    real = mod.restore_entries
-    monkeypatch.setattr(mod, "restore_entries", lambda entries, *a: ["fixture: a file is held"])
+    real = mod.restore_context
+    monkeypatch.setattr(mod, "restore_context", lambda *_: ["fixture: a file is held"])
     assert mod.main(["off"]) == 3                                   # held, and the VR restore did not verify
-    monkeypatch.setattr(mod, "restore_entries", real)
+    monkeypatch.setattr(mod, "restore_context", real)
     return mod
 
 

@@ -66,14 +66,16 @@ held turn. A user's own play session hands its turn to the game with `shared_cla
 GAME_PID`, which frees as soon as that game closes. Drive DevBench through `python tools/devbench_own.py call ...
 --pid <your game>` from any helper that could outlive its run, so it never acts on another session's game.
 
-**Headless Skyrim VR (no headset): `bash tools/vr-headless.sh run --desktop <choice> [--park]`.**
+**Headless Skyrim VR (no headset): `bash tools/vr-headless.sh run --desktop <choice> --owner NAME --queue [--park]`.**
 **Before every session ask the user: this desktop (`current`) or a private background desktop
 (`background`)?** Wait for the answer; never reuse the last one. Neither choice may touch their
 mouse, keyboard or window focus, and choosing this desktop does not authorise desktop input:
 control the game through DevBench only. `run` owns the whole session: it points the game at
 SteamVR's null driver (OpenComposite's `openvr_api.dll` swapped for SteamVR's; `--park` also sets
 OpenComposite's SKSE plugins aside), starts SteamVR and the game, waits until DevBench answers for the
-owned game at the main menu, then BLOCKS until the game exits and attempts restoration in `finally`.
+owned game at the main menu, then waits for exit and attempts restoration in `finally`. The launcher
+checks the prepared journal and the same queue turn before starting SteamVR and before starting
+Skyrim. Cleanup restores verified test publications and leaves independent edits live.
 Default setup also backs up existing Devkit controls, sets `mouse_enabled 0` for the session and restores the original file on exit/failure. Launch refuses unsafe or missing recorded controls before spawning.
 Detach it so you can keep working. An ownership or placement refusal keeps headless files and session evidence for inspection;
 observed SteamVR also blocks restoration until the user closes it. `background` needs the user's Steam client already open (it stays
