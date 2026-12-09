@@ -1096,7 +1096,9 @@ def cmd_on(force=False, park=False) -> int:
         if plugin.is_file():
             operations[plugin] = lambda _data, _captured: None
     watched = (p["vrsettings"], p["live_dll"], p["valve_dll"], controls)
-    context, baseline, payloads = VrTestContext.capture(state_dir(), owner, operations, watched, authority)
+    # SteamVR rewrites its settings when it starts and exits: the run's own change, reset afterwards (review B3).
+    context, baseline, payloads = VrTestContext.capture(state_dir(), owner, operations, watched, authority,
+                                                        reset=(p["vrsettings"],))
     entries = context_entries(context)
     state = {"mode": "backed-up", "since": stamp, "game": str(p["game"]), "swapped_dll": swap, "files": entries,
              "test_context": context.record}
@@ -1667,11 +1669,11 @@ def cmd_launch(desktop) -> dict:
 
     try:
         record()
-        def fence():
+        def fence(running=False):
             def authority():
                 game_idle()
                 return require_context_turn(CLAIM_OWNER)
-            test_context.verify(CLAIM_OWNER, authority)
+            test_context.verify(CLAIM_OWNER, authority, running=running)
             if emulator_context is not None:
                 emulator_context.verify(CLAIM_OWNER, authority)
         fence()
@@ -1688,7 +1690,7 @@ def cmd_launch(desktop) -> dict:
                 raise Refused("SteamVR did not start within 90 s; the session is kept for `stop`")
             time.sleep(1)
         wait_for_room_setup(p, desktop, session, record, st)
-        fence()
+        fence(running=True)                     # SteamVR is up and may have rewritten its settings (review B3)
         _, child = desk.start([p["loader"]], p["game"])
         session["game_launch"] = child
         save_state(st)

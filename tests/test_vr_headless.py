@@ -149,7 +149,11 @@ def test_off_keeps_a_file_that_changed_after_on_before_restoring_over_it(tree, c
     tree["dll"].write_bytes(b"MZ OpenComposite NEWER build installed by user")
     assert tree["mod"].main(["off"]) == 3
     assert tree["dll"].read_bytes() == b"MZ OpenComposite NEWER build installed by user"
-    assert tree["settings"].read_bytes() == b'{"steamvr": {"x": 1}, "user_change_during_session": true}\n'
+    # Review B3: the settings file is SteamVR's own while the run lasts (it rewrites it on start and exit), so it
+    # goes back to the original; the version the run left is kept in the journal.
+    assert tree["settings"].read_bytes() == before["settings"]
+    kept = list((tree["tmp"] / "state").rglob("*.after-run"))
+    assert [k.read_bytes() for k in kept] == [b'{"steamvr": {"x": 1}, "user_change_during_session": true}\n']
     assert tree["controls"].read_bytes() == before["controls"]
     assert "publication" in capsys.readouterr().err
     assert tree["mod"].load_state()["test_context"]
@@ -1090,14 +1094,29 @@ def test_launch_refuses_a_legacy_state_without_the_prepared_context(tree, world)
 
 
 def test_launch_refuses_configuration_drift_after_steamvr_start(tree, world, monkeypatch):
+    """Drift in a file SteamVR does not own (the game's loader DLL) still stops the launch after SteamVR starts."""
     mod = tree["mod"]
     assert mod.main(["on"]) == 0
-    edited = b'{"steamvr": {"independent_change": true}}'
-    monkeypatch.setattr(mod, "wait_for_room_setup", lambda *_: tree["settings"].write_bytes(edited))
+    edited = b"MZ a different loader dropped in during startup"
+    monkeypatch.setattr(mod, "wait_for_room_setup", lambda *_: tree["dll"].write_bytes(edited))
     with pytest.raises(ValueError, match="prepared test input changed"):
         mod.cmd_launch("background")
     assert world.started == ["vrstartup.exe"]
-    assert tree["settings"].read_bytes() == edited
+    assert tree["dll"].read_bytes() == edited
+
+
+def test_launch_accepts_steamvr_rewriting_its_own_settings_after_start(tree, world, monkeypatch):
+    """Review B3: SteamVR rewrites steamvr.vrsettings when it starts (reformatting the JSON); that is the run's own
+    change, so the launch goes on to the loader instead of refusing."""
+    mod = tree["mod"]
+    assert mod.main(["on"]) == 0
+    rewritten = json.dumps(json.loads(tree["settings"].read_text(encoding="utf-8")), indent=3).encode() + b"\n"
+    monkeypatch.setattr(mod, "wait_for_room_setup", lambda *_: tree["settings"].write_bytes(rewritten))
+    try:
+        mod.cmd_launch("background")
+    except Exception:             # what happens after the loader starts is other tests' business
+        pass
+    assert "sksevr_loader.exe" in world.started
 
 
 def test_launch_refuses_a_new_turn_with_the_same_owner_name(tree, world, monkeypatch):

@@ -17,11 +17,12 @@ class VrTestContext:
             raise ContextConflict("invalid VR test context run identity")
         folder = absolute(home, missing=True) / "test-context-runs" / run
         changes = {Path(row["path"]): (row["ordinary"], row["temporary"]) for row in record["changes"]}
-        self.journal = Journal(folder, record["owner"], run, changes)
+        self.journal = Journal(folder, record["owner"], run, changes, reset=[Path(x) for x in record.get("reset", ())])
 
     @classmethod
-    def capture(cls, home, owner, operations, watched, authority):
-        """Build the candidate from the ordinary bytes observed under this turn."""
+    def capture(cls, home, owner, operations, watched, authority, reset=()):
+        """Build the candidate from the ordinary bytes observed under this turn. RESET: changed files the started
+        program itself rewrites while it runs (SteamVR's settings): see Journal(reset=)."""
         turn = authority()
         record = {"owner": owner, "run": uuid.uuid4().hex, "changes": [],
                   "watched": [str(path) for path in sorted(set(watched) | operations.keys())]}
@@ -42,6 +43,7 @@ class VrTestContext:
                 continue
             payloads[target] = payload
             record["changes"].append({"path": str(target), "ordinary": row["sha256"], "temporary": digest})
+        record["reset"] = [str(target) for target in reset if target in payloads and payloads[target] is not None]
         context = cls(home, record)
         for target, payload in payloads.items():
             if payload is None:
@@ -72,11 +74,12 @@ class VrTestContext:
         if authority() != self.journal.read("queue-turn"):
             raise ContextConflict("the VR test queue turn changed")
 
-    def verify(self, owner, authority):
+    def verify(self, owner, authority, running=False):
+        """RUNNING: SteamVR is up, so the reset files (its own settings) are not compared."""
         if owner != self.record["owner"]:
             raise ContextConflict("the prepared VR test context belongs to another queue turn")
         self.check_turn(authority)
-        self.journal.verify(self.observe)
+        self.journal.verify(self.observe, running=running)
         self.check_turn(authority)
 
     def restore(self, authority):

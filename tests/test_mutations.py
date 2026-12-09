@@ -9850,16 +9850,25 @@ MUTATIONS += [pytest.param(path, anchor, replacement, _VHT + test, id="vr-contex
      '            if False:\n                raise ContextConflict("the retained original failed verification")',
      "test_off_refuses_a_backup_that_does_not_verify_and_keeps_the_state", "backup-proof"),
     ("tools/modding_harness/test_context.py",
-     '            if backend.read(file)[0] != publication:\n                raise ContextConflict("file identity, bytes or metadata no longer match this publication")',
-     '            if False:\n                raise ContextConflict("file identity, bytes or metadata no longer match this publication")',
+     '            elif observed != publication:\n',
+     '            elif False:\n',
      "test_off_keeps_a_file_that_changed_after_on_before_restoring_over_it", "publication-proof"),
     ("tools/vr_test_context.py", "                self.journal.park(target, self.backend, baseline)",
      "                pass", "test_park_sets_oc_plugins_aside_and_off_puts_them_back", "park-publication"),
     ("tools/vr_test_context.py", '        if authority() != self.journal.read("queue-turn"):',
      "        if False:", "test_launch_refuses_a_new_turn_with_the_same_owner_name", "same-queue-turn"),
-    ("tools/vr-headless.py", "        wait_for_room_setup(p, desktop, session, record, st)\n        fence()",
+    ("tools/vr-headless.py", "        wait_for_room_setup(p, desktop, session, record, st)\n        fence(running=True)",
      "        wait_for_room_setup(p, desktop, session, record, st)",
      "test_launch_refuses_configuration_drift_after_steamvr_start", "final-launch-fence"),
+]]
+MUTATIONS += [pytest.param(path, anchor, replacement, _VHT + test, id="vr-context-" + name)
+              for path, anchor, replacement, test, name in [
+    ("tools/vr-headless.py", "    context, baseline, payloads = VrTestContext.capture(state_dir(), owner, operations, watched, authority,\n"
+     "                                                        reset=(p[\"vrsettings\"],))",
+     "    context, baseline, payloads = VrTestContext.capture(state_dir(), owner, operations, watched, authority)",
+     "test_off_keeps_a_file_that_changed_after_on_before_restoring_over_it", "B3-settings-are-reset"),
+    ("tools/vr-headless.py", "        fence(running=True)", "        fence()",
+     "test_launch_accepts_steamvr_rewriting_its_own_settings_after_start", "B3-running-fence"),
 ]]
 _R432_EMU = [
     ("tools/vr-headless.py", ' and e["path"] in steamvr_update and (\n', ' and False and (\n',
