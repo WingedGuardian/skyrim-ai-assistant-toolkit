@@ -63,7 +63,13 @@ command without `--queue --hold` within 30 minutes. A slot held by another owner
 never clear it; `python tools/shared_claims.py status` shows who holds it, and `release-stale` frees one only when it
 reports `quiet-releasable`. With a machine pin (one ledger for the whole machine), `run` and `launch` refuse without a
 held turn. A user's own play session hands its turn to the game with `shared_claims.py bind-play --owner NAME --pid
-GAME_PID`, which frees as soon as that game closes. Drive DevBench through `python tools/devbench_own.py call ...
+GAME_PID`, which frees as soon as that game closes.
+**A test's own launcher must list the files it will change** (user ruling 2026-12-08): `shared_claims.enqueue(...,
+files=[absolute paths])`, or `files=[]` when it changes none or keeps its own journal (vr-headless does). The queue
+refuses a test without the list, backs the files up when it grants the turn, and keeps the turn's slots until
+`python tools/shared_claims.py restore --owner NAME` has run after the game closed: it puts the originals back and
+keeps other sessions' edits to the same files. Run `seal --owner NAME` just before starting the game, after staging.
+Drive DevBench through `python tools/devbench_own.py call ...
 --pid <your game>` from any helper that could outlive its run, so it never acts on another session's game.
 
 **Headless Skyrim VR (no headset): `bash tools/vr-headless.sh run --desktop <choice> --owner NAME --queue [--park]`.**

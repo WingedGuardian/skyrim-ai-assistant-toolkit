@@ -37,6 +37,8 @@ A holder keeps its claim alive with `touch` (or a repeated `claim`); `check` onl
     python tools/shared_claims.py [--ledger FILE] release-stale SLOT --by NAME
     python tools/shared_claims.py [--ledger FILE] bind-play --owner NAME --pid GAME_PID   (a user's play session)
     python tools/shared_claims.py [--ledger FILE] queue | dequeue --owner NAME   (launch queue; see take_turn)
+    python tools/shared_claims.py [--ledger FILE] seal --owner NAME      (a test's files, just before launch)
+    python tools/shared_claims.py [--ledger FILE] restore --owner NAME   (after the game closed; see TEST FILES)
 
 Which ledger: --ledger, else $SHARED_CLAIMS_LEDGER, else the `ledger = PATH` line of the machine-local
 <toolkit>/.claude/shared-claims.conf (a relative PATH is taken from the toolkit folder), else
@@ -411,6 +413,9 @@ def verdict(ledger: Ledger, slot: str, now=None, alive=process_alive, games=runn
         return dict(row, verdict="legacy-ask-owner", details=details,
                     why="another tool rewrote the ledger since this claim was recorded; ask its owner or the user")
     row.update(details=details)
+    unrestored = _unrestored(details)
+    if unrestored:
+        return dict(row, verdict="restore-unfinished", why=unrestored)
     pending = details.get("restore_pending")
     if pending and Path(str(pending)).exists():
         # A run whose restoration failed keeps its claim until that state is cleared (`off` succeeded), even after
@@ -563,6 +568,9 @@ def release(slot, owner, path=None, now=None) -> dict:
             return {"slot": slot, "released": False, "already_free": True}
         if holder != owner:
             raise Refused("{} is held by {!r}, not {!r}".format(slot, holder, owner))
+        unrestored = _unrestored(ledger.details(slot))
+        if unrestored:
+            raise Refused(unrestored)
         ledger.value[slot] = None
         ledger.save(now)
         _log(ledger_file, {"at": stamp(now), "event": "release", "slot": slot, "owner": owner})
@@ -652,11 +660,12 @@ def _save_queue(ledger: Ledger, tickets: list) -> None:
 
 
 def enqueue(owner, reason, pid, desktop, approved_at=None, session=None, path=None, now=None,
-            alive=process_alive) -> dict:
+            alive=process_alive, files=None, kind="test") -> dict:
     """Add a ticket for OWNER bound to process PID (re-entrant for the same process: its live ticket is returned).
     A live ticket of OWNER held by ANOTHER process refuses: sharing it would hand that process's turn, bound to its
     pid, to this one, and either one's exit would remove the other's place (review 2026-12-08)."""
     owner = _owner_name(owner)
+    declared = _declared_files(kind, files)
     ledger_file = write_ledger_path(path)
     now = now or now_utc()
     start = process_start(pid)
@@ -675,7 +684,9 @@ def enqueue(owner, reason, pid, desktop, approved_at=None, session=None, path=No
                 return dict(ticket, position=position + 1, of=len(tickets))
         ticket = {"ticket": "%s-%d" % (now.strftime("%Y%m%dT%H%M%S"), pid), "owner": owner, "session": session,
                   "reason": reason, "pid": pid, "pid_start": start, "desktop": desktop,
-                  "approved_at": approved_at, "enqueued_at": stamp(now)}
+                  "approved_at": approved_at, "enqueued_at": stamp(now), "kind": kind}
+        if kind == "test":
+            ticket["files"] = declared
         tickets.append(ticket)
         _save_queue(ledger, tickets)
         ledger.save(now)
@@ -738,24 +749,125 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
                 _save_queue(ledger, tickets)                         # a waiter polls every 10 s for hours, and each
                 ledger.save(now)                                     # rewrite can collide with a reader (review 12-08)
             return {"turn": False, "position": position + 1, "of": len(tickets), "waiting_for": why}
-        ticket = tickets.pop(0)
+        ticket = tickets[0]
+        context = None
+        if ticket.get("kind", "test") == "test":
+            if not isinstance(ticket.get("files"), list):
+                raise Refused(NO_FILES.format(owner))
+        if ticket.get("files"):
+            folder = _contexts_dir(ledger_file) / ticket["ticket"]
+            try:
+                _declared_module().DeclaredFiles.capture(folder, owner, ticket["ticket"], ticket["files"])
+            except (OSError, ValueError) as error:
+                raise Refused("the test's files could not be backed up, so it gets no turn: {}".format(error))
+            context = str(folder)
+        tickets.pop(0)
         for slot in SLOTS:
             if ledger.value.get(slot) == owner:
                 # Already OWNER's before this turn (a claim for other work): it stays that claim, so the run's
                 # cleanup (release_queued_claims: "queued launch" slots only) never releases it (review 2026-12-08).
                 if ledger.details(slot) is not None:
                     ledger.details(slot)["last_activity"] = stamp(now)
+                    if context:
+                        ledger.details(slot)["context"] = context
                 continue
             ledger.value[slot] = owner
             ledger.table(DETAILS)[key(slot)] = {
                 "owner": owner, "kind": "process", "pid": ticket["pid"], "pid_start": ticket["pid_start"],
                 "session": ticket.get("session"), "reason": "queued launch: " + str(ticket.get("reason")),
                 "claimed_at": stamp(now), "last_activity": stamp(now)}
+            if context:
+                ledger.details(slot)["context"] = context
             ledger.table(RELEASES).pop(key(slot), None)
         _save_queue(ledger, tickets)
         ledger.save(now)
-        _log(ledger_file, {"at": stamp(now), "event": "turn", **ticket})
-    return dict(ticket, turn=True)
+        _log(ledger_file, {"at": stamp(now), "event": "turn", **ticket, "context": context})
+    return dict(ticket, turn=True, context=context)
+
+
+# --------------------------------------------------------------------------- test files (user ruling 2026-12-08)
+#
+# Every queued TEST lists the files it will change (an empty list for a run that changes none, or whose launcher
+# keeps its own journal, as x4run and vr-headless do). `take_turn` backs them up before granting the turn, `seal`
+# records what the test wrote just before launch, and `restore` (after the game closed) puts originals back while
+# keeping other sessions' edits (modding_harness.declared_context). The turn's slots cannot be released, by the owner
+# or as stale, until that restore has run. A play session (kind "play") restores nothing and lists nothing.
+
+NO_FILES = ("{!r}: a queued test must list the files it will change (files=[...], or files=[] if it changes none) "
+            "so they can be backed up and restored; refused (user ruling 2026-12-08)")
+
+
+def _declared_files(kind, files):
+    if kind == "play":
+        if files:
+            raise Refused("a play session lists no test files")
+        return None
+    if kind != "test":
+        raise Refused("unknown launch kind {!r}".format(kind))
+    if files is None or isinstance(files, (str, bytes)):
+        raise Refused(NO_FILES.format("this test"))
+    declared = []
+    for item in files:
+        item = Path(item)
+        if not item.is_absolute():
+            raise Refused("declared test files need absolute paths: {}".format(item))
+        declared.append(str(item))
+    return declared
+
+
+def _contexts_dir(ledger_file) -> Path:
+    ledger_file = Path(ledger_file)
+    return ledger_file.with_name(ledger_file.stem + ".test-contexts")
+
+
+def _declared_module():
+    """This toolkit's vendored shared core, loaded under a private name so a caller that already imported its own
+    `modding_harness` (x4run loads this file as its queue provider) cannot hand back a different copy."""
+    import importlib
+    import importlib.util
+    name = "_shared_claims_modding_harness"
+    if name not in sys.modules:
+        root = Path(__file__).resolve().parent / "modding_harness"
+        spec = importlib.util.spec_from_file_location(name, root / "__init__.py",
+                                                      submodule_search_locations=[str(root)])
+        package = importlib.util.module_from_spec(spec)
+        sys.modules[name] = package
+        spec.loader.exec_module(package)
+    return importlib.import_module(name + ".declared_context")
+
+
+def _unrestored(details):
+    """Why a turn's slots must stay held, or None. A turn whose test files were backed up keeps its claim until
+    `restore` has run."""
+    folder = (details or {}).get("context")
+    if not folder:
+        return None
+    if (Path(folder) / "restored.json").is_file():
+        return None
+    return ("the test's files were backed up at its turn and are not restored yet ({}); after the game has closed run "
+            "`shared_claims.py restore --owner {}`".format(folder, details.get("owner")))
+
+
+def _owned_context(owner, path=None):
+    ledger = Ledger(ledger_path(path))
+    folders = {(ledger.details(slot) or {}).get("context") for slot in SLOTS if ledger.value.get(slot) == owner}
+    folders.discard(None)
+    if len(folders) != 1:
+        raise Refused("{!r} holds no queued test turn with backed-up files".format(owner))
+    return _declared_module().DeclaredFiles(folders.pop())
+
+
+def seal(owner, path=None) -> list:
+    """Record what OWNER's test wrote to its declared files, just before it starts the game."""
+    return _owned_context(owner, path).seal()
+
+
+def restore(owner, path=None, games=None) -> dict:
+    """After the game has closed: undo OWNER's test changes to its declared files, keeping other sessions' edits."""
+    running = (games or running_games)()
+    if running:
+        raise Refused("a game or VR process is still running ({}); restore after it has closed".format(", ".join(running)))
+    return _owned_context(owner, path).restore()
 
 
 # --------------------------------------------------------------------------- CLI
@@ -788,6 +900,10 @@ def main(argv=None) -> int:
     sub.add_parser("queue", help="list the launch queue (dead tickets are not shown)")
     p = sub.add_parser("dequeue")
     p.add_argument("--owner", required=True)
+    for name in ("seal", "restore"):
+        p = sub.add_parser(name, help="a queued test's declared files: " + (
+            "record what the test wrote, just before launch" if name == "seal" else "undo the test's changes after exit"))
+        p.add_argument("--owner", required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "status":
@@ -799,6 +915,10 @@ def main(argv=None) -> int:
             result = queue_status(args.ledger)
         elif args.command == "dequeue":
             result = dequeue(args.owner, args.ledger)
+        elif args.command == "seal":
+            result = seal(args.owner, args.ledger)
+        elif args.command == "restore":
+            result = restore(args.owner, args.ledger)
         elif args.command == "claim":
             result = claim(args.slot, args.owner, args.reason, pid=args.pid, session=args.session, path=args.ledger)
         elif args.command == "touch":

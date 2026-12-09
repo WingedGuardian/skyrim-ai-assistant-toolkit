@@ -1456,7 +1456,8 @@ def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, s
     from the queue ends the wait as a clean refusal."""
     import shared_claims
     try:
-        ticket = shared_claims.enqueue(owner, reason, os.getpid(), desktop, approved_at=approved_at)
+        ticket = shared_claims.enqueue(owner, reason, os.getpid(), desktop, approved_at=approved_at,
+                                       files=[])   # its own rollback journal covers its files
     except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
         raise Refused("could not join the launch queue: {}".format(e))
     print(json.dumps({"queued": ticket}), flush=True)

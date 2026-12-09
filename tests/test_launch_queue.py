@@ -38,7 +38,7 @@ none = lambda: []
 
 def test_a_private_ledger_cannot_join_the_queue_or_take_a_turn_when_the_machine_is_pinned(L, tmp_path):
     _pin(tmp_path / "the-real-ledger.json")
-    for call in (lambda: sc.enqueue("x4run", "test", ME, "background", alive=live),
+    for call in (lambda: sc.enqueue("x4run", "test", ME, "background", alive=live, files=[]),
                  lambda: sc.take_turn("x4run", alive=live, games=none),
                  lambda: sc.dequeue("x4run", alive=live)):
         with pytest.raises(sc.Refused, match="launch ledger is"):
@@ -48,7 +48,7 @@ def test_a_private_ledger_cannot_join_the_queue_or_take_a_turn_when_the_machine_
 
 def test_the_pinned_ledger_queues_normally(L):
     _pin(L)
-    sc.enqueue("a", "test", ME, "background", alive=live)
+    sc.enqueue("a", "test", ME, "background", alive=live, files=[])
     assert [t["owner"] for t in sc.queue_status(alive=live)] == ["a"]
 
 
@@ -64,12 +64,12 @@ def test_an_unreadable_pin_refuses_instead_of_falling_back(L):
     pin.parent.mkdir(parents=True, exist_ok=True)
     pin.write_text("{not json", encoding="utf-8")
     with pytest.raises(sc.Refused, match="unreadable"):
-        sc.enqueue("a", "test", ME, "background", alive=live)
+        sc.enqueue("a", "test", ME, "background", alive=live, files=[])
 
 
 def test_fifo_and_turn_claims_both_slots_bound_to_pid(L):
-    sc.enqueue("a", "r", ME, "background", approved_at="t0", alive=live)
-    sc.enqueue("b", "r", ME, "background", alive=live)
+    sc.enqueue("a", "r", ME, "background", approved_at="t0", alive=live, files=[])
+    sc.enqueue("b", "r", ME, "background", alive=live, files=[])
     # b is second: must wait even though the install is free (red if FIFO is ignored)
     s = sc.take_turn("b", alive=live, games=none)
     assert s["turn"] is False and s["position"] == 2 and "ahead" in s["waiting_for"]
@@ -84,14 +84,14 @@ def test_fifo_and_turn_claims_both_slots_bound_to_pid(L):
 
 
 def test_game_running_blocks_turn(L):
-    sc.enqueue("a", "r", ME, "background", alive=live)
+    sc.enqueue("a", "r", ME, "background", alive=live, files=[])
     s = sc.take_turn("a", alive=live, games=lambda: ["skyrimvr.exe"])
     assert s["turn"] is False and "game or VR running" in s["waiting_for"]
 
 
 def test_dead_ticket_never_blocks(L):
-    sc.enqueue("dead", "r", ME, "background", alive=live)
-    sc.enqueue("b", "r", ME, "background", alive=live)
+    sc.enqueue("dead", "r", ME, "background", alive=live, files=[])
+    sc.enqueue("b", "r", ME, "background", alive=live, files=[])
     dead_only = lambda pid, start: False if False else True
     # mark 'dead' ticket dead by editing its pid_start so our fake alive says no
     v = json.loads(L.read_text()); v[sc.QUEUE][0]["pid_start"] = "gone"; L.write_text(json.dumps(v))
@@ -102,8 +102,8 @@ def test_dead_ticket_never_blocks(L):
 
 
 def test_reentrant_enqueue_and_dequeue(L):
-    a1 = sc.enqueue("a", "r", ME, "background", alive=live)
-    a2 = sc.enqueue("a", "r", ME, "background", alive=live)
+    a1 = sc.enqueue("a", "r", ME, "background", alive=live, files=[])
+    a2 = sc.enqueue("a", "r", ME, "background", alive=live, files=[])
     assert a1["ticket"] == a2["ticket"] and len(sc.queue_status(alive=live)) == 1
     assert sc.dequeue("a", alive=live)["removed"] == 1
     with pytest.raises(sc.Refused):
@@ -111,7 +111,7 @@ def test_reentrant_enqueue_and_dequeue(L):
 
 
 def test_unreadable_process_list_waits(L):
-    sc.enqueue("a", "r", ME, "background", alive=live)
+    sc.enqueue("a", "r", ME, "background", alive=live, files=[])
     def boom(): raise sc.Unknown("x")
     assert sc.take_turn("a", alive=live, games=boom)["turn"] is False
 
@@ -226,7 +226,7 @@ def test_a_turn_keeps_a_claim_its_owner_already_held_so_the_run_never_releases_i
     """Review 2026-12-08: take_turn relabelled an earlier claim as "queued launch", and the run's cleanup released it."""
     L.write_text('{"active_shared_config_owner": null, "active_live_test_owner": null}', encoding="utf-8")
     sc.claim("active_shared_config_owner", "a", "config work", pid=ME)
-    sc.enqueue("a", "test", ME, "background", alive=live)
+    sc.enqueue("a", "test", ME, "background", alive=live, files=[])
     assert sc.take_turn("a", alive=live, games=lambda: [])["turn"] is True
     ledger = sc.Ledger(L)
     assert ledger.details("active_shared_config_owner")["reason"] == "config work"
@@ -241,7 +241,7 @@ def test_a_turn_keeps_a_claim_its_owner_already_held_so_the_run_never_releases_i
 
 def test_a_waiting_poll_does_not_rewrite_the_ledger(L):
     L.write_text('{"active_shared_config_owner": "other", "active_live_test_owner": null}', encoding="utf-8")
-    sc.enqueue("a", "test", ME, "background", alive=live)
+    sc.enqueue("a", "test", ME, "background", alive=live, files=[])
     before = L.read_bytes()
     assert sc.take_turn("a", alive=live, games=lambda: [])["turn"] is False
     assert L.read_bytes() == before                             # red if every poll saves
@@ -254,14 +254,14 @@ PARENT = os.getppid()
 
 
 def test_a_second_process_cannot_share_an_owners_ticket(L):
-    sc.enqueue("a", "test", ME, "background", alive=live)
-    assert sc.enqueue("a", "test", ME, "background", alive=live)["pid"] == ME     # same process: re-entrant
+    sc.enqueue("a", "test", ME, "background", alive=live, files=[])
+    assert sc.enqueue("a", "test", ME, "background", alive=live, files=[])["pid"] == ME     # same process: re-entrant
     with pytest.raises(sc.Refused, match="already queued by process"):
-        sc.enqueue("a", "test", PARENT, "background", alive=live)
+        sc.enqueue("a", "test", PARENT, "background", alive=live, files=[])
 
 
 def test_a_waiter_cleaning_up_removes_only_its_own_ticket(L):
-    sc.enqueue("a", "test", PARENT, "background", alive=live)
+    sc.enqueue("a", "test", PARENT, "background", alive=live, files=[])
     assert sc.dequeue("a", alive=live, pid=ME)["removed"] == 0      # another process's ticket stays
     assert [t["owner"] for t in sc.queue_status(alive=live)] == ["a"]
     assert sc.dequeue("a", alive=live)["removed"] == 1              # the CLI (a person cancelling) removes it
@@ -356,3 +356,95 @@ def test_hold_prints_the_full_rerun_command_and_exits_10(L, monkeypatch, capsys)
     assert vrh.main(["run", "--owner", "a", "--queue", "--hold", "--desktop", "background"]) == 10
     out = capsys.readouterr().out
     assert "--desktop background --owner a" in out
+
+
+# --------------------------------------------------------------------------- declared test files (user ruling 2026-12-08)
+
+def test_a_test_that_lists_no_files_is_refused_and_a_play_session_is_not(L):
+    for files in (None, "C:/one/file.yaml"):
+        with pytest.raises(sc.Refused, match="must list the files"):
+            sc.enqueue("a", "test", ME, "background", alive=live, files=files)
+    with pytest.raises(sc.Refused, match="absolute"):
+        sc.enqueue("a", "test", ME, "background", alive=live, files=["relative.yaml"])
+    with pytest.raises(sc.Refused, match="play session lists no"):
+        sc.enqueue("a", "play", ME, "background", alive=live, files=["C:/x.yaml"], kind="play")
+    with pytest.raises(sc.Refused, match="unknown launch kind"):
+        sc.enqueue("a", "r", ME, "background", alive=live, files=[], kind="other")
+    sc.enqueue("player", "play", ME, "main", alive=live, kind="play")
+    turn = sc.take_turn("player", alive=live, games=none)
+    assert turn["turn"] and turn["context"] is None
+    for slot in sc.SLOTS:
+        sc.release(slot, "player")
+
+
+def test_a_ticket_from_an_older_queue_without_files_gets_no_turn(L):
+    sc.enqueue("old", "r", ME, "background", alive=live, files=[])
+    v = json.loads(L.read_text())
+    del v[sc.QUEUE][0]["files"], v[sc.QUEUE][0]["kind"]
+    L.write_text(json.dumps(v))
+    with pytest.raises(sc.Refused, match="must list the files"):
+        sc.take_turn("old", alive=live, games=none)
+    assert all(json.loads(L.read_text()).get(slot) is None for slot in sc.SLOTS)
+
+
+def _staged_run(L, tmp_path):
+    config = tmp_path / "live" / "NpcThoughts.yaml"
+    config.parent.mkdir()
+    config.write_bytes(b"enabled: true\ncooldown: 60\nhistory: 35\n")
+    sc.enqueue("t", "test", ME, "background", alive=live, files=[str(config)])
+    turn = sc.take_turn("t", alive=live, games=none)
+    assert turn["turn"] and Path(turn["context"]).is_dir()
+    config.write_bytes(b"enabled: false\ncooldown: 60\nhistory: 35\n")     # the test stages its change
+    sc.seal("t")
+    return config, turn
+
+
+def test_the_turn_backs_up_and_release_waits_for_restore(L, tmp_path):
+    config, turn = _staged_run(L, tmp_path)
+    config.write_bytes(config.read_bytes().replace(b"history: 35", b"history: 50"))   # another session, mid-run
+    for slot in sc.SLOTS:
+        with pytest.raises(sc.Refused, match="not restored yet"):
+            sc.release(slot, "t")
+    with pytest.raises(sc.Refused, match="still running"):
+        sc.restore("t", games=lambda: ["skyrimvr.exe"])
+    report = sc.restore("t", games=none)
+    assert report["merged"] == [str(config)]
+    assert config.read_bytes() == b"enabled: true\ncooldown: 60\nhistory: 50\n"
+    for slot in sc.SLOTS:
+        sc.release(slot, "t")
+    assert all(json.loads(L.read_text()).get(slot) is None for slot in sc.SLOTS)
+
+
+def test_an_unrestored_test_is_never_released_as_stale(L, tmp_path):
+    _staged_run(L, tmp_path)
+    led = sc.Ledger(L)
+    old = "2000-01-01T00:00:00Z"
+    for slot in sc.SLOTS:
+        led.details(slot)["last_activity"] = old
+    led.save(sc.now_utc())
+    gone = lambda pid, start: False
+    row = sc.verdict(sc.Ledger(L), sc.SLOTS[0], alive=gone, games=none)
+    assert row["verdict"] == "restore-unfinished" and "restore --owner t" in row["why"]
+    with pytest.raises(sc.Refused, match="restore-unfinished"):
+        sc.release_stale(sc.SLOTS[0], "someone", alive=gone, games=none)
+
+
+def test_a_backup_that_cannot_be_taken_gives_no_turn(L, tmp_path):
+    folder = tmp_path / "live"
+    folder.mkdir()
+    sc.enqueue("t", "test", ME, "background", alive=live, files=[str(folder)])     # a directory, not a file
+    with pytest.raises(sc.Refused, match="could not be backed up"):
+        sc.take_turn("t", alive=live, games=none)
+    assert all(json.loads(L.read_text()).get(slot) is None for slot in sc.SLOTS)
+    assert [t["owner"] for t in sc.queue_status(alive=live)] == ["t"]
+
+
+def test_seal_and_restore_from_the_command_line(L, tmp_path, capsys):
+    config, _ = _staged_run(L, tmp_path)
+    sc.running_games, saved = (lambda: []), sc.running_games
+    try:
+        assert sc.main(["restore", "--owner", "t"]) == 0
+    finally:
+        sc.running_games = saved
+    assert json.loads(capsys.readouterr().out)["restored"] == [str(config)]
+    assert sc.main(["seal", "--owner", "nobody"]) == 3
