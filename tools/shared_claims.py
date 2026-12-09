@@ -857,6 +857,20 @@ def _owned_context(owner, path=None):
     return _declared_module().DeclaredFiles(folders.pop())
 
 
+def test_files(owner, path=None):
+    """OWNER's backed-up test files: {"folder", "sealed", "restored"}, or None when its turn listed none."""
+    ledger = Ledger(ledger_path(path))
+    folders = {(ledger.details(slot) or {}).get("context") for slot in SLOTS if ledger.value.get(slot) == owner}
+    folders.discard(None)
+    if not folders:
+        return None
+    if len(folders) != 1:
+        raise Refused("{!r} holds turns with different backed-up test files: {}".format(owner, sorted(folders)))
+    folder = Path(folders.pop())
+    return {"folder": str(folder), "sealed": (folder / "sealed.json").is_file(),
+            "restored": (folder / "restored.json").is_file()}
+
+
 def seal(owner, path=None) -> list:
     """Record what OWNER's test wrote to its declared files, just before it starts the game."""
     return _owned_context(owner, path).seal()

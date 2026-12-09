@@ -448,3 +448,46 @@ def test_seal_and_restore_from_the_command_line(L, tmp_path, capsys):
         sc.running_games = saved
     assert json.loads(capsys.readouterr().out)["restored"] == [str(config)]
     assert sc.main(["seal", "--owner", "nobody"]) == 3
+
+
+def test_vr_headless_backs_up_listed_test_files_and_restores_them_before_release(L, tmp_path, monkeypatch, capsys):
+    """User ruling 2026-12-08: a caller (e.g. a Delirium runner) lists the config files its test changes."""
+    vrh = _vrh()
+    config = tmp_path / "SkyrimNet.yaml"
+    config.write_bytes(b"a: 1\nb: 2\nc: 3\n")
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    turn = vrh.wait_for_turn("d", "background", "r", "t0", 1, sleep=lambda s: None, files=[str(config)])
+    assert turn["turn"] and turn["files"] == [str(config.resolve())]
+    config.write_bytes(b"a: 9\nb: 2\nc: 3\n")                  # the test stages its change
+    vrh.seal_test_files("d")
+    assert sc.test_files("d")["sealed"]
+    config.write_bytes(b"a: 9\nb: 2\nc: 4\n")                  # another session edits during the run
+    vrh.release_queued_claims("d")                             # not restored yet: the queue keeps the turn
+    assert all(sc.Ledger(L).value.get(s) == "d" for s in sc.SLOTS)
+    monkeypatch.setattr(sc, "running_games", lambda: ["skyrimvr.exe"])
+    vrh.restore_test_files("d")                                # the game still runs: refused, turn kept
+    assert "turn stays held" in capsys.readouterr().err and not sc.test_files("d")["restored"]
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    vrh.restore_test_files("d")
+    assert config.read_bytes() == b"a: 1\nb: 2\nc: 4\n"
+    vrh.release_queued_claims("d")
+    assert all(sc.Ledger(L).value.get(s) is None for s in sc.SLOTS)
+
+
+def test_vr_headless_without_listed_files_seals_and_restores_nothing(L, monkeypatch):
+    vrh = _vrh()
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    vrh.wait_for_turn("e", "background", "r", None, 1, sleep=lambda s: None)
+    assert sc.test_files("e") is None
+    vrh.seal_test_files("e")
+    vrh.restore_test_files("e")
+    vrh.release_queued_claims("e")
+    assert all(sc.Ledger(L).value.get(s) is None for s in sc.SLOTS)
+
+
+def test_cli_test_file_needs_a_path_and_the_queue(L, capsys):
+    vrh = _vrh()
+    assert vrh.main(["run", "--queue", "--owner", "a", "--test-file", "--desktop", "background"]) == 2
+    assert "--test-file needs a path" in capsys.readouterr().err
+    assert vrh.main(["run", "--owner", "a", "--test-file", "C:/x.yaml", "--desktop", "background"]) == 2
+    assert sc.queue_status() == []

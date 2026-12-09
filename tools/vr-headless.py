@@ -24,6 +24,9 @@ Shared claims (tools/shared_claims.py): `run` and `launch` refuse while a shared
 anyone but `--owner NAME` (no `--owner`: any held slot refuses). `run ... --owner NAME --queue` waits in the shared launch
 queue (tools/shared_claims.py) for its turn instead of refusing; `--hold` stops at the turn (exit 10) so the agent
 can reconfirm the launch with the user first, then runs the same command without `--queue --hold` (same `--owner`).
+`--test-file PATH` (repeatable, with `--queue`) lists other files the caller's test changes: the queue backs them up at
+the turn, `run` seals them just before the game starts and restores them after it exits (other sessions' edits to them
+are kept), before the turn is released.
 The held turn is bound to the process that exited, so after 30 quiet minutes another session may release it.
 While waiting, X4 and flat Skyrim count as running games (shared_claims.running_games); a run without `--queue` checks
 only for Skyrim VR and SteamVR. Managed tests need a verified turn in the pinned launch queue. They record
@@ -1447,17 +1450,21 @@ def touch_claim(owner) -> None:
         print("note: claim activity not recorded: {}".format(e), file=sys.stderr)
 
 
-def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, sleep=time.sleep, clock=time.monotonic):
+def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, sleep=time.sleep, clock=time.monotonic,
+                  files=()):
     """Queue this process (shared_claims launch queue) and wait until it is first and the install is free; the turn
     claims both slots for `owner`, bound to this process. Returns the turn record; raises Refused on timeout (the
     ticket is removed). The queue decides WHEN a launch runs, never WHETHER: consent stays per launch.
     A busy ledger lock, an unreadable file or a process that cannot be checked during one poll only delays the
     turn (review 2026-12-08: they used to throw the waiter out of the queue with a traceback); any other refusal
-    from the queue ends the wait as a clean refusal."""
+    from the queue ends the wait as a clean refusal.
+    FILES: other files the caller's test changes (user ruling 2026-12-08). This launcher's own rollback journal
+    covers what it stages; the queue backs FILES up at the turn, `run` seals them just before the game starts and
+    restores them (keeping other sessions' edits) after it exits, before the turn is released."""
     import shared_claims
     try:
         ticket = shared_claims.enqueue(owner, reason, os.getpid(), desktop, approved_at=approved_at,
-                                       files=[])   # its own rollback journal covers its files
+                                       files=[str(Path(f).resolve()) for f in files])
     except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
         raise Refused("could not join the launch queue: {}".format(e))
     print(json.dumps({"queued": ticket}), flush=True)
@@ -1489,6 +1496,38 @@ def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, s
             print("WARNING: the queue ticket was not removed ({}); `python tools/shared_claims.py dequeue --owner {}`"
                   .format(e, owner), file=sys.stderr)
         raise
+
+
+def seal_test_files(owner) -> None:
+    """Just before the game starts: record what the test wrote to the files its queue turn backed up."""
+    if not owner:
+        return
+    import shared_claims
+    held = shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path()))
+    if held and not held["sealed"]:
+        shared_claims.seal(owner, path=str(shared_claims.write_ledger_path()))
+        print(json.dumps({"test_files_sealed": held["folder"]}), flush=True)
+
+
+def restore_test_files(owner) -> None:
+    """After the game exited: undo the test's changes to the files its queue turn backed up. A refusal (a game
+    still running, an unreadable journal) leaves the turn held: the queue will not release it unrestored."""
+    if not owner:
+        return
+    import shared_claims
+    try:
+        path = str(shared_claims.write_ledger_path())
+        held = shared_claims.test_files(owner, path=path)
+        if not held or held["restored"]:
+            return
+        report = shared_claims.restore(owner, path=path)
+        print(json.dumps({"test_files_restored": report}), flush=True)
+        for name, why in report["kept"].items():
+            print("WARNING: kept as it is now, not restored: {} ({}); its original is in {}".format(
+                name, why, held["folder"]), file=sys.stderr)
+    except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
+        print("WARNING: the test's listed files were not restored ({}); the turn stays held. After the game has "
+              "closed: `python tools/shared_claims.py restore --owner {}`".format(e, owner), file=sys.stderr)
 
 
 def release_queued_claims(owner) -> None:
@@ -1858,6 +1897,7 @@ def _run_session(desktop, park=False, emu=False, force=False) -> int:
             rc = cmd_emu("on")
             if rc:
                 return rc
+        seal_test_files(CLAIM_OWNER)              # after staging, before the game can change anything
         print(json.dumps({"managed_session_started": cmd_launch(desktop)}), flush=True)
         session = load_state()["session"]
         games = [x for x in session["processes"] if x["ProcessName"] == "SkyrimVR"]
@@ -1933,7 +1973,7 @@ def cmd_status() -> int:
 
 
 USAGE = ("usage: vr-headless {status | run --desktop background|current [--park] [--emu] [--force] [--owner NAME] "
-         "[--queue [--hold] [--approved-at T] [--reason R] [--queue-timeout MIN]] | on [--force] [--park] | "
+         "[--queue [--hold] [--approved-at T] [--reason R] [--queue-timeout MIN] [--test-file PATH ...]] | on [--force] [--park] | "
          "launch --desktop background|current [--owner NAME] | stop | off [--skyrimnet-db restore|keep] | emu on|off}")
 
 
@@ -1961,9 +2001,16 @@ def main(argv) -> int:
             return cmd_emu(args[1])
         queue = None
         if args[0] == "run" and ("--queue" in args or "--hold" in args):
-            queue = {"hold": "--hold" in args, "approved_at": None, "reason": "headless run", "timeout": 240}
+            queue = {"hold": "--hold" in args, "approved_at": None, "reason": "headless run", "timeout": 240,
+                     "files": []}
             if "--queue" not in args:
                 raise Refused("--hold needs --queue")
+            while "--test-file" in args:
+                i = args.index("--test-file")
+                if i + 1 >= len(args) or args[i + 1].startswith("--"):
+                    raise Refused("--test-file needs a path")
+                queue["files"].append(args[i + 1])
+                args = args[:i] + args[i + 2:]
             args = [a for a in args if a not in ("--queue", "--hold")]
             for flag, key, cast in (("--approved-at", "approved_at", str), ("--reason", "reason", str),
                                     ("--queue-timeout", "timeout", int)):
@@ -1985,7 +2032,8 @@ def main(argv) -> int:
                     print(json.dumps(cmd_launch(desktop), indent=2))
                     return 0
                 if queue:
-                    wait_for_turn(CLAIM_OWNER, desktop, queue["reason"], queue["approved_at"], queue["timeout"])
+                    wait_for_turn(CLAIM_OWNER, desktop, queue["reason"], queue["approved_at"], queue["timeout"],
+                                  files=queue["files"])
                     if queue["hold"]:
                         print(json.dumps({"held": True, "exit": 10, "next": "reconfirm with the user, then run "
                                           "--desktop {} --owner {} (same owner, without --queue/--hold) within 30 "
@@ -1995,6 +2043,7 @@ def main(argv) -> int:
                     return cmd_run(desktop, park="--park" in flags, emu="--emu" in flags, force="--force" in flags)
                 finally:                  # also covers the reconfirmed run after `--queue --hold`
                     if not RESTORE_UNFINISHED:    # an unfinished restore keeps the turn (cmd_run said so)
+                        restore_test_files(CLAIM_OWNER)
                         release_queued_claims(CLAIM_OWNER)
     except Refused as e:
         print("ERROR: {}".format(e), file=sys.stderr)
