@@ -70,7 +70,8 @@ def _serve(mode):
     return proc, "http://127.0.0.1:{}".format(int(proc.stdout.readline().strip().split("=", 1)[1]))
 
 
-@pytest.mark.parametrize("mode,why", [("busy504", "HTTP 504"), ("notingame", "no save is loaded")])
+@pytest.mark.parametrize("mode,why", [("busy504", "HTTP 504"), ("notingame", "no save is loaded"),
+                                      ("loading", "load was in progress")])
 def test_a_busy_game_or_no_save_fails_the_capture_and_writes_nothing(mode, why, tmp_path):
     # review 2026-12-08: a 504 was stored as {"_error"}, so a before/after pair taken while busy diffed as equal
     proc, base = _serve(mode)

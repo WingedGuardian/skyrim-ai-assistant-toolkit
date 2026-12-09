@@ -13555,6 +13555,8 @@ MUTATIONS += [pytest.param(path, anchor, replacement, "tests/" + test, id="r450-
      "test_devbench_cli.py::test_a_write_while_the_main_thread_is_busy_is_7", "gate-busy-is-7"),
     ("tools/devbench-cli.sh", "    s=$(printf '%s' \"$s\" | tr -d '\\000-\\010\\013\\014\\016-\\037')", "    :",
      "test_devbench_cli.py::test_writes_send_valid_json_with_and_without_jq", "nojq-json-control"),
+    ("tools/game_snapshot.py", '    if found.get("lastLifecycle") == "preLoadGame":', "    if False:",
+     "test_game_snapshot.py::test_a_busy_game_or_no_save_fails_the_capture_and_writes_nothing", "snapshot-loading-fails"),
     ("tools/housekeep.py", "    if planned:", "    if True:",
      "test_housekeep_rules.py::StaleReviewNote", "review-note-current-code"),
     ("tools/shared_claims.py", "    if pending and Path(str(pending)).exists():", "    if False:",

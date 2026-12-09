@@ -57,20 +57,39 @@ class Incomplete(ValueError):
     """A capture or a snapshot that does not hold a full, successful read."""
 
 
-def identity(base: str, timeout: float = 5.0) -> dict:
-    """The game DevBench answers for (pid, exe), from the off-thread /api/health; {} when it has none."""
+def health(base: str, timeout: float = 5.0) -> dict:
+    """DevBench's off-thread /api/health; {} when it has none (DevBench before 1.11.0) or does not answer."""
     try:
         with urllib.request.urlopen(base + "/api/health", timeout=timeout) as response:
-            health = json.load(response)
+            body = json.load(response)
     except (urllib.error.URLError, OSError, ValueError):
         return {}
-    return {k: health.get(k) for k in ("pid", "exe", "vr") if k in health}
+    return body if isinstance(body, dict) else {}
+
+
+def identity(base: str, timeout: float = 5.0) -> dict:
+    """The game DevBench answers for (pid, exe), from the off-thread /api/health; {} when it has none."""
+    found = health(base, timeout)
+    return {k: found.get(k) for k in ("pid", "exe", "vr") if k in found}
+
+
+def settled(found: dict, when: str) -> None:
+    """Raise Incomplete while a load is under way or no save is loaded (review 2026-12-09: inspect answers 200 on a
+    loading screen, so a capture taken then was written as complete)."""
+    frame = found.get("frame")
+    if found.get("lastLifecycle") == "preLoadGame":
+        raise Incomplete("a load was in progress {} the capture; wait until the save has finished loading, then "
+                         "capture again".format(when))
+    if isinstance(frame, int) and frame < 0:
+        raise Incomplete("no save is loaded; load the save you are keeping, then capture")
 
 
 def capture(out: Path, base: str | None = None) -> dict:
     base = base or "http://127.0.0.1:{}".format(port())
+    before = health(base)
+    settled(before, "at the start of")
     snap = {"schema": 1, "taken": datetime.datetime.now().astimezone().isoformat(), "devbench": base,
-            "game": identity(base), "kinds": {}}
+            "game": {k: before.get(k) for k in ("pid", "exe", "vr") if k in before}, "kinds": {}}
     for kind in KINDS:
         try:
             snap["kinds"][kind] = inspect(kind, base)
@@ -82,6 +101,10 @@ def capture(out: Path, base: str | None = None) -> dict:
     state = snap["kinds"].get("state") or {}
     if isinstance(state, dict) and state.get("playerLoaded") is False:
         raise Incomplete("no save is loaded; load the save you are keeping, then capture")
+    after = health(base)
+    settled(after, "at the end of")
+    if before.get("pid") is not None and after.get("pid") != before.get("pid"):
+        raise Incomplete("the game DevBench answers for changed during the capture; capture again")
     out.write_text(json.dumps(snap, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     return snap
 
