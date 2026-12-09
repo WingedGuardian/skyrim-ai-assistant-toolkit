@@ -131,6 +131,7 @@ def test_a_broken_detector_allows_and_says_so(game, monkeypatch):
     audit = Audit(game.as_posix())
     v = engine._outside_queue(SimpleNamespace(kind="shell", command="SkyrimVR.exe"), audit)
     assert v is None
+    assert "FAILED: the launch-outside-queue check raised RuntimeError" in audit.path.read_text(encoding="utf-8")
 
 
 def test_claude_code_refuses_a_start_through_its_own_hook(tmp_path):

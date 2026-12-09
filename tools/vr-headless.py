@@ -13,6 +13,8 @@
     bash tools/vr-headless.sh emu on|off --owner NAME   # the fetched official SkyrimVR Devkit driver
 
 Skyrim VR only: SE/AE has no OpenVR path, and the tool refuses there.
+`--park` and the emulator's set-aside of Valve's driver signature MOVE files into the journal, so the journal folder
+(VR_HEADLESS_DIR) must be on the same drive as the game and SteamVR; a different drive refuses before any change.
 
 ASK THE USER FIRST, every session: this desktop (`--desktop current`) or a private background desktop
 (`--desktop background`)? Never reuse the last answer. Either way their mouse, keyboard and window focus are
@@ -774,9 +776,11 @@ def restore_entries(entries, steamvr_update=frozenset()) -> list:
 def require_context_turn(owner, *, cold=False):
     import shared_claims as sc
 
-    ledger = pinned_ledger()
-    if not owner or ledger is None:
-        raise Refused("a VR test context needs an owner and a turn in the pinned launch queue")
+    # The pinned ledger when this machine has a pin, otherwise the queue's own resolved ledger: a pin is optional, and
+    # without one every user's `on`/`run` used to refuse (4.5.0 review B1).
+    ledger, _ = launch_ledger()
+    if not owner:
+        raise Refused("a VR test context needs an owner and a turn in the launch queue (--queue --owner NAME)")
     book = sc.Ledger(ledger)
     keys = ("owner", "kind", "pid", "pid_start", "claimed_at", "reason")
     details = [book.details(slot) or {} for slot in sc.SLOTS]
@@ -797,6 +801,30 @@ def open_context(st, key):
     return VrTestContext(state_dir(), record)
 
 
+def restore_authority(context, owner):
+    """The turn check for putting a VR context back. Normally the run's own recorded queue turn. When that turn is gone
+    (a hard-killed run whose turn was released, a re-queue under the same owner, an adopted `on` state), the run's own
+    journal may still be restored while no OTHER owner holds a slot and the game and SteamVR are idle: no other test
+    can be using these files then, and the journal keeps anyone's independent edits (4.5.0 review B2: otherwise the
+    headset stays on the null driver for good)."""
+    recorded = context.journal.read("queue-turn")
+
+    def authority():
+        try:
+            return require_context_turn(owner, cold=True)
+        except Refused as lost:
+            import shared_claims as sc
+            book = sc.Ledger(launch_ledger()[0])
+            foreign = sorted({book.value.get(slot) for slot in sc.SLOTS} - {None, owner})
+            if foreign:
+                raise Refused("{}; another owner ({}) holds a slot now, so this run's files are not restored under "
+                              "it. Run `off` again once that turn ends".format(lost, ", ".join(foreign)))
+            if steamvr_running():
+                raise Refused("VR test files may only be restored while the game and SteamVR are idle")
+            return recorded
+    return authority
+
+
 def context_entries(context):
     return [{"path": row["path"], "backup": str(context.journal.entry(Path(row["path"]), "original")),
              "sha256": row["ordinary"], "applied_sha256": row["temporary"], "park": row["temporary"] is None}
@@ -808,7 +836,7 @@ def restore_context(st, key, entries):
         return restore_entries(entries, steamvr_updated(st))
     context = open_context(st, key)
     owner = context.record["owner"]
-    result = context.restore(lambda: require_context_turn(owner, cold=True))
+    result = context.restore(restore_authority(context, owner))
     if result["preserved"]:
         print("  kept independent changes live: " + ", ".join(result["preserved"]))
     return [f"{path}: {reason}" for path, reason in result["conflicts"].items()]
@@ -1104,6 +1132,11 @@ def cmd_on(force=False, park=False) -> int:
              "test_context": context.record}
     if skyrimnet_db:
         state["skyrimnet_db"] = skyrimnet_db
+    # Before the first change, not only when a run ends badly: a hard-killed run never reaches its own cleanup, and
+    # without this mark another session could release its turn as stale while VR stays headless (4.5.0 review B2).
+    # The mark lapses by itself once `off` closes state.json.
+    import shared_claims
+    shared_claims.mark_restore_pending(owner, state_dir() / "state.json", path=str(launch_ledger()[0]))
     save_state(state)                              # recorded BEFORE the first change
     try:
         context.publish(baseline, payloads, authority)

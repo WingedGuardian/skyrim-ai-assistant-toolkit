@@ -9268,6 +9268,9 @@ _RV = [
      '    ledger = Ledger(Path(path) if path else _queue_ledger())     # the queue\'s own ledger (4.5.0 review A-M4)\n',
      '    ledger = Ledger(ledger_path(path))\n',
      'tests/test_launch_queue.py::test_status_and_restore_read_the_pinned_queue_ledger', 'queue-A-M4-status-pinned'),
+    ('tools/shared_claims.py', '        if bare and (ticket.get("files") or ticket.get("game_files")):\n', '        if False:\n',
+     'tests/test_launch_queue.py::test_a_name_only_claim_cannot_take_a_turn_that_backs_up_files',
+     'queue-A-L1-name-only-claim'),
 ]
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _RV]
 
@@ -9869,6 +9872,19 @@ MUTATIONS += [pytest.param(path, anchor, replacement, _VHT + test, id="vr-contex
      "test_off_keeps_a_file_that_changed_after_on_before_restoring_over_it", "B3-settings-are-reset"),
     ("tools/vr-headless.py", "        fence(running=True)", "        fence()",
      "test_launch_accepts_steamvr_rewriting_its_own_settings_after_start", "B3-running-fence"),
+]]
+MUTATIONS += [pytest.param(path, anchor, replacement, _VHT + test, id="vr-context-" + name)
+              for path, anchor, replacement, test, name in [
+    ("tools/vr-headless.py", "    ledger, _ = launch_ledger()\n    if not owner:", "    ledger = pinned_ledger()\n    if not owner:",
+     "test_on_works_on_a_machine_without_a_ledger_pin", "B1-no-pin"),
+    ("tools/vr-headless.py", "            return recorded\n    return authority", "            raise lost\n    return authority",
+     "test_off_restores_after_the_runs_turn_was_lost", "B2-lost-turn"),
+    ("tools/vr-headless.py", "            if foreign:\n                raise Refused(\"{}; another owner", "            if False:\n                raise Refused(\"{}; another owner",
+     "test_off_after_a_lost_turn_waits_while_another_owner_holds_a_slot", "B2-foreign-holder"),
+    ("tools/vr-headless.py",
+     "    shared_claims.mark_restore_pending(owner, state_dir() / \"state.json\", path=str(launch_ledger()[0]))\n    save_state(state)",
+     "    save_state(state)",
+     "test_on_marks_the_turn_restore_pending_before_the_first_change", "B2-early-mark"),
 ]]
 _R432_EMU = [
     ("tools/vr-headless.py", ' and e["path"] in steamvr_update and (\n', ' and False and (\n',

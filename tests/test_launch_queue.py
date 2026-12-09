@@ -572,3 +572,13 @@ def test_status_and_restore_read_the_pinned_queue_ledger(L, tmp_path, monkeypatc
     monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "elsewhere.json"))
     rows = sc.status(alive=live, games=none)
     assert rows[0]["owner"] == "q"
+
+
+def test_a_name_only_claim_cannot_take_a_turn_that_backs_up_files(L, tmp_path):
+    """A-L1: the turn's backup is recorded in the claim details; a name-only claim has none, so it is refused."""
+    config = tmp_path / "c.yaml"
+    config.write_bytes(b"a: 1\n")
+    L.write_text(json.dumps({"updated": None, sc.SLOTS[0]: "t", sc.SLOTS[1]: None}))
+    sc.enqueue("t", "test", ME, "background", alive=live, files=[str(config)])
+    with pytest.raises(sc.Refused, match="by name only"):
+        sc.take_turn("t", alive=live, games=none)

@@ -762,6 +762,12 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
         if ticket.get("kind", "test") == "test":
             if not isinstance(ticket.get("files"), list):
                 raise Refused(NO_FILES.format(owner))
+        bare = [slot for slot in SLOTS if ledger.value.get(slot) == owner and ledger.details(slot) is None]
+        if bare and (ticket.get("files") or ticket.get("game_files")):
+            # Its backup could not be recorded on a name-only claim, so the turn's files would never be restored
+            # (4.5.0 review A-L1).
+            raise Refused("{!r} holds {} by name only (an older claim with no details); release it with "
+                          "`shared_claims.py release SLOT --owner {}` and queue again".format(owner, ", ".join(bare), owner))
         if ticket.get("files") or ticket.get("game_files"):
             folder = _contexts_dir(ledger_file) / ticket["ticket"]
             try:

@@ -132,6 +132,7 @@ def test_an_unreadable_queue_allows_and_says_so(queue, monkeypatch):
     audit = Audit(g)
     request = Request(event="pre_tool", kind="write", paths=(str(queue["settings"]),), cwd=g)
     assert engine._held_game_file(request, audit) is None
+    assert "FAILED: the held-game-file check raised Unknown" in audit.path.read_text(encoding="utf-8")
 
 
 def test_claude_code_refuses_through_its_own_hooks(tmp_path, queue):
