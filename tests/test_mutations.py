@@ -9244,6 +9244,33 @@ _HF = [
 ]
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _HF]
 
+# 4.5.0 review fixes in the launch queue (A-H1, A-M4, B8): one twin per clause.
+_RV = [
+    ('tools/shared_claims.py', '    pid = details.get("pid")\n    if pid is not None:\n        # The holder first:',
+     '    pid = details.get("pid")\n    if unrestored:\n        return dict(row, verdict="restore-unfinished", why=unrestored)\n'
+     '    if pid is not None:\n        # The holder first:',
+     'tests/test_launch_queue.py::test_a_running_test_reads_as_live_not_restore_unfinished',
+     'queue-A-H1-live-before-unrestored'),
+    ('tools/shared_claims.py', '    holder = _holder_running(owner, path, alive, os.getpid() if caller is None else caller)\n',
+     '    holder = None\n',
+     'tests/test_launch_queue.py::test_another_process_cannot_restore_a_running_test',
+     'queue-A-H1-restore-refuses-running-holder'),
+    ('tools/shared_claims.py', '    if context.restored() is not None:\n', '    if False:\n',
+     'tests/test_launch_queue.py::test_a_restored_run_cannot_be_sealed_again', 'queue-A-H1-no-seal-after-restore'),
+    ('tools/shared_claims.py', '    return (path.suffix.lower() in SAVE_SUFFIXES\n', '    return (False\n',
+     'tests/test_launch_queue.py::test_a_save_is_never_a_test_or_game_file[elsewhere/quicksave.ess]',
+     'queue-B8-save-suffix'),
+    ('tools/shared_claims.py', '            or any(part.lower() in SAVE_FOLDERS for part in path.parts[:-1]))\n',
+     '            or False)\n',
+     'tests/test_launch_queue.py::test_a_save_is_never_a_test_or_game_file[profile/save/save_001.xml.gz]',
+     'queue-B8-save-folder'),
+    ('tools/shared_claims.py',
+     '    ledger = Ledger(Path(path) if path else _queue_ledger())     # the queue\'s own ledger (4.5.0 review A-M4)\n',
+     '    ledger = Ledger(ledger_path(path))\n',
+     'tests/test_launch_queue.py::test_status_and_restore_read_the_pinned_queue_ledger', 'queue-A-M4-status-pinned'),
+]
+MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _RV]
+
 # No detached launches (toolkit 4.3): S-/W-NO-DETACHED-LAUNCH, one twin per wiring clause on every agent's route,
 # plus the detector's own key clauses (the packet's 85-mutant run covers the rest of the detector upstream).
 _DET = [

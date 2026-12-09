@@ -2,13 +2,14 @@
 """vr-headless -- boot Skyrim VR with no headset, on SteamVR's null driver, so DevBench can drive the game.
 
     bash tools/vr-headless.sh status
-    bash tools/vr-headless.sh run --desktop background|current [--park] [--emu] [--force] [--owner NAME]
+    bash tools/vr-headless.sh run --desktop background|current [--park] [--emu] [--owner NAME]
                                                # the managed session: prepare, launch, wait for the game to
                                                # exit, then restore when ownership and runtime checks permit
     bash tools/vr-headless.sh on --owner NAME [--park]   # stage with an existing queue turn
     bash tools/vr-headless.sh launch --desktop background|current --owner NAME
     bash tools/vr-headless.sh stop             # orderly exit of the owned game, its helpers, then `off`
-    bash tools/vr-headless.sh off              # back to normal VR, byte-exact; safe to repeat, safe after a crash
+    bash tools/vr-headless.sh off              # back to normal VR (undoes this tool's changes, keeps other sessions'
+                                               # edits); safe to repeat, safe after a crash
     bash tools/vr-headless.sh emu on|off --owner NAME   # the fetched official SkyrimVR Devkit driver
 
 Skyrim VR only: SE/AE has no OpenVR path, and the tool refuses there.
@@ -28,7 +29,8 @@ can reconfirm the launch with the user first, then runs the same command without
 the turn, `run` seals them just before the game starts and restores them after it exits (other sessions' edits to them
 are kept), before the turn is released. `--game-file PATH` lists a file the game itself rewrites during the run
 (SkyrimNet settings, not saves): it is reset to its original after exit, the live copy kept in the journal.
-The held turn is bound to the process that exited, so after 30 quiet minutes another session may release it.
+The held turn is bound to the process that exited, so after 30 quiet minutes another session may release it, unless
+it listed files: then it waits until `python tools/shared_claims.py restore --owner NAME` has run.
 While waiting, X4 and flat Skyrim count as running games (shared_claims.running_games); a run without `--queue` checks
 only for Skyrim VR and SteamVR. Managed tests need a verified turn in the pinned launch queue. They record
 activity at startup and again at game exit. When restoration remains unresolved, the run keeps its claims.
@@ -1982,8 +1984,8 @@ def cmd_status() -> int:
     return 0
 
 
-USAGE = ("usage: vr-headless {status | run --desktop background|current [--park] [--emu] [--force] [--owner NAME] "
-         "[--queue [--hold] [--approved-at T] [--reason R] [--queue-timeout MIN] [--test-file PATH ...] [--game-file PATH ...]] | on [--force] [--park] | "
+USAGE = ("usage: vr-headless {status | run --desktop background|current [--park] [--emu] [--owner NAME] "
+         "[--queue [--hold] [--approved-at T] [--reason R] [--queue-timeout MIN] [--test-file PATH ...] [--game-file PATH ...]] | on [--park] | "
          "launch --desktop background|current [--owner NAME] | stop | off [--skyrimnet-db restore|keep] | emu on|off}")
 
 
@@ -2048,7 +2050,10 @@ def main(argv) -> int:
                     if queue["hold"]:
                         print(json.dumps({"held": True, "exit": 10, "next": "reconfirm with the user, then run "
                                           "--desktop {} --owner {} (same owner, without --queue/--hold) within 30 "
-                                          "minutes".format(desktop, CLAIM_OWNER)}))
+                                          "minutes".format(desktop, CLAIM_OWNER),
+                                          "if_declined": "python tools/shared_claims.py restore --owner {0}, then "
+                                          "release each slot: python tools/shared_claims.py release SLOT --owner {0}"
+                                          .format(CLAIM_OWNER)}))
                         return 10
                 try:
                     return cmd_run(desktop, park="--park" in flags, emu="--emu" in flags, force="--force" in flags)

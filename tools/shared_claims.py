@@ -414,26 +414,29 @@ def verdict(ledger: Ledger, slot: str, now=None, alive=process_alive, games=runn
                     why="another tool rewrote the ledger since this claim was recorded; ask its owner or the user")
     row.update(details=details)
     unrestored = _unrestored(details)
-    if unrestored:
-        return dict(row, verdict="restore-unfinished", why=unrestored)
     pending = details.get("restore_pending")
-    if pending and Path(str(pending)).exists():
+    if not unrestored and pending and Path(str(pending)).exists():
         # A run whose restoration failed keeps its claim until that state is cleared (`off` succeeded), even after
         # its process has exited and the quiet period has passed (user ruling 2026-12-08).
-        return dict(row, verdict="restore-unfinished",
-                    why="the run's restoration has not finished ({} exists); finish it with `off`".format(pending))
+        unrestored = "the run's restoration has not finished ({} exists); finish it with `off`".format(pending)
+    pid = details.get("pid")
+    if pid is not None:
+        # The holder first: a RUNNING test has not restored yet by design, and must never read as "restore-unfinished"
+        # (that invites another session to restore it mid-test; 4.5.0 review A-H1).
+        try:
+            if alive(int(pid), str(details.get("pid_start") or "")):
+                why = "the holding process {} is running".format(pid)
+                return dict(row, verdict="live", why=why + ("; it restores its test files when it finishes"
+                                                            if unrestored else ""))
+        except (Unknown, ValueError, TypeError) as error:
+            return dict(row, verdict="unknown", why=str(error))
+    if unrestored:
+        return dict(row, verdict="restore-unfinished", why=unrestored)
     try:
         quiet = (now - parse(details["last_activity"])).total_seconds() / 60.0
     except (KeyError, TypeError, ValueError):
         return dict(row, verdict="unknown", why="the claim's last activity cannot be read")
     row["quiet_minutes"] = round(quiet, 1)
-    pid = details.get("pid")
-    if pid is not None:
-        try:
-            if alive(int(pid), str(details.get("pid_start") or "")):
-                return dict(row, verdict="live", why="the holding process {} is running".format(pid))
-        except (Unknown, ValueError, TypeError) as error:
-            return dict(row, verdict="unknown", why=str(error))
     try:
         running = games()
     except Unknown as error:
@@ -451,7 +454,7 @@ def verdict(ledger: Ledger, slot: str, now=None, alive=process_alive, games=runn
 
 
 def status(path=None, now=None, alive=process_alive, games=running_games) -> list:
-    ledger = Ledger(ledger_path(path))
+    ledger = Ledger(Path(path) if path else _queue_ledger())     # the queue's own ledger (4.5.0 review A-M4)
     return [verdict(ledger, slot, now, alive, games) for slot in SLOTS]
 
 
@@ -820,8 +823,22 @@ def _declared_files(kind, files):
         item = Path(item)
         if not item.is_absolute():
             raise Refused("declared test files need absolute paths: {}".format(item))
+        if _is_save(item):
+            raise Refused("a save is never a test or game file (it would be put back after the run): {}".format(item))
         declared.append(str(item))
     return declared
+
+
+SAVE_SUFFIXES = (".ess", ".skse")
+SAVE_FOLDERS = ("saves", "save")
+
+
+def _is_save(path) -> bool:
+    """A Skyrim save or co-save, or anything under a Saves/save folder (X4's profile save/ too): never restored by a
+    test's journal (4.5.0 review B8; saves are never deleted or rolled back by a run)."""
+    path = Path(path)
+    return (path.suffix.lower() in SAVE_SUFFIXES
+            or any(part.lower() in SAVE_FOLDERS for part in path.parts[:-1]))
 
 
 def _contexts_dir(ledger_file) -> Path:
@@ -858,7 +875,7 @@ def _unrestored(details):
 
 
 def _owned_context(owner, path=None):
-    ledger = Ledger(ledger_path(path))
+    ledger = Ledger(Path(path) if path else _queue_ledger())
     folders = {(ledger.details(slot) or {}).get("context") for slot in SLOTS if ledger.value.get(slot) == owner}
     folders.discard(None)
     if len(folders) != 1:
@@ -868,7 +885,7 @@ def _owned_context(owner, path=None):
 
 def test_files(owner, path=None):
     """OWNER's backed-up test files: {"folder", "sealed", "restored"}, or None when its turn listed none."""
-    ledger = Ledger(ledger_path(path))
+    ledger = Ledger(Path(path) if path else _queue_ledger())
     folders = {(ledger.details(slot) or {}).get("context") for slot in SLOTS if ledger.value.get(slot) == owner}
     folders.discard(None)
     if not folders:
@@ -918,14 +935,35 @@ def held_game_files(path=None) -> dict:
 
 def seal(owner, path=None) -> list:
     """Record what OWNER's test wrote to its declared files, just before it starts the game."""
-    return _owned_context(owner, path).seal()
+    context = _owned_context(owner, path)
+    if context.restored() is not None:
+        raise Refused("{!r}'s test files were already restored; a restored run cannot be sealed for launch".format(owner))
+    return context.seal()
 
 
-def restore(owner, path=None, games=None) -> dict:
-    """After the game has closed: undo OWNER's test changes to its declared files, keeping other sessions' edits."""
+def _holder_running(owner, path, alive, caller):
+    """The pid of a live process (not CALLER) holding OWNER's turn, else None. Unknown propagates: never 'dead'."""
+    ledger = Ledger(Path(path) if path else _queue_ledger())
+    for slot in SLOTS:
+        details = ledger.details(slot) or {}
+        pid = details.get("pid")
+        if ledger.value.get(slot) == owner and pid is not None and int(pid) != caller:
+            if alive(int(pid), str(details.get("pid_start") or "")):
+                return int(pid)
+    return None
+
+
+def restore(owner, path=None, games=None, alive=process_alive, caller=None) -> dict:
+    """After the game has closed: undo OWNER's test changes to its declared files, keeping other sessions' edits.
+    Refused while the process holding OWNER's turn still runs (unless it is the caller): restoring a running test from
+    another session would put originals back mid-test and lift its game-file hold early (4.5.0 review A-H1)."""
     running = (games or running_games)()
     if running:
         raise Refused("a game or VR process is still running ({}); restore after it has closed".format(", ".join(running)))
+    holder = _holder_running(owner, path, alive, os.getpid() if caller is None else caller)
+    if holder is not None:
+        raise Refused("{!r}'s test is still running (process {}); it restores its own files when it finishes"
+                      .format(owner, holder))
     return _owned_context(owner, path).restore()
 
 
