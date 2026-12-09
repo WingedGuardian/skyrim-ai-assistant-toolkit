@@ -9213,6 +9213,10 @@ _QL = [
      'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[ps-if-else-start]',
      'rule-S-LAUNCH-OUTSIDE-QUEUE-segments'),
 ]
+_QL.append(('tools/skyguard/queue_launch.py',
+             '        elif command[i:i + 2] == "${" and "}" in command[i + 2:]:\n', '        elif False:\n',
+             'tests/test_queue_launch.py::test_a_command_that_only_names_the_game_is_not[braced-var-hash]',
+             'rule-S-LAUNCH-OUTSIDE-QUEUE-braced-variable'))
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _QL]
 
 # Held game files (2026-12-09): W-/S-GAME-FILE-HELD, its engine wiring, the queue's restored check and both target kinds.
@@ -9239,6 +9243,36 @@ _HF = [
      'rule-S-GAME-FILE-HELD-shell-copies'),
 ]
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _HF]
+
+# 4.5.0 review fixes in the launch queue (A-H1, A-M4, B8): one twin per clause.
+_RV = [
+    ('tools/shared_claims.py', '    pid = details.get("pid")\n    if pid is not None:\n        # The holder first:',
+     '    pid = details.get("pid")\n    if unrestored:\n        return dict(row, verdict="restore-unfinished", why=unrestored)\n'
+     '    if pid is not None:\n        # The holder first:',
+     'tests/test_launch_queue.py::test_a_running_test_reads_as_live_not_restore_unfinished',
+     'queue-A-H1-live-before-unrestored'),
+    ('tools/shared_claims.py', '    holder = _holder_running(owner, path, alive, os.getpid() if caller is None else caller)\n',
+     '    holder = None\n',
+     'tests/test_launch_queue.py::test_another_process_cannot_restore_a_running_test',
+     'queue-A-H1-restore-refuses-running-holder'),
+    ('tools/shared_claims.py', '    if context.restored() is not None:\n', '    if False:\n',
+     'tests/test_launch_queue.py::test_a_restored_run_cannot_be_sealed_again', 'queue-A-H1-no-seal-after-restore'),
+    ('tools/shared_claims.py', '    return (path.suffix.lower() in SAVE_SUFFIXES\n', '    return (False\n',
+     'tests/test_launch_queue.py::test_a_save_is_never_a_test_or_game_file[elsewhere/quicksave.ess]',
+     'queue-B8-save-suffix'),
+    ('tools/shared_claims.py', '            or any(part.lower() in SAVE_FOLDERS for part in path.parts[:-1]))\n',
+     '            or False)\n',
+     'tests/test_launch_queue.py::test_a_save_is_never_a_test_or_game_file[profile/save/save_001.xml.gz]',
+     'queue-B8-save-folder'),
+    ('tools/shared_claims.py',
+     '    ledger = Ledger(Path(path) if path else _queue_ledger())     # the queue\'s own ledger (4.5.0 review A-M4)\n',
+     '    ledger = Ledger(ledger_path(path))\n',
+     'tests/test_launch_queue.py::test_status_and_restore_read_the_pinned_queue_ledger', 'queue-A-M4-status-pinned'),
+    ('tools/shared_claims.py', '        if bare and (ticket.get("files") or ticket.get("game_files")):\n', '        if False:\n',
+     'tests/test_launch_queue.py::test_a_name_only_claim_cannot_take_a_turn_that_backs_up_files',
+     'queue-A-L1-name-only-claim'),
+]
+MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _RV]
 
 # No detached launches (toolkit 4.3): S-/W-NO-DETACHED-LAUNCH, one twin per wiring clause on every agent's route,
 # plus the detector's own key clauses (the packet's 85-mutant run covers the rest of the detector upstream).
@@ -9819,16 +9853,38 @@ MUTATIONS += [pytest.param(path, anchor, replacement, _VHT + test, id="vr-contex
      '            if False:\n                raise ContextConflict("the retained original failed verification")',
      "test_off_refuses_a_backup_that_does_not_verify_and_keeps_the_state", "backup-proof"),
     ("tools/modding_harness/test_context.py",
-     '            if backend.read(file)[0] != publication:\n                raise ContextConflict("file identity, bytes or metadata no longer match this publication")',
-     '            if False:\n                raise ContextConflict("file identity, bytes or metadata no longer match this publication")',
+     '            elif observed != publication:\n',
+     '            elif False:\n',
      "test_off_keeps_a_file_that_changed_after_on_before_restoring_over_it", "publication-proof"),
     ("tools/vr_test_context.py", "                self.journal.park(target, self.backend, baseline)",
      "                pass", "test_park_sets_oc_plugins_aside_and_off_puts_them_back", "park-publication"),
     ("tools/vr_test_context.py", '        if authority() != self.journal.read("queue-turn"):',
      "        if False:", "test_launch_refuses_a_new_turn_with_the_same_owner_name", "same-queue-turn"),
-    ("tools/vr-headless.py", "        wait_for_room_setup(p, desktop, session, record, st)\n        fence()",
+    ("tools/vr-headless.py", "        wait_for_room_setup(p, desktop, session, record, st)\n        fence(running=True)",
      "        wait_for_room_setup(p, desktop, session, record, st)",
      "test_launch_refuses_configuration_drift_after_steamvr_start", "final-launch-fence"),
+]]
+MUTATIONS += [pytest.param(path, anchor, replacement, _VHT + test, id="vr-context-" + name)
+              for path, anchor, replacement, test, name in [
+    ("tools/vr-headless.py", "    context, baseline, payloads = VrTestContext.capture(state_dir(), owner, operations, watched, authority,\n"
+     "                                                        reset=(p[\"vrsettings\"],))",
+     "    context, baseline, payloads = VrTestContext.capture(state_dir(), owner, operations, watched, authority)",
+     "test_off_keeps_a_file_that_changed_after_on_before_restoring_over_it", "B3-settings-are-reset"),
+    ("tools/vr-headless.py", "        fence(running=True)", "        fence()",
+     "test_launch_accepts_steamvr_rewriting_its_own_settings_after_start", "B3-running-fence"),
+]]
+MUTATIONS += [pytest.param(path, anchor, replacement, _VHT + test, id="vr-context-" + name)
+              for path, anchor, replacement, test, name in [
+    ("tools/vr-headless.py", "    ledger, _ = launch_ledger()\n    if not owner:", "    ledger = pinned_ledger()\n    if not owner:",
+     "test_on_works_on_a_machine_without_a_ledger_pin", "B1-no-pin"),
+    ("tools/vr-headless.py", "            return recorded\n    return authority", "            raise lost\n    return authority",
+     "test_off_restores_after_the_runs_turn_was_lost", "B2-lost-turn"),
+    ("tools/vr-headless.py", "            if foreign:\n                raise Refused(\"{}; another owner", "            if False:\n                raise Refused(\"{}; another owner",
+     "test_off_after_a_lost_turn_waits_while_another_owner_holds_a_slot", "B2-foreign-holder"),
+    ("tools/vr-headless.py",
+     "    shared_claims.mark_restore_pending(owner, state_dir() / \"state.json\", path=str(launch_ledger()[0]))\n    save_state(state)",
+     "    save_state(state)",
+     "test_on_marks_the_turn_restore_pending_before_the_first_change", "B2-early-mark"),
 ]]
 _R432_EMU = [
     ("tools/vr-headless.py", ' and e["path"] in steamvr_update and (\n', ' and False and (\n',

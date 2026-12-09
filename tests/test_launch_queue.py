@@ -518,3 +518,67 @@ def test_cli_game_file_needs_a_path(L, capsys):
     vrh = _vrh()
     assert vrh.main(["run", "--queue", "--owner", "a", "--game-file", "--desktop", "background"]) == 2
     assert "--game-file needs a path" in capsys.readouterr().err
+
+
+# --- 4.5.0 review fixes (A-H1, A-M4, B8) -----------------------------------------------------------------------------
+
+def test_a_running_test_reads_as_live_not_restore_unfinished(L, tmp_path):
+    """A-H1: while the holder runs, its turn is live (restore pending by design), never an invitation to restore."""
+    _staged_run(L, tmp_path)
+    row = sc.verdict(sc.Ledger(L), sc.SLOTS[0], alive=live, games=none)
+    assert row["verdict"] == "live" and "restores its test files when it finishes" in row["why"]
+    assert "restore --owner" not in row["why"]
+
+
+def test_another_process_cannot_restore_a_running_test(L, tmp_path):
+    config, _ = _staged_run(L, tmp_path)
+    with pytest.raises(sc.Refused, match="still running \\(process"):
+        sc.restore("t", games=none, alive=live, caller=ME + 1)
+    assert config.read_bytes() == b"enabled: false\ncooldown: 60\nhistory: 35\n"     # nothing was put back
+    assert sc.restore("t", games=none, alive=live, caller=ME)["restored"] == [str(config)]   # the holder itself may
+
+
+def test_a_dead_holders_test_can_be_restored_by_another_session(L, tmp_path):
+    config, _ = _staged_run(L, tmp_path)
+    gone = lambda pid, start: False
+    assert sc.restore("t", games=none, alive=gone, caller=ME + 1)["restored"] == [str(config)]
+
+
+def test_a_restored_run_cannot_be_sealed_again(L, tmp_path):
+    _staged_run(L, tmp_path)
+    sc.restore("t", games=none)
+    with pytest.raises(sc.Refused, match="already restored"):
+        sc.seal("t")
+
+
+@pytest.mark.parametrize("name", ["Saves/quicksave.ess", "elsewhere/quicksave.ess", "Saves/quicksave.skse", "profile/save/save_001.xml.gz",
+                                  "My Games/Skyrim VR/SAVES/notes.txt"])
+def test_a_save_is_never_a_test_or_game_file(L, tmp_path, name):
+    """B8: a listed save would be put back after the run; refused at enqueue, as test file and as game file."""
+    save = tmp_path / name
+    with pytest.raises(sc.Refused, match="a save is never"):
+        sc.enqueue("t", "test", ME, "background", alive=live, files=[str(save)])
+    with pytest.raises(sc.Refused, match="a save is never"):
+        sc.enqueue("t", "test", ME, "background", alive=live, files=[], game_files=[str(save)])
+
+
+def test_status_and_restore_read_the_pinned_queue_ledger(L, tmp_path, monkeypatch):
+    """A-M4: on a pinned machine the queue's turns live in the pinned ledger; status/seal/restore read it by default."""
+    real = tmp_path / "real-ledger.json"
+    _pin(real)
+    real.write_text(json.dumps({"updated": None, sc.SLOTS[0]: "q", sc.SLOTS[1]: None,
+                                "claim_details": {sc.key(sc.SLOTS[0]): {"owner": "q", "pid": ME, "pid_start": "x",
+                                                                        "last_activity": "2026-12-09T00:00:00Z"}}}))
+    monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "elsewhere.json"))
+    rows = sc.status(alive=live, games=none)
+    assert rows[0]["owner"] == "q"
+
+
+def test_a_name_only_claim_cannot_take_a_turn_that_backs_up_files(L, tmp_path):
+    """A-L1: the turn's backup is recorded in the claim details; a name-only claim has none, so it is refused."""
+    config = tmp_path / "c.yaml"
+    config.write_bytes(b"a: 1\n")
+    L.write_text(json.dumps({"updated": None, sc.SLOTS[0]: "t", sc.SLOTS[1]: None}))
+    sc.enqueue("t", "test", ME, "background", alive=live, files=[str(config)])
+    with pytest.raises(sc.Refused, match="by name only"):
+        sc.take_turn("t", alive=live, games=none)

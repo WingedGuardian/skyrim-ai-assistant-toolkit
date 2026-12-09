@@ -132,6 +132,7 @@ def test_an_unreadable_queue_allows_and_says_so(queue, monkeypatch):
     audit = Audit(g)
     request = Request(event="pre_tool", kind="write", paths=(str(queue["settings"]),), cwd=g)
     assert engine._held_game_file(request, audit) is None
+    assert "FAILED: the held-game-file check raised Unknown" in audit.path.read_text(encoding="utf-8")
 
 
 def test_claude_code_refuses_through_its_own_hooks(tmp_path, queue):
@@ -152,3 +153,10 @@ def test_claude_code_refuses_through_its_own_hooks(tmp_path, queue):
                           {"tool_name": "Bash", "tool_input": {"command": "cat '{}'".format(
                               queue["settings"].as_posix())}})
     assert decision != "deny"
+
+
+def test_the_queue_module_it_reads_is_a_guard_file():
+    """Review A-M2: held_files trusts tools/shared_claims.py, so it is hashed and self-protected like the guard."""
+    from skyguard import self_rules
+    assert self_rules.install_kind(["tools", "shared_claims.py"]) == self_rules.GUARD
+    assert "tools/shared_claims.py" in (REPO / "GUARD-FILES.sha256").read_text(encoding="utf-8")

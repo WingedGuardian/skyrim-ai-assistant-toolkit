@@ -15,6 +15,9 @@ from skyguard.audit import Audit  # noqa: E402
 GAME = r"C:\GOG Games\The Elder Scrolls V Skyrim VR"
 
 STARTS = {
+    "braced-var-start": '"${GAME}/sksevr_loader.exe"',
+    "braced-var-start-unquoted": "${GAME}/SkyrimVR.exe",
+    "brace-block-start": "{ ./sksevr_loader.exe; }",
     "steam-url": 'start "" "steam://rungameid/611670"',
     "steam-run": "explorer.exe steam://run/611670",
     "applaunch": r'"C:\Program Files (x86)\Steam\steam.exe" -applaunch 611670',
@@ -41,6 +44,10 @@ STARTS = {
 }
 
 DATA = {
+    "braced-var-hash": "sha256sum ${GAME}/SkyrimVR.exe",
+    "braced-var-ls": "ls -la ${G}/sksevr_loader.exe",
+    "braced-var-copy": "cp ${GAME}/skse64_loader.exe /tmp/",
+    "ps-braced-env": r"Get-FileHash ${env:G}\SkyrimVR.exe",
     "tasklist": 'tasklist /FI "IMAGENAME eq SkyrimVR.exe" /NH',
     "get-process": "Get-Process SkyrimVR -ErrorAction SilentlyContinue",
     "kill": "taskkill /IM SkyrimVR.exe /F",
@@ -108,6 +115,7 @@ def test_the_engine_refuses_a_start_and_names_the_queue(game):
     v, fired = _codex(game, "./sksevr_loader.exe")
     assert v.decision == "deny" and "S-LAUNCH-OUTSIDE-QUEUE" in fired
     assert "vr-headless.sh run" in v.reason and "--queue" in v.reason
+    assert "ask the user to start it" in v.reason        # SE/AE: a route that works (review A-H2)
     assert v.code.endswith("S-LAUNCH-OUTSIDE-QUEUE")
 
 
@@ -123,6 +131,7 @@ def test_a_broken_detector_allows_and_says_so(game, monkeypatch):
     audit = Audit(game.as_posix())
     v = engine._outside_queue(SimpleNamespace(kind="shell", command="SkyrimVR.exe"), audit)
     assert v is None
+    assert "FAILED: the launch-outside-queue check raised RuntimeError" in audit.path.read_text(encoding="utf-8")
 
 
 def test_claude_code_refuses_a_start_through_its_own_hook(tmp_path):

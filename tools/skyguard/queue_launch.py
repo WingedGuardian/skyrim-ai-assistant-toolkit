@@ -205,6 +205,11 @@ def _segments(command):
         elif ch in "'\"":
             quote = ch
             current.append(ch)
+        elif command[i:i + 2] == "${" and "}" in command[i + 2:]:
+            end = command.index("}", i + 2)          # `${GAME}/SkyrimVR.exe`: a variable, not a block (review A-M1)
+            current.append(command[i:end + 1])
+            i = end + 1
+            continue
         elif ch in ";|\n{}" or (ch == "&" and command[i:i + 2] == "&&"):
             parts.append("".join(current))
             current = []

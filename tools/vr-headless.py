@@ -2,16 +2,19 @@
 """vr-headless -- boot Skyrim VR with no headset, on SteamVR's null driver, so DevBench can drive the game.
 
     bash tools/vr-headless.sh status
-    bash tools/vr-headless.sh run --desktop background|current [--park] [--emu] [--force] [--owner NAME]
+    bash tools/vr-headless.sh run --desktop background|current [--park] [--emu] [--owner NAME]
                                                # the managed session: prepare, launch, wait for the game to
                                                # exit, then restore when ownership and runtime checks permit
     bash tools/vr-headless.sh on --owner NAME [--park]   # stage with an existing queue turn
     bash tools/vr-headless.sh launch --desktop background|current --owner NAME
     bash tools/vr-headless.sh stop             # orderly exit of the owned game, its helpers, then `off`
-    bash tools/vr-headless.sh off              # back to normal VR, byte-exact; safe to repeat, safe after a crash
+    bash tools/vr-headless.sh off              # back to normal VR (undoes this tool's changes, keeps other sessions'
+                                               # edits); safe to repeat, safe after a crash
     bash tools/vr-headless.sh emu on|off --owner NAME   # the fetched official SkyrimVR Devkit driver
 
 Skyrim VR only: SE/AE has no OpenVR path, and the tool refuses there.
+`--park` and the emulator's set-aside of Valve's driver signature MOVE files into the journal, so the journal folder
+(VR_HEADLESS_DIR) must be on the same drive as the game and SteamVR; a different drive refuses before any change.
 
 ASK THE USER FIRST, every session: this desktop (`--desktop current`) or a private background desktop
 (`--desktop background`)? Never reuse the last answer. Either way their mouse, keyboard and window focus are
@@ -28,7 +31,8 @@ can reconfirm the launch with the user first, then runs the same command without
 the turn, `run` seals them just before the game starts and restores them after it exits (other sessions' edits to them
 are kept), before the turn is released. `--game-file PATH` lists a file the game itself rewrites during the run
 (SkyrimNet settings, not saves): it is reset to its original after exit, the live copy kept in the journal.
-The held turn is bound to the process that exited, so after 30 quiet minutes another session may release it.
+The held turn is bound to the process that exited, so after 30 quiet minutes another session may release it, unless
+it listed files: then it waits until `python tools/shared_claims.py restore --owner NAME` has run.
 While waiting, X4 and flat Skyrim count as running games (shared_claims.running_games); a run without `--queue` checks
 only for Skyrim VR and SteamVR. Managed tests need a verified turn in the pinned launch queue. They record
 activity at startup and again at game exit. When restoration remains unresolved, the run keeps its claims.
@@ -772,9 +776,11 @@ def restore_entries(entries, steamvr_update=frozenset()) -> list:
 def require_context_turn(owner, *, cold=False):
     import shared_claims as sc
 
-    ledger = pinned_ledger()
-    if not owner or ledger is None:
-        raise Refused("a VR test context needs an owner and a turn in the pinned launch queue")
+    # The pinned ledger when this machine has a pin, otherwise the queue's own resolved ledger: a pin is optional, and
+    # without one every user's `on`/`run` used to refuse (4.5.0 review B1).
+    ledger, _ = launch_ledger()
+    if not owner:
+        raise Refused("a VR test context needs an owner and a turn in the launch queue (--queue --owner NAME)")
     book = sc.Ledger(ledger)
     keys = ("owner", "kind", "pid", "pid_start", "claimed_at", "reason")
     details = [book.details(slot) or {} for slot in sc.SLOTS]
@@ -795,6 +801,30 @@ def open_context(st, key):
     return VrTestContext(state_dir(), record)
 
 
+def restore_authority(context, owner):
+    """The turn check for putting a VR context back. Normally the run's own recorded queue turn. When that turn is gone
+    (a hard-killed run whose turn was released, a re-queue under the same owner, an adopted `on` state), the run's own
+    journal may still be restored while no OTHER owner holds a slot and the game and SteamVR are idle: no other test
+    can be using these files then, and the journal keeps anyone's independent edits (4.5.0 review B2: otherwise the
+    headset stays on the null driver for good)."""
+    recorded = context.journal.read("queue-turn")
+
+    def authority():
+        try:
+            return require_context_turn(owner, cold=True)
+        except Refused as lost:
+            import shared_claims as sc
+            book = sc.Ledger(launch_ledger()[0])
+            foreign = sorted({book.value.get(slot) for slot in sc.SLOTS} - {None, owner})
+            if foreign:
+                raise Refused("{}; another owner ({}) holds a slot now, so this run's files are not restored under "
+                              "it. Run `off` again once that turn ends".format(lost, ", ".join(foreign)))
+            if steamvr_running():
+                raise Refused("VR test files may only be restored while the game and SteamVR are idle")
+            return recorded
+    return authority
+
+
 def context_entries(context):
     return [{"path": row["path"], "backup": str(context.journal.entry(Path(row["path"]), "original")),
              "sha256": row["ordinary"], "applied_sha256": row["temporary"], "park": row["temporary"] is None}
@@ -806,7 +836,7 @@ def restore_context(st, key, entries):
         return restore_entries(entries, steamvr_updated(st))
     context = open_context(st, key)
     owner = context.record["owner"]
-    result = context.restore(lambda: require_context_turn(owner, cold=True))
+    result = context.restore(restore_authority(context, owner))
     if result["preserved"]:
         print("  kept independent changes live: " + ", ".join(result["preserved"]))
     return [f"{path}: {reason}" for path, reason in result["conflicts"].items()]
@@ -1094,12 +1124,19 @@ def cmd_on(force=False, park=False) -> int:
         if plugin.is_file():
             operations[plugin] = lambda _data, _captured: None
     watched = (p["vrsettings"], p["live_dll"], p["valve_dll"], controls)
-    context, baseline, payloads = VrTestContext.capture(state_dir(), owner, operations, watched, authority)
+    # SteamVR rewrites its settings when it starts and exits: the run's own change, reset afterwards (review B3).
+    context, baseline, payloads = VrTestContext.capture(state_dir(), owner, operations, watched, authority,
+                                                        reset=(p["vrsettings"],))
     entries = context_entries(context)
     state = {"mode": "backed-up", "since": stamp, "game": str(p["game"]), "swapped_dll": swap, "files": entries,
              "test_context": context.record}
     if skyrimnet_db:
         state["skyrimnet_db"] = skyrimnet_db
+    # Before the first change, not only when a run ends badly: a hard-killed run never reaches its own cleanup, and
+    # without this mark another session could release its turn as stale while VR stays headless (4.5.0 review B2).
+    # The mark lapses by itself once `off` closes state.json.
+    import shared_claims
+    shared_claims.mark_restore_pending(owner, state_dir() / "state.json", path=str(launch_ledger()[0]))
     save_state(state)                              # recorded BEFORE the first change
     try:
         context.publish(baseline, payloads, authority)
@@ -1665,11 +1702,11 @@ def cmd_launch(desktop) -> dict:
 
     try:
         record()
-        def fence():
+        def fence(running=False):
             def authority():
                 game_idle()
                 return require_context_turn(CLAIM_OWNER)
-            test_context.verify(CLAIM_OWNER, authority)
+            test_context.verify(CLAIM_OWNER, authority, running=running)
             if emulator_context is not None:
                 emulator_context.verify(CLAIM_OWNER, authority)
         fence()
@@ -1686,7 +1723,7 @@ def cmd_launch(desktop) -> dict:
                 raise Refused("SteamVR did not start within 90 s; the session is kept for `stop`")
             time.sleep(1)
         wait_for_room_setup(p, desktop, session, record, st)
-        fence()
+        fence(running=True)                     # SteamVR is up and may have rewritten its settings (review B3)
         _, child = desk.start([p["loader"]], p["game"])
         session["game_launch"] = child
         save_state(st)
@@ -1982,8 +2019,8 @@ def cmd_status() -> int:
     return 0
 
 
-USAGE = ("usage: vr-headless {status | run --desktop background|current [--park] [--emu] [--force] [--owner NAME] "
-         "[--queue [--hold] [--approved-at T] [--reason R] [--queue-timeout MIN] [--test-file PATH ...] [--game-file PATH ...]] | on [--force] [--park] | "
+USAGE = ("usage: vr-headless {status | run --desktop background|current [--park] [--emu] [--owner NAME] "
+         "[--queue [--hold] [--approved-at T] [--reason R] [--queue-timeout MIN] [--test-file PATH ...] [--game-file PATH ...]] | on [--park] | "
          "launch --desktop background|current [--owner NAME] | stop | off [--skyrimnet-db restore|keep] | emu on|off}")
 
 
@@ -2048,7 +2085,10 @@ def main(argv) -> int:
                     if queue["hold"]:
                         print(json.dumps({"held": True, "exit": 10, "next": "reconfirm with the user, then run "
                                           "--desktop {} --owner {} (same owner, without --queue/--hold) within 30 "
-                                          "minutes".format(desktop, CLAIM_OWNER)}))
+                                          "minutes".format(desktop, CLAIM_OWNER),
+                                          "if_declined": "python tools/shared_claims.py restore --owner {0}, then "
+                                          "release each slot: python tools/shared_claims.py release SLOT --owner {0}"
+                                          .format(CLAIM_OWNER)}))
                         return 10
                 try:
                     return cmd_run(desktop, park="--park" in flags, emu="--emu" in flags, force="--force" in flags)

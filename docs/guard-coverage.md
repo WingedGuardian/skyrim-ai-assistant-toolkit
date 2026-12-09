@@ -136,9 +136,15 @@ and `pwsh -Command` text). It never refuses a command that only names one: taskl
 greps, assignments of a string, heredoc and here-string bodies. MEASURED 2026-12-09 over every recorded Claude Code
 shell command on this machine: 7 of 60,741 Skyrim-project commands refused, all of them real direct starts of SteamVR
 or the SKSE loader; 0 of 45,276 in other projects except VaM (10 of 1,120, real SteamVR starts; this guard is not
-installed there). Known limits: a script file that starts the game when run (`python runner.py`) and a path held in a
-variable are not seen; vr-headless's own held-turn check covers its route. Fail open with an audit line
-(`tools/skyguard/queue_launch.py`), like the rule below.
+installed there). Known limits (4.5.0 review A-L2), each a start this rule does not see: a script file that starts the
+game when run (`python runner.py`), a path held in a variable, `python -c` with `os.startfile`/`Popen`, a single `&`
+background start (`sleep 1 & ./sksevr_loader.exe`), the text inside `cmd /c "..."`, a bash heredoc body, a command
+substitution (`p=$(./sksevr_loader.exe)`), `explorer.exe ...SkyrimVR.exe` and `rundll32 url.dll,FileProtocolHandler
+steam://...`. vr-headless's own held-turn check covers its route, and the instructions name the queue as the only way.
+The refusal names a route that works per runtime: Skyrim VR through `vr-headless --queue`; SE/AE (no OpenVR path) or a
+user's play session: the user starts the game. Fail open with an audit line (`tools/skyguard/queue_launch.py`), like
+the rule below. OpenCode reaches both 2026-12-09 rules through the same portable engine (no OpenCode-specific test
+yet); Antigravity gets the instructions only, no guard.
 
 ## Game files a running test holds (2026-12-09): W-GAME-FILE-HELD / S-GAME-FILE-HELD
 
@@ -148,8 +154,10 @@ during the run would be undone (kept in the test's journal as `NNNN.after-run`, 
 holds such a file (from its queue turn until its restore, read from the launch ledger), an agent's Edit/Write/patch
 of it and a shell write primitive or copy onto it (writes.py's targets) are refused; reads and copies FROM it are
 not. Known limits: the user's own edits outside an agent, writes a test runner makes from inside its own process, and
-a path held in a variable are not seen; the test's own agent session is refused like any other (no session id
-reaches the queue). Fail open with an audit line (`tools/skyguard/held_files.py`).
+a path held in a variable are not seen; nor are (4.5.0 review A-L3) a shell `rm`/`mv` of a held file, a path that
+resolves to nothing comparable (an 8.3 short name, a mapped drive or junction to the file), and MCP tools that write
+files. The test's own agent session is refused like any other (no session id reaches the queue). Fail open with an
+audit line (`tools/skyguard/held_files.py`).
 
 ## No detached launches (4.3): S-NO-DETACHED-LAUNCH / W-NO-DETACHED-LAUNCH
 

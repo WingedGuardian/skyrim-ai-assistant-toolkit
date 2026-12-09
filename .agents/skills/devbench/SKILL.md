@@ -50,7 +50,7 @@ offline tools (xelib, Spriggit, ReSaver, PyNifly).
 
 ## Game launch approval
 
-Before every game launch or restart you start, on any runtime (VR, SE, AE) and in any mode (normal, menu-only, headless, background, probe, smoke, E2E), ask approval for that specific launch and wait. Name the game, mode, desktop/focus impact and test profile/save; for each headless session ask which desktop, never reusing a prior choice. Approval of development, deployment, test plans or batches, resource exemptions, earlier launches and "continue" do not count; no launches inside test scripts. If work delays an approved launch, reconfirm just before it. Without approval, continue offline work.
+Skyrim VR starts only through `vr-headless --queue`; on SE/AE the user starts the game. Before every launch or restart you start, in any mode (normal, menu-only, headless, background, probe, smoke, E2E), ask approval for that specific launch and wait. Name the game, mode, desktop/focus impact and test profile/save; for each headless session ask which desktop, never reusing a prior choice. Approval of development, deployment, test plans or batches, resource exemptions, earlier launches and "continue" do not count; no launches inside test scripts. If work delays an approved launch, reconfirm just before it. Without approval, continue offline work.
 
 A retry needs fresh approval, with one exception, a **safe retry**: rerun an approved run at once and report afterwards when it failed fast with no collateral damage (nothing left running, saves verified unchanged, swapped files restored, claims released), its cause is found and fixed, due diligence shows the rerun is safe, and it is the same run (game, runtime, mode, desktop, profile/save). One retry per diagnosed cause, within the same session (its desktop choice stands for that retry only); ask
 again if the cause or state is unclear or anything material changed.
@@ -86,13 +86,13 @@ OpenComposite's SKSE plugins aside), starts SteamVR and the game, waits until De
 owned game at the main menu, then waits for exit and attempts restoration in `finally`. The launcher
 checks the prepared journal and the same queue turn before starting SteamVR and before starting
 Skyrim. Cleanup restores verified test publications and leaves independent edits live.
-Default setup also backs up existing Devkit controls, sets `mouse_enabled 0` for the session and restores the original file on exit/failure. Launch refuses unsafe or missing recorded controls before spawning.
+Default setup also backs up existing Devkit controls, sets `mouse_enabled 0` for the session and undoes that change on exit/failure, keeping other sessions' edits to the file. Launch refuses unsafe or missing recorded controls before spawning.
 Detach it so you can keep working. An ownership or placement refusal keeps headless files and session evidence for inspection;
 observed SteamVR also blocks restoration until the user closes it. `background` needs the user's Steam client already open (it stays
 theirs); Steam is never owned or closed. End a session early with `bash tools/vr-headless.sh stop`
 (from another shell): it quits only the owned game, and only when DevBench shows it running and
 not loading, then attempts restoration under the same checks. A caller that wraps `run` must start it fully detached. `off` alone
-restores byte-exact only once no owned or observed runtime remains; it is safe to repeat after a crash;
+undoes the test's changes (keeping other sessions' edits) only once no owned or observed runtime remains; it is safe to repeat after a crash;
 `on`/`launch` remain for staging. Before the user plays, check the result itself (the game
 folder's `openvr_api.dll` is the user's normal loader, null-driver forcing is off in SteamVR's
 settings, the user's input plugin is present), not only that it matches the snapshot. **Valid only for pose-independent tests** -- scripts, records,
