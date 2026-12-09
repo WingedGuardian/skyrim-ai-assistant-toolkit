@@ -1,0 +1,137 @@
+"""S-LAUNCH-OUTSIDE-QUEUE (user ruling 2026-12-09): a command that itself starts the game or SteamVR is refused,
+narrowly: only a start, never a command that merely names the program."""
+import json
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from conftest import REPO
+sys.path.insert(0, str(REPO / "tools"))
+from skyguard import engine, paths, queue_launch  # noqa: E402
+from skyguard.adapters import codex  # noqa: E402
+from skyguard.audit import Audit  # noqa: E402
+
+GAME = r"C:\GOG Games\The Elder Scrolls V Skyrim VR"
+
+STARTS = {
+    "steam-url": 'start "" "steam://rungameid/611670"',
+    "steam-run": "explorer.exe steam://run/611670",
+    "applaunch": r'"C:\Program Files (x86)\Steam\steam.exe" -applaunch 611670',
+    "steamvr-url": "start steam://rungameid/250820",
+    "se-applaunch": "steam.exe -applaunch 489830",
+    "loader-direct": rf'"{GAME}\sksevr_loader.exe"',
+    "loader-relative": "./sksevr_loader.exe &",
+    "game-bare": "SkyrimVR.exe",
+    "cmd-start": rf'cmd /c start "" /d "{GAME}" sksevr_loader.exe',
+    "cmd-c": rf'cmd.exe /c "{GAME}\SkyrimVR.exe"',
+    "start-process": rf'Start-Process -FilePath "{GAME}\sksevr_loader.exe" -WorkingDirectory "{GAME}"',
+    "saps": rf"saps '{GAME}\SkyrimVR.exe'",
+    "call-operator": rf'& "{GAME}\sksevr_loader.exe"',
+    "invoke-item": rf'Invoke-Item "{GAME}\SkyrimVR.exe"',
+    "steamvr-startup": r'& "C:\Program Files (x86)\Steam\steamapps\common\SteamVR\bin\win64\vrstartup.exe"',
+    "after-cd": rf'cd "{GAME}" && ./sksevr_loader.exe',
+    "if-then": "if true; then SkyrimVR.exe; fi",
+    "timeout-prefix": "timeout 5 SkyrimSE.exe",
+    "se-loader": "skse64_loader.exe",
+    "bash-c": 'bash -lc "./sksevr_loader.exe"',
+    "pwsh-command": "pwsh -NoProfile -Command \"Start-Process 'SkyrimVR.exe'\"",
+    "ps-assigned-start": rf'$p = Start-Process -PassThru "{GAME}\sksevr_loader.exe"',
+    "ps-if-else-start": rf'if (Get-Process SkyrimVR -EA 0) {{ "running" }} else {{ Start-Process "{GAME}\sksevr_loader.exe" }}',
+}
+
+DATA = {
+    "tasklist": 'tasklist /FI "IMAGENAME eq SkyrimVR.exe" /NH',
+    "get-process": "Get-Process SkyrimVR -ErrorAction SilentlyContinue",
+    "kill": "taskkill /IM SkyrimVR.exe /F",
+    "hash": rf'sha256sum "{GAME}/SkyrimVR.exe"',
+    "copy": rf'cp "{GAME}/sksevr_loader.exe" /tmp/backup.exe',
+    "test-path": rf'Test-Path "{GAME}\sksevr_loader.exe"',
+    "grep": "grep -rn sksevr_loader tools/",
+    "echo": "echo SkyrimVR.exe is the game",
+    "git": "git log -S vrstartup.exe",
+    "python-runs-queue": "python tools/vr-headless.py run --desktop background --owner a --queue",
+    "bash-queue": "bash tools/vr-headless.sh run --desktop background --owner a --queue --test-file C:/x.yaml",
+    "steam-store-page": "start https://store.steampowered.com/app/611670",
+    "other-app": "start steam://rungameid/392160",
+    "python-script": "python runner.py --game SkyrimVR.exe",
+    "ls-dir": rf'ls "{GAME}"',
+    "folder-named-vrserver": "cd C:/work/vrserver-notes && ls",
+    "bash-c-read": 'bash -lc "tasklist | grep -i skyrimvr.exe"',
+    "ps-assigned-read": "$p=Get-Process SkyrimVR -ErrorAction SilentlyContinue; if($p){ $p.Id }",
+    "ps-assigned-string": '$v="$env:APPDATA\\Vortex\\skyrimvr"; Get-ChildItem $v',
+    "quoted-path-assignment": 'S="C:/scratch/SkyrimVR Devkit/SkyrimVR Devkit.ahk"; wc -l "$S"',
+    "python-c-escaped": 'python -c "import json; print(\\"SkyrimVR\\")"',
+    "heredoc-body": "cat > notes.txt <<'EOF'\nStart-Process steam://rungameid/250820\nSkyrimVR.exe\nEOF",
+    "echo-steam-link": "echo steam://rungameid/611670",
+    "pwsh-string-expression": "powershell -NoProfile -Command \"'SkyrimVR remaining: ' + (@(Get-Process SkyrimVR).Count)\"",
+}
+
+
+def req(command, kind="shell"):
+    return SimpleNamespace(kind=kind, command=command)
+
+
+@pytest.mark.parametrize("name", sorted(STARTS))
+def test_a_command_that_starts_the_game_is_found(name):
+    assert queue_launch.finding(req(STARTS[name])), name
+
+
+@pytest.mark.parametrize("name", sorted(DATA))
+def test_a_command_that_only_names_the_game_is_not(name):
+    assert queue_launch.finding(req(DATA[name])) == "", name
+
+
+def test_only_shell_commands_are_judged():
+    assert queue_launch.finding(req("SkyrimVR.exe", kind="write")) == ""
+    assert queue_launch.finding(req("")) == ""
+
+
+@pytest.fixture()
+def game(tmp_path):
+    g = tmp_path / "Game"
+    (g / "Data").mkdir(parents=True)
+    (g / "SkyrimVR.exe").write_bytes(b"e")
+    return g
+
+
+def _codex(game, command):
+    g = game.as_posix()
+    request = codex.to_request(json.dumps({"hook_event_name": "PreToolUse", "tool_name": "shell", "cwd": g,
+                                           "tool_input": {"command": ["bash", "-lc", command]}}), sys.platform)
+    audit = Audit(g)
+    v = engine.pre_tool(request, g, lambda: paths.roots(g, "", {}), audit)
+    return v, {rid for rid, _ in audit.fired}
+
+
+def test_the_engine_refuses_a_start_and_names_the_queue(game):
+    v, fired = _codex(game, "./sksevr_loader.exe")
+    assert v.decision == "deny" and "S-LAUNCH-OUTSIDE-QUEUE" in fired
+    assert "vr-headless.sh run" in v.reason and "--queue" in v.reason
+    assert v.code.endswith("S-LAUNCH-OUTSIDE-QUEUE")
+
+
+def test_the_engine_lets_a_read_through(game):
+    v, fired = _codex(game, 'tasklist /FI "IMAGENAME eq SkyrimVR.exe"')
+    assert "S-LAUNCH-OUTSIDE-QUEUE" not in fired
+
+
+def test_a_broken_detector_allows_and_says_so(game, monkeypatch):
+    def boom(_req):
+        raise RuntimeError("detector broke")
+    monkeypatch.setattr(queue_launch, "finding", boom)
+    audit = Audit(game.as_posix())
+    v = engine._outside_queue(SimpleNamespace(kind="shell", command="SkyrimVR.exe"), audit)
+    assert v is None
+
+
+def test_claude_code_refuses_a_start_through_its_own_hook(tmp_path):
+    """The real Claude Code hook wrapper (protect-bash.sh -> skyguard), not only the engine call."""
+    from test_detached_launch import _claude
+    decision, reason = _claude(tmp_path, "protect-bash.sh",
+                               {"tool_name": "PowerShell",
+                                "tool_input": {"command": 'Start-Process "steam://rungameid/250820"'}})
+    assert decision == "deny" and "--queue" in reason
+    decision, _ = _claude(tmp_path, "protect-bash.sh",
+                          {"tool_name": "Bash", "tool_input": {"command": 'tasklist | grep -i "SkyrimVR|vrserver"'}})
+    assert decision != "deny"

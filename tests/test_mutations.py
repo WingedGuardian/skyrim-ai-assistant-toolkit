@@ -9183,6 +9183,38 @@ _BS = [
 ]
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _BS]
 
+# Launch outside the queue (2026-12-09): S-LAUNCH-OUTSIDE-QUEUE, its engine wiring and the detector's key clauses.
+_QL = [
+    ('tools/skyguard/engine.py',
+     '    refused = [r for r in (_detached(req, audit), _outside_queue(req, audit)) if r is not None]\n',
+     '    refused = [r for r in (_detached(req, audit),) if r is not None]\n',
+     'tests/test_queue_launch.py::test_the_engine_refuses_a_start_and_names_the_queue',
+     'rule-S-LAUNCH-OUTSIDE-QUEUE-engine-wired'),
+    ('tools/skyguard/queue_launch.py', '    if _name(words[i]) in PROGRAMS:\n', '    if False:\n',
+     'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[game-bare]',
+     'rule-S-LAUNCH-OUTSIDE-QUEUE-direct'),
+    ('tools/skyguard/queue_launch.py', '        return _start_process_target(rest)\n', '        return ""\n',
+     'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[start-process]',
+     'rule-S-LAUNCH-OUTSIDE-QUEUE-start-process'),
+    ('tools/skyguard/queue_launch.py',
+     '    if steam and (STEAM_RE.match(head) or head in STEAM_RUNNERS or _name(words[i]) in ("steam", "explorer")):\n',
+     '    if False:\n',
+     'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[steam-url]',
+     'rule-S-LAUNCH-OUTSIDE-QUEUE-steam'),
+    ('tools/skyguard/queue_launch.py', '            return _judge(_unquote(" ".join(rest[1:])))\n', '            return ""\n',
+     'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[bash-c]',
+     'rule-S-LAUNCH-OUTSIDE-QUEUE-shell-wrapper'),
+    ('tools/skyguard/queue_launch.py', '                return ""                                    # a string value: data, never run\n',
+     '                pass\n',
+     'tests/test_queue_launch.py::test_a_command_that_only_names_the_game_is_not[ps-assigned-string]',
+     'rule-S-LAUNCH-OUTSIDE-QUEUE-string-value'),
+    ('tools/skyguard/queue_launch.py', '        elif ch in ";|\\n{}" or (ch == "&" and command[i:i + 2] == "&&"):\n',
+     '        elif ch in ";\\n" or (ch == "&" and command[i:i + 2] == "&&"):\n',
+     'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[ps-if-else-start]',
+     'rule-S-LAUNCH-OUTSIDE-QUEUE-segments'),
+]
+MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _QL]
+
 # No detached launches (toolkit 4.3): S-/W-NO-DETACHED-LAUNCH, one twin per wiring clause on every agent's route,
 # plus the detector's own key clauses (the packet's 85-mutant run covers the rest of the detector upstream).
 _DET = [

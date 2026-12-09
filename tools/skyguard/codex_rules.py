@@ -74,6 +74,7 @@ CLASSIFICATION: Dict[str, Tuple[str, str]] = {
     "shell.S-BODYSLIDE-BUILD": ("hook_only", _PATH + " (where --targetdir resolves, or its absence)"),
     "shell.S-NO-DETACHED-LAUNCH": ("hook_only", "the flag is inside the script text, not a prefix"),
     "write.W-NO-DETACHED-LAUNCH": ("hook_only", "a file write, not a command"),
+    "shell.S-LAUNCH-OUTSIDE-QUEUE": ("hook_only", "a start has many spellings (paths, wrappers, Start-Process options)"),
     "write.DENY_PLUGIN": ("hook_only", "a file write, not a command"),
     "write.NO_PATH_DENY": ("hook_only", _INERT),
 }

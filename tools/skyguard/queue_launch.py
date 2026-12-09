@@ -1,0 +1,228 @@
+"""S-LAUNCH-OUTSIDE-QUEUE: refuse a shell command that itself starts Skyrim, its SKSE loader or SteamVR.
+
+User ruling 2026-12-09: every game start goes through the shared launch queue (`bash tools/vr-headless.sh run ...
+--queue`), which waits for a turn and backs up what the test changes. The instruction files say so; this rule is the
+narrow backstop for a command typed past them. NARROW by design (the user: "they need to be narrowly blocking"):
+it refuses only a command whose text STARTS one of these programs, never one that merely names them.
+
+Refused:
+  A. Steam asked to start Skyrim VR, Skyrim SE, Skyrim (LE) or SteamVR: `steam://rungameid|run|launch/<id>` or
+     `-applaunch <id>` (ids 611670, 489830, 72850, 250820).
+  B. A shell segment whose command (after `if/then/do/!`, `env`, `nohup`, `time`, `timeout N`, `call`) is one of the
+     programs below, or hands one to a runner: `start ["title"] [/d dir] X`, `cmd /c|/k X`, `Start-Process|saps
+     [-FilePath] X`, `Invoke-Item|ii X`, `& X`.
+Not refused (data, not a start): tasklist / Get-Process / hashes / copies / greps naming the exe, a path in a string,
+an `import` of a launcher, and `vr-headless` itself.
+
+LIMITS, stated: a script FILE that starts the game when run (`python runner.py`) and a path held in a variable are
+not seen. vr-headless's own queue check (`require_held_turn`) and the instructions are the enforcement there.
+Fail OPEN, never silently (like detached.py): an error in this detector allows the command and the engine writes the
+error to the audit log, because this rule guards an order of operations, not a file.
+"""
+from __future__ import annotations
+
+import ntpath
+import re
+
+PROGRAMS = frozenset(("skyrimvr", "sksevr_loader", "skyrimse", "skse64_loader", "skse_loader", "tesv",
+                      "skyrimselauncher", "skyrimvrlauncher", "vrstartup", "vrmonitor", "vrserver", "vrcompositor"))
+STEAM_RE = re.compile(r"(?:-applaunch[\s'\",]+|steam://(?:rungameid|run|launch)/)(611670|489830|72850|250820)\b", re.I)
+PREFIX = frozenset(("if", "elif", "then", "else", "do", "while", "until", "!", "{", "(", "time", "env", "nohup",
+                    "call", "exec"))
+RUNNERS = frozenset(("start", "cmd", "cmd.exe", "start-process", "saps", "invoke-item", "ii", "&", "."))
+SHELLS = frozenset(("bash", "sh", "pwsh", "powershell"))
+ASSIGNMENT_RE = re.compile(r"^\w+=")
+STEAM_RUNNERS = RUNNERS | {"steam", "explorer"}
+SHELL_TEXT_FLAGS = frozenset(("-c", "-lc", "-ic", "-command", "/c"))
+
+
+def _name(word):
+    word = word.strip("\"'`()")
+    base = ntpath.basename(word.replace("/", "\\")).lower()
+    return base[:-4] if base.endswith(".exe") else base
+
+
+def _unquote(text):
+    """Remove one matching pair of outer quotes (never more: `"'a' + b"` keeps its inner string)."""
+    text = text.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "'\"":
+        return text[1:-1]
+    return text
+
+
+def _words(segment):
+    """Whitespace-separated words, a quoted stretch (even mid-word: `S="a b"`) staying inside its word."""
+    words, current, quote, escaped = [], [], None, False
+    for ch in segment:
+        if escaped:
+            current.append(ch)
+            escaped = False
+        elif quote:
+            current.append(ch)
+            if ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+            current.append(ch)
+        elif ch.isspace():
+            if current:
+                words.append("".join(current))
+                current = []
+        else:
+            current.append(ch)
+    if current:
+        words.append("".join(current))
+    return words
+
+
+def _started(words):
+    """The program this segment starts, or ""."""
+    i = 0
+    while i < len(words):
+        word = words[i].lower()
+        if word in PREFIX:
+            i += 1
+        elif word == "timeout" and i + 1 < len(words):
+            i += 2
+        elif words[i].startswith("$") and "=" in words[i] or (words[i].startswith("$") and words[i + 1:i + 2] == ["="]):
+            # PowerShell `$v = <expression>`: the expression is what runs (`$p = Start-Process X` starts X)
+            value = words[i].split("=", 1)[1] if "=" in words[i] else ""
+            rest = words[i + 2:] if "=" not in words[i] else words[i + 1:]
+            following = ([value] if value else []) + rest
+            if following and following[0][:1] in ("'", '"'):
+                return ""                                    # a string value: data, never run
+            return _started(following)
+        elif ASSIGNMENT_RE.match(words[i]):                  # bash VAR=value before the command
+            i += 1
+        else:
+            break
+    if i >= len(words):
+        return ""
+    head = words[i].lower().strip("\"'")
+    steam = STEAM_RE.search(" ".join(words[i:]))
+    if steam and (STEAM_RE.match(head) or head in STEAM_RUNNERS or _name(words[i]) in ("steam", "explorer")):
+        return steam.group(0)
+    if _name(words[i]) in SHELLS:                           # bash -lc "...", pwsh -Command "...": judge the text
+        rest = words[i + 1:]
+        while rest and rest[0].startswith("-") and rest[0].lower() not in SHELL_TEXT_FLAGS:
+            rest = rest[1:]
+        if len(rest) >= 2 and rest[0].lower() in SHELL_TEXT_FLAGS:
+            return _judge(_unquote(" ".join(rest[1:])))
+        return ""
+    if _name(words[i]) in PROGRAMS:
+        return words[i].strip("\"'")
+    if head not in RUNNERS:
+        return ""
+    rest = words[i + 1:]
+    if head in ("start-process", "saps"):
+        return _start_process_target(rest)
+    while rest and (rest[0].lower() in ("/c", "/k", "/b", "/wait", "/min", "/max", "-filepath", "-wait", "-nonewwindow")
+                    or rest[0].startswith("/d") or (head == "start" and rest[0] in ('""', "''"))):
+        if rest[0].lower() == "/d" and len(rest) > 1:
+            rest = rest[1:]
+        rest = rest[1:]
+    if rest and rest[0].lower() in ("start", "start-process"):  # cmd /c start X
+        return _started(rest)
+    if rest and _name(rest[0]) in PROGRAMS:
+        return rest[0].strip("\"'")
+    return ""
+
+
+#: Start-Process options that take a value (the value is never the program).
+VALUED = frozenset(("-argumentlist", "-args", "-workingdirectory", "-windowstyle", "-verb", "-credential",
+                    "-redirectstandardoutput", "-redirectstandarderror", "-redirectstandardinput", "-environment"))
+
+
+def _start_process_target(rest):
+    """The program `Start-Process` would start: its -FilePath value, else its first positional argument."""
+    j = 0
+    while j < len(rest):
+        word = rest[j].lower()
+        if word in ("-filepath", "-path", "-fp"):
+            target = rest[j + 1] if j + 1 < len(rest) else ""
+            break
+        if word in VALUED:
+            j += 2
+            continue
+        if word.startswith("-"):
+            j += 1
+            continue
+        target = rest[j]
+        break
+    else:
+        return ""
+    if _name(target) in PROGRAMS:
+        return target.strip("\"'")
+    steam = STEAM_RE.search(target)
+    return steam.group(0) if steam else ""
+
+
+def finding(req):
+    """The offending text in this shell request, or "". Errors raise; engine allows the call and logs them."""
+    if req.kind != "shell" or not isinstance(req.command, str) or not req.command:
+        return ""
+    return _judge(req.command)
+
+
+HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1")
+
+
+def _without_bodies(command):
+    """Drop heredoc bodies (`<<'EOF' ... EOF`) and PowerShell here-strings (`@' ... '@`): text, not commands."""
+    lines, out, end = command.splitlines(), [], None
+    for line in lines:
+        if end is not None:
+            if line.strip() == end:
+                end = None
+            continue
+        if end is None and line.rstrip().endswith(("@'", '@"')):
+            end = line.rstrip()[-1] + "@"
+            out.append(line)
+            continue
+        match = HEREDOC_RE.search(line)
+        if match:
+            end = match.group(2)
+        out.append(line)
+    return "\n".join(out)
+
+
+def _segments(command):
+    """Split at ; | & && || and newlines OUTSIDE quotes (a `grep -E 'a|b'` pattern is one argument)."""
+    parts, current, quote = [], [], None
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if quote:
+            current.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < len(command):
+                current.append(command[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+            current.append(ch)
+        elif ch in ";|\n{}" or (ch == "&" and command[i:i + 2] == "&&"):
+            parts.append("".join(current))
+            current = []
+            if command[i:i + 2] in ("&&", "||"):
+                i += 1
+        else:
+            current.append(ch)
+        i += 1
+    parts.append("".join(current))
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _judge(command):
+    lowered = command.lower()
+    if not any(name in lowered for name in PROGRAMS) and not STEAM_RE.search(command):
+        return ""
+    for segment in _segments(_without_bodies(command)):
+        hit = _started(_words(segment))
+        if hit:
+            return hit
+    return ""

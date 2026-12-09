@@ -125,6 +125,21 @@ Ranked by what an agent can do through the route, the uncovered routes to close 
    is judged too, not allowed unjudged (row `p8t6-mcp-devbench-after-double-underscore`).
 4. **C9 worktree tools**, **C13** and **C17**: lower impact; record and watch.
 
+## Game starts go through the launch queue (2026-12-09): S-LAUNCH-OUTSIDE-QUEUE
+
+Every start of Skyrim goes through `bash tools/vr-headless.sh run ... --queue`, which waits for a turn in the shared
+launch queue and backs up what the test changes (user ruling 2026-12-09). The instruction files say so; this rule is
+the NARROW backstop: it refuses a shell command that itself STARTS Skyrim VR / SE, an SKSE loader or SteamVR (a Steam
+`rungameid`/`-applaunch` for 611670, 489830, 72850 or 250820; the program in command position or handed to `start`,
+`cmd /c`, `Start-Process` (its `-FilePath` or first positional argument), `Invoke-Item` or `&`; also inside `bash -c`
+and `pwsh -Command` text). It never refuses a command that only names one: tasklist, Get-Process, hashes, copies,
+greps, assignments of a string, heredoc and here-string bodies. MEASURED 2026-12-09 over every recorded Claude Code
+shell command on this machine: 7 of 60,741 Skyrim-project commands refused, all of them real direct starts of SteamVR
+or the SKSE loader; 0 of 45,276 in other projects except VaM (10 of 1,120, real SteamVR starts; this guard is not
+installed there). Known limits: a script file that starts the game when run (`python runner.py`) and a path held in a
+variable are not seen; vr-headless's own held-turn check covers its route. Fail open with an audit line
+(`tools/skyguard/queue_launch.py`), like the rule below.
+
 ## No detached launches (4.3): S-NO-DETACHED-LAUNCH / W-NO-DETACHED-LAUNCH
 
 A process started with Windows `DETACHED_PROCESS` (0x00000008) has no console, so every console program it starts
