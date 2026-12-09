@@ -53,6 +53,7 @@ FIND_GAME_S = 180.0                  # how long after starting to wait for Skyri
 RELAUNCH_S = 45.0                    # after the first game process exits, how long to look for Steam's relaunch
 TOUCH_EVERY_S = 60.0
 CREATE_NO_WINDOW = 0x08000000
+STATE_DIR = TOOLS.parent / ".claude" / "backups" / "skyrim-launch"   # $SKYRIM_LAUNCH_DIR wins; read by devbench_own.py
 
 USAGE = ("usage: python tools/skyrim-launch.py run --owner NAME --queue [--test-file PATH]... [--game-file PATH]... "
          "[--approved-at WHEN] [--reason TEXT] [--queue-timeout MIN] [--hold] [--vanilla]")
@@ -173,6 +174,34 @@ def refuse_running_game() -> None:
             ", ".join(running)))
 
 
+def state_dir() -> Path:
+    return Path(os.environ["SKYRIM_LAUNCH_DIR"]) if os.environ.get("SKYRIM_LAUNCH_DIR") else STATE_DIR
+
+
+def record_session(owner, pid, start) -> None:
+    """Write the running game's pid where `devbench_own.py pid` finds it (atomic; a failure only warns)."""
+    folder = state_dir()
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        tmp = folder / "session.json.tmp"
+        tmp.write_text(json.dumps({"owner": owner, "pid": pid, "start": start, "creator_pid": os.getpid()}) + "\n",
+                       encoding="utf-8")
+        os.replace(str(tmp), str(folder / "session.json"))
+    except OSError as e:
+        print("note: the session file was not written ({}); devbench_own.py pid will not find this game".format(e),
+              file=sys.stderr)
+
+
+def clear_session() -> None:
+    """Remove the session file when this run wrote it."""
+    path = state_dir() / "session.json"
+    try:
+        if json.loads(path.read_text(encoding="utf-8")).get("creator_pid") == os.getpid():
+            path.unlink()
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
 def devbench_port(root: Path) -> int:
     runtime = root / "Data" / "SKSE" / "Plugins" / "devbench" / "runtime.json"
     try:
@@ -216,12 +245,14 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
                 GAME_EXE, FIND_GAME_S, program.name), file=sys.stderr)
         while game is not None:
             print(json.dumps({"game": {"pid": game[0], "start": game[1]}}), flush=True)
+            record_session(owner, game[0], game[1])
             wait_for_exit(game[0], game[1], touch, sleep=sleep, clock=clock)
             # Steam may close the first process and start the game again (DRM relaunch): follow the new one.
             exited = now()
             game = find_game(exited, RELAUNCH_S, touch, sleep=sleep, clock=clock)
         print(json.dumps({"exited": True}), flush=True)
     finally:
+        clear_session()
         vr.restore_test_files(owner)
         if test_files_restored(owner):
             vr.release_queued_claims(owner)

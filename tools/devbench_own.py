@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """Talk to DevBench only when the game answering is YOUR game.
 
-DevBench's port (8921 on VR; $DEVBENCH_PORT or DevBench's runtime.json when set) belongs to whichever game is
+DevBench's port (8921 on VR, 8920 on SE/AE; $DEVBENCH_PORT or DevBench's runtime.json when set) belongs to whichever
+game is
 running. A helper that outlives its own run (a wait loop, a retry, a follow-up script) would otherwise drive the next
 session's game: a leftover loop once loaded a save into another session's benchmark. Every call here first reads
 GET /api/health (answered off the main thread) and refuses unless its `pid` is the game process your session launched.
 
-    python tools/devbench_own.py pid [--creator PID]          # the game pid of the active vr-headless session
+    python tools/devbench_own.py pid [--creator PID]          # the game pid of the active vr-headless or
+                                                              # skyrim-launch session
     python tools/devbench_own.py check --pid N                # exit 0 if DevBench is that game, 1 if not / no game
     python tools/devbench_own.py call TOOL JSON --pid N       # POST /api/tool/TOOL only if DevBench is that game
 
 `pid` reads vr-headless's state file (<toolkit>/.claude/backups/vr-headless/state.json, or $VR_HEADLESS_DIR) and
-returns the SkyrimVR process its session recorded. With --creator it also requires that the session was started by
-that launcher process (creator_pid), so a session started by someone else is never mistaken for yours. Python
+returns the SkyrimVR process its session recorded; on SE/AE it reads skyrim-launch's session file
+(<toolkit>/.claude/backups/skyrim-launch/session.json, or $SKYRIM_LAUNCH_DIR) instead. With --creator it also requires
+that the session was started by that launcher process (creator_pid), so a session started by someone else is never
+mistaken for yours. Python
 callers: `from devbench_own import guard, call`.
 Exit codes: 0 ok, 1 refused (not your game / no game / no active session), 2 usage or unreadable state.
 """
@@ -26,16 +30,17 @@ import os
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_STATE = ROOT / ".claude" / "backups" / "vr-headless"       # vr-headless.py DEFAULT_DIR; $VR_HEADLESS_DIR wins
+FLAT_STATE = ROOT / ".claude" / "backups" / "skyrim-launch"       # skyrim-launch.py's session; $SKYRIM_LAUNCH_DIR wins
 
 
 def _port():
-    """vr-headless's own rule: $DEVBENCH_PORT, else DevBench's runtime.json, else 8921 (VR)."""
+    """$DEVBENCH_PORT, else DevBench's runtime.json, else the runtime's default: 8921 on VR, 8920 on SE/AE."""
     if os.environ.get("DEVBENCH_PORT", "").isdigit():
         return int(os.environ["DEVBENCH_PORT"])
     try:
         return int(json.loads((ROOT / "Data/SKSE/Plugins/devbench/runtime.json").read_text(encoding="utf-8"))["port"])
     except (OSError, ValueError, KeyError, TypeError):
-        return 8921
+        return 8921 if (ROOT / "SkyrimVR.exe").is_file() else 8920
 
 
 BASE = "http://127.0.0.1:%d" % _port()
@@ -45,12 +50,22 @@ class NotYours(Exception):
     """The game on DevBench's port is not the expected one (or there is none)."""
 
 
-def session_pid(creator=None, state_dir=None):
-    """The SkyrimVR pid recorded by the active vr-headless session (its state.json; `off` closes that file)."""
+def session_pid(creator=None, state_dir=None, flat_dir=None):
+    """The game pid recorded by the active vr-headless session (its state.json; `off` closes that file), or on SE/AE
+    by the active skyrim-launch run (its session.json, removed when the run ends)."""
     folder = Path(state_dir or os.environ.get("VR_HEADLESS_DIR") or DEFAULT_STATE)
     path = folder / "state.json"
     if not path.is_file():
-        raise NotYours("no active vr-headless session")
+        flat = Path(flat_dir or os.environ.get("SKYRIM_LAUNCH_DIR") or FLAT_STATE) / "session.json"
+        if not flat.is_file():
+            raise NotYours("no active vr-headless or skyrim-launch session")
+        session = json.loads(flat.read_text(encoding="utf-8"))
+        if creator is not None and session.get("creator_pid") != int(creator):
+            raise NotYours("the active session was started by process %s, not %s" % (session.get("creator_pid"),
+                                                                                    creator))
+        if not isinstance(session.get("pid"), int):
+            raise NotYours("the active session has not recorded its game yet")
+        return session["pid"]
     session = json.loads(path.read_text(encoding="utf-8")).get("session") or {}
     if creator is not None and session.get("creator_pid") != int(creator):
         raise NotYours("the active session was started by process %s, not %s" % (session.get("creator_pid"), creator))
@@ -69,7 +84,7 @@ def health(timeout=3):
 
 
 def guard(pid, read=health):
-    """Raise NotYours unless the game answering on 8921 is process `pid`."""
+    """Raise NotYours unless the game answering on DevBench's port is process `pid`."""
     state = read()
     answered = state.get("pid") if isinstance(state, dict) else None
     if not isinstance(answered, int) or answered != int(pid):

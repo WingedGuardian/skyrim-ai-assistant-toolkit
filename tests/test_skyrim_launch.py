@@ -204,3 +204,38 @@ def test_wait_for_exit_does_not_count_an_unreadable_check_as_an_exit(sl, monkeyp
     monkeypatch.setattr(shared_claims, "process_alive", alive)
     sl.wait_for_exit(1, "s", lambda: None, sleep=lambda s: None, clock=lambda: 0.0)
     assert answers == []
+
+
+# ----------------------------------------------------------------- devbench_own on SE/AE (4.5.0 parity audit)
+
+def test_the_session_file_lives_while_the_game_runs_and_goes_after(sl, tmp_path, monkeypatch):
+    monkeypatch.setenv("SKYRIM_LAUNCH_DIR", str(tmp_path / "state"))
+    queue = FakeQueue()
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")])
+    seen = []
+    monkeypatch.setattr(sl, "wait_for_exit", lambda pid, start, touch, **kw: seen.append(
+        json.loads((tmp_path / "state" / "session.json").read_text(encoding="utf-8"))))
+    assert call(sl, queue, popen) == 0
+    assert seen and seen[0]["pid"] == 77 and seen[0]["creator_pid"] == __import__("os").getpid()
+    assert not (tmp_path / "state" / "session.json").exists()
+
+
+def test_devbench_own_finds_a_flat_game_when_no_vr_session_is_active(tmp_path):
+    import devbench_own as dbo
+    (tmp_path / "flat").mkdir()
+    (tmp_path / "flat" / "session.json").write_text(json.dumps({"pid": 77, "creator_pid": 5}), encoding="utf-8")
+    assert dbo.session_pid(state_dir=tmp_path / "vr", flat_dir=tmp_path / "flat") == 77
+    with pytest.raises(dbo.NotYours, match="started by process 5"):
+        dbo.session_pid(creator=6, state_dir=tmp_path / "vr", flat_dir=tmp_path / "flat")
+    with pytest.raises(dbo.NotYours, match="no active"):
+        dbo.session_pid(state_dir=tmp_path / "vr", flat_dir=tmp_path / "none")
+
+
+@pytest.mark.parametrize("exe,port", [("SkyrimVR.exe", 8921), ("SkyrimSE.exe", 8920)])
+def test_devbench_own_defaults_to_the_runtimes_port(tmp_path, monkeypatch, exe, port):
+    import devbench_own as dbo
+    monkeypatch.delenv("DEVBENCH_PORT", raising=False)
+    (tmp_path / exe).write_bytes(b"")
+    monkeypatch.setattr(dbo, "ROOT", tmp_path)
+    assert dbo._port() == port
