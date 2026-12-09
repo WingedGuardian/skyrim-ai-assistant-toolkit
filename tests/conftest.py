@@ -516,12 +516,21 @@ def _stub_read_probes(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_real_machine_launch_pin(tmp_path_factory, monkeypatch):
+def _no_real_machine_launch_pin(tmp_path_factory):
     """No test may read this machine's real launch-ledger pin (%LOCALAPPDATA%/modding-agent-harness/shared-claims/
     machine-ledger.json): on a developer machine that has one, every launch test would refuse for a reason the test
-    is not about (2026-12-08). The pin lives in a per-test folder; a pin test writes its own there."""
+    is not about (2026-12-08). The pin lives in a per-test folder; a pin test writes its own there.
+
+    It restores the attribute itself instead of taking `monkeypatch`: an autouse request for monkeypatch sets it up
+    before the test's own tmp_path, so the test's patches (a Path.resolve stub) were still active while tmp_path was
+    removed, and the isolation barrier refused that cleanup (CI 48201671062, every Windows leg)."""
     if str(REPO / "tools") not in sys.path:
         sys.path.insert(0, str(REPO / "tools"))
     import shared_claims
     pin = tmp_path_factory.mktemp("machine-pin") / "machine-ledger.json"
-    monkeypatch.setattr(shared_claims, "machine_pin_path", lambda: pin)
+    original = shared_claims.__dict__["machine_pin_path"]
+    shared_claims.machine_pin_path = lambda: pin
+    try:
+        yield
+    finally:
+        shared_claims.machine_pin_path = original
