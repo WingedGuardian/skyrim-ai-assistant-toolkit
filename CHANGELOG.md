@@ -17,16 +17,20 @@
   example SkyrimNet's settings) are listed with `--game-file`: they go back to their original afterwards, and the
   report names where the run's version was kept (`RESET: ... kept at ...`). Saves are refused as test or game files.
 - **A test's turn is kept until its cleanup has run.** A failed or unfinished restore keeps the claims and the turn
-  until it is retried; they cannot be released by age. While the test runs it shows as live (restore pending), and
+  until it is retried; they cannot be released by age. A test file that keeps failing to restore (in use, access
+  denied) can be given up on the user's word with `shared_claims.py restore --owner NAME --give-up`; it is left as it
+  is and reported. While the test runs it shows as live (restore pending), and
   other sessions cannot restore it mid-test. `shared_claims.py status`, `seal` and `restore` read the machine's queue
   ledger by default. `--hold` (exit 10, for a launch the user reconfirms) prints the exact next command, and how to
   restore and release if the user declines.
 - **vr-headless cleanup keeps other sessions' edits.** `on` records the starting state in a journal after the queue
   turn is taken; the launcher checks it against the live files before SteamVR starts and again before Skyrim starts.
   `off` puts back what the test changed and leaves independent edits live (it no longer restores byte for byte, and
-  exits 3 with the list when it cannot). SteamVR rewriting its own settings no longer stops a launch or leaves VR
-  headless afterwards. A crash in the middle of a write no longer leaves a file that can never be restored, and `off`
-  can put VR back after a run lost its turn. The journal needs the toolkit's state folder and the game on local NTFS;
+  exits 3 with the list when it cannot). SteamVR's own settings file is the exception: SteamVR rewrites it, so `off`
+  always resets it and keeps the run's version in the journal. That rewrite no longer stops a launch or leaves VR
+  headless afterwards. A crash in the middle of a write no longer leaves a file that can never be restored, `off`
+  finishes a restore that was itself interrupted, and it still puts VR back after a run lost its turn or the same
+  owner queued again. The journal needs the toolkit's state folder and the game on local NTFS;
   `--park` and the emulator's `.sig` refuse when they are on different drives.
 - **New guard rules.** S-LAUNCH-OUTSIDE-QUEUE refuses a command that itself starts Skyrim, an SKSE loader or SteamVR;
   its message names the route for each runtime (Skyrim VR: `vr-headless --queue`; SE/AE: the user starts the game).
@@ -60,7 +64,7 @@
   SE/AE you start the game.
 - Housekeep: the "code changed" note names a review only when it was written for the current code. This release
   changes housekeep's code, so an install that approved the previous version plans only until you approve this one.
-- Shared preservation core pinned to fbfc08f (adds the shared test journal, declared test files and the line merge).
+- Shared preservation core pinned to e7c264a (adds the shared test journal, declared test files and the line merge).
 
 ## v4.4.4 — 2026-12-08
 
