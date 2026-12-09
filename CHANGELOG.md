@@ -38,7 +38,7 @@ Work finished in November that never reached a release (found 2026-12-08), broug
   housekeep's code, so an install that approved the previous version plans only until you approve this one.
 - Shared preservation core pinned to 4c8faab (unchanged).
 
-## v4.4.4 — unreleased
+## v4.4.4 — 2026-12-08
 
 - **Updating from 4.3.0 keeps your install's agents.** 4.3.0's update steps finish with your agent running
   `bash setup.sh` by hand, and setup then configured every agent it found on PATH (all of them when it found none),
