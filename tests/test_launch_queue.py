@@ -315,6 +315,8 @@ def test_a_failed_restore_keeps_the_runs_claims(L, monkeypatch):
         vrh.cmd_run("background")
     assert sc.Ledger(L).value["active_live_test_owner"] == "vr-headless"   # red if released on a half-restored install
     assert vrh.RESTORE_UNFINISHED is True
+    marked = sc.Ledger(L).details("active_live_test_owner").get("restore_pending")
+    assert marked and marked.endswith("state.json")          # red if another session could release it by age
 
 
 def test_a_run_refused_before_changing_anything_still_releases(L, monkeypatch):

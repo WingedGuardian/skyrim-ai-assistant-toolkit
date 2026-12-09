@@ -12,7 +12,7 @@ Work finished in November that never reached a release (found 2026-12-08), broug
   `run`/`launch` refuse without a held turn, and their claims go to the pinned ledger. `--hold` stops at the turn
   (exit 10) for a launch the user reconfirms; the turn is then bound to the process that exited, so another session
   may release it after 30 quiet minutes. When a run's restoration fails, its claims and turn are kept until `off`
-  succeeds. One owner name has one ticket: a second process under the same name is refused. A user's play session hands its turn to the game
+  succeeds: `release-stale` refuses them (`restore-unfinished`) while the run's state file exists. One owner name has one ticket: a second process under the same name is refused. A user's play session hands its turn to the game
   (`bind-play`) and frees as soon as that game closes.
 - **DevBench calls that only act on your own game.** `tools/devbench_own.py call ... --pid <your game>` checks,
   before each call, that the game answering DevBench is the one your session launched, so a helper that outlives its

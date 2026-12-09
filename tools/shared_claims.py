@@ -17,6 +17,9 @@ A PLAY claim (user ruling 2026-12-04) skips rule 3: `bind_play` hands a queue tu
 for the USER to play. That session changes nothing that has to be restored, so its work ends when that game closes:
 once the bound game process has exited (same PID and start time) and no game, VR or loader runs, the claim is
 quiet-releasable at once.
+A claim kept for a run whose restoration failed (`mark_restore_pending`, user ruling 2026-12-08) is
+`restore-unfinished` while the run's state file exists: never released by age; it follows the rules above again once
+`off` has removed that file.
 A claim with no details (written by an older tool: a name only) is `legacy-ask-owner` and is never released by age.
 So are details that another tool may have outdated: every write here stamps the file's `updated` field and records
 that stamp; when the file's `updated` no longer matches, some other writer changed the file since, and the details
@@ -393,7 +396,8 @@ def _owner_name(owner) -> str:
 # --------------------------------------------------------------------------- the rule
 
 def verdict(ledger: Ledger, slot: str, now=None, alive=process_alive, games=running_games) -> dict:
-    """One slot's holder and verdict: free, live, quiet-releasable, legacy-ask-owner or unknown."""
+    """One slot's holder and verdict: free, live, quiet-releasable, restore-unfinished, legacy-ask-owner or
+    unknown."""
     now = now or now_utc()
     owner = ledger.value.get(slot)
     row = {"slot": slot, "owner": owner}
@@ -407,6 +411,12 @@ def verdict(ledger: Ledger, slot: str, now=None, alive=process_alive, games=runn
         return dict(row, verdict="legacy-ask-owner", details=details,
                     why="another tool rewrote the ledger since this claim was recorded; ask its owner or the user")
     row.update(details=details)
+    pending = details.get("restore_pending")
+    if pending and Path(str(pending)).exists():
+        # A run whose restoration failed keeps its claim until that state is cleared (`off` succeeded), even after
+        # its process has exited and the quiet period has passed (user ruling 2026-12-08).
+        return dict(row, verdict="restore-unfinished",
+                    why="the run's restoration has not finished ({} exists); finish it with `off`".format(pending))
     try:
         quiet = (now - parse(details["last_activity"])).total_seconds() / 60.0
     except (KeyError, TypeError, ValueError):
@@ -557,6 +567,24 @@ def release(slot, owner, path=None, now=None) -> dict:
         ledger.save(now)
         _log(ledger_file, {"at": stamp(now), "event": "release", "slot": slot, "owner": owner})
     return {"slot": slot, "released": True}
+
+
+def mark_restore_pending(owner, state_file, path=None, now=None) -> list:
+    """Record on every slot OWNER holds that its run's restoration is unfinished until STATE_FILE is gone: no
+    release-stale until then. OWNER's own release still works."""
+    ledger_file = ledger_path(path)
+    now = now or now_utc()
+    with _Lock(lock_path(ledger_file)):
+        ledger = Ledger(ledger_file)
+        held = [slot for slot in SLOTS if ledger.value.get(slot) == owner and ledger.details(slot) is not None]
+        for slot in held:
+            ledger.details(slot)["restore_pending"] = str(state_file)
+            ledger.details(slot)["last_activity"] = stamp(now)
+        if held:
+            ledger.save(now)
+            _log(ledger_file, {"at": stamp(now), "event": "restore-pending", "owner": owner, "slots": held,
+                               "state_file": str(state_file)})
+    return held
 
 
 def release_stale(slot, by, path=None, now=None, alive=process_alive, games=running_games) -> dict:

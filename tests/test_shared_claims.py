@@ -340,3 +340,18 @@ def test_every_supported_game_runtime_is_seen(monkeypatch, image):
     monkeypatch.setattr(sc.subprocess, "run", lambda argv, **kw: SimpleNamespace(
         stdout=f'"{image}","123"' + chr(10) + '"Notepad.exe","789"' + chr(10)))
     assert sc.running_games() == [image.casefold()]
+
+
+def test_a_claim_kept_for_an_unfinished_restore_is_not_released_by_age(ledger, tmp_path):
+    # user ruling 2026-12-08: a failed restore keeps its claim until `off` succeeds; the run's process has exited,
+    # so without the mark the quiet rule would free it after 30 minutes (review 2026-12-08)
+    state = tmp_path / "state.json"
+    state.write_text("{}", encoding="utf-8")
+    session_claim()
+    assert sc.mark_restore_pending("gateway", state, now=at(0)) == [SHARED]
+    assert verdict_at(600)["verdict"] == "restore-unfinished"
+    with pytest.raises(sc.Refused, match="restore-unfinished"):
+        sc.release_stale(SHARED, "delirium", now=at(600), alive=dead, games=nothing_running)
+    state.unlink()                                   # `off` succeeded: the ordinary rule applies again
+    assert verdict_at(600)["verdict"] == "quiet-releasable"
+    sc.release(SHARED, "gateway")                    # its owner's own release always works

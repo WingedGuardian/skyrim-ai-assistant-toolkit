@@ -1391,6 +1391,15 @@ def restoration_unfinished(before) -> bool:
 
 
 def keep_claims_for_restore(owner) -> None:
+    """Keep the claims AND say so in the ledger: the run's process exits now, and without the mark another session
+    could release-stale them after 30 quiet minutes (review 2026-12-08). The mark lapses once state.json is gone."""
+    if owner:
+        import shared_claims
+        try:
+            shared_claims.mark_restore_pending(owner, state_dir() / "state.json", path=str(launch_ledger()[0]))
+        except (Refused, shared_claims.Refused, OSError, ValueError) as e:
+            print("WARNING: the kept claims could not be marked ({}); after 30 quiet minutes another session may "
+                  "release them".format(e), file=sys.stderr)
     print("WARNING: restoration has not finished, so {}'s claims are KEPT: no other session may launch on a "
           "half-restored install. Finish with `python tools/vr-headless.py off` (or `stop`), then release each slot it holds with "
           "`python tools/shared_claims.py release SLOT --owner {}`".format(owner or "this run", owner or "NAME"),

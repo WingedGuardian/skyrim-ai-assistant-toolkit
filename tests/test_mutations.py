@@ -13457,6 +13457,9 @@ MUTATIONS += [pytest.param(path, anchor, replacement, _LQ + test, id="r450-" + n
     ("tools/vr-headless.py", "                    if not RESTORE_UNFINISHED:    # an unfinished restore",
      "                    if True:    # an unfinished restore",
      "test_main_keeps_a_queued_turn_when_restore_is_unfinished", "main-keeps-turn"),
+    ("tools/vr-headless.py", '            shared_claims.mark_restore_pending(owner, state_dir() / "state.json", '
+     'path=str(launch_ledger()[0]))', "            pass",
+     "test_a_failed_restore_keeps_the_runs_claims", "kept-claim-marked"),
 ]]
 
 # 4.5.0: second review of the recovered work (DevBench gate, snapshots, ReSaverHelper, housekeep), 2026-12-08.
@@ -13480,5 +13483,8 @@ MUTATIONS += [pytest.param(path, anchor, replacement, "tests/" + test, id="r450-
      "test_resaverhelper.py::test_notify_needs_both_its_fields", "notify-two-fields"),
     ("tools/housekeep.py", "    if planned:", "    if True:",
      "test_housekeep_rules.py::StaleReviewNote", "review-note-current-code"),
+    ("tools/shared_claims.py", "    if pending and Path(str(pending)).exists():", "    if False:",
+     "test_shared_claims.py::test_a_claim_kept_for_an_unfinished_restore_is_not_released_by_age",
+     "kept-claim-not-stale"),
 ]]
 
