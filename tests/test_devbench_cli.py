@@ -13,6 +13,7 @@ releases.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -31,7 +32,7 @@ MOCK = Path(__file__).resolve().parent / "mock_devbench.py"
 
 # Everything devbench-cli.sh shells out to, minus jq. `bash` is here because
 # the test itself execs it.
-NEEDED = ["bash", "curl", "sed", "head", "tr", "cat", "sleep", "env"]
+NEEDED = ["bash", "curl", "sed", "head", "tr", "cat", "sleep", "env", "dirname", "awk"]
 
 _nojq_dir: Path | None = None
 
@@ -128,6 +129,7 @@ def server(request):
 
 def run_cli(*args, port: int, mask_jq: bool = False):
     env = dict(os.environ)
+    env.pop("DEVBENCH_FORCE", None)          # an exported override would turn every refusal test green-for-nothing
     env["DEVBENCH_PORT"] = str(port)
     if mask_jq:
         env["PATH"] = _path_without_jq()
@@ -258,7 +260,7 @@ def _gated(mode, args, tmp_path, monkeypatch, mask_jq=False):
                                   ("notify", "hello"), ("tool", "menu", '{"action":"accept"}')])
 def test_writes_refuse_and_send_nothing_when_unsafe(mode, why, args, tmp_path, monkeypatch):
     r, writes = _gated(mode, args, tmp_path, monkeypatch)
-    assert r.returncode == 4, r.stdout + r.stderr
+    assert r.returncode == 7, r.stdout + r.stderr          # 7, not 4: 4 is DevBench's 400 (a retry will not help)
     assert why in r.stderr and "refusing to act" in r.stderr
     assert writes == [], writes
 
@@ -281,10 +283,31 @@ def test_reads_are_never_gated(tmp_path, monkeypatch):
         assert r.returncode == 0, r.stdout + r.stderr
 
 
-@pytest.mark.parametrize("mode,code,why", [("running", 0, "SAFE"), ("blocked", 4, "Tutorial Menu"),
-                                          ("killmove", 4, "in a kill move")])
+@pytest.mark.parametrize("mode,code,why", [("running", 0, "SAFE"), ("blocked", 7, "Tutorial Menu"),
+                                          ("killmove", 7, "in a kill move")])
 @pytest.mark.parametrize("mask_jq", [False, True])
 def test_safe_reports_the_reason(mode, code, why, mask_jq, tmp_path, monkeypatch):
     r, _ = _gated(mode, ("safe",), tmp_path, monkeypatch, mask_jq=mask_jq)
     assert r.returncode == code, r.stdout + r.stderr
     assert why in r.stdout
+
+
+@pytest.mark.parametrize("mask_jq", [False, True])
+@pytest.mark.parametrize("args,key,want", [
+    (("exec", 'help "Foo" 4'), "command", 'help "Foo" 4'),
+    (("exec", "say a" + chr(92) + "b"), "command", "say a" + chr(92) + "b"),
+    (("notify", 'the "hero" is here'), "args", ['the "hero" is here']),
+])
+def test_writes_send_valid_json_with_and_without_jq(args, key, want, mask_jq, tmp_path, monkeypatch):
+    # review 2026-12-08: without jq the body was built by interpolation, so a quote broke the JSON (DevBench: 400)
+    log = tmp_path / "requests.log"
+    monkeypatch.setenv("MOCK_LOG", str(log))
+    s = Server("running")
+    try:
+        r = run_cli(*args, port=s.port, mask_jq=mask_jq)
+    finally:
+        s.stop()
+    assert r.returncode == 0, r.stdout + r.stderr
+    sent = [json.loads(x.split(" ", 1)[1]) for x in log.read_text(encoding="utf-8").splitlines()
+            if x.startswith(("/api/tool/console", "/api/tool/papyrus")) and "IsInKillMove" not in x]
+    assert sent and sent[0][key] == want, sent

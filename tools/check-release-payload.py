@@ -106,6 +106,8 @@ CORE_REQUIRED = (
     "tools/housekeep.py",
     "tools/housekeep_archive.py",
     "tools/housekeep_archive_policy.py",
+    "tools/housekeep_backups.py",      # housekeep loads both at import / session start (review 2026-12-08)
+    "tools/housekeep_daily.py",
     "tools/mod-install.py",
     "tools/nexus.sh",
     "tools/nexus-render.py",
@@ -114,6 +116,7 @@ CORE_REQUIRED = (
     "tools/vr-headless.py",
     "tools/shared_claims.py",         # v4.5.0: the launch queue and shared claims every launcher checks
     "tools/devbench_own.py",
+    "tools/devbench-cli.sh",           # the README tells users to run it; its safety gate is new in 4.5.0
     "tools/game_snapshot.py",
     "tools/resaverhelper.py",
     "tools/skyrimnet_db_guard.py",

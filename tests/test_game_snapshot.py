@@ -63,3 +63,42 @@ def test_cli_exit_codes(tmp_path, capsys):
     assert gs.main(["diff", str(a), str(b)]) == 1
     assert "player.level" in capsys.readouterr().out
     assert gs.main(["diff", str(a)]) == 2
+
+
+def _serve(mode):
+    proc = subprocess.Popen([sys.executable, str(MOCK), "0", mode], stdout=subprocess.PIPE, text=True)
+    return proc, "http://127.0.0.1:{}".format(int(proc.stdout.readline().strip().split("=", 1)[1]))
+
+
+@pytest.mark.parametrize("mode,why", [("busy504", "HTTP 504"), ("notingame", "no save is loaded")])
+def test_a_busy_game_or_no_save_fails_the_capture_and_writes_nothing(mode, why, tmp_path):
+    # review 2026-12-08: a 504 was stored as {"_error"}, so a before/after pair taken while busy diffed as equal
+    proc, base = _serve(mode)
+    try:
+        with pytest.raises(gs.Incomplete, match=why):
+            gs.capture(tmp_path / "s.json", base)
+    finally:
+        proc.terminate(); proc.wait(timeout=10)
+    assert not (tmp_path / "s.json").exists()
+
+
+def test_capture_records_the_game_it_read(tmp_path):
+    proc, base = _serve("running")
+    try:
+        taken = gs.capture(tmp_path / "s.json", base)
+    finally:
+        proc.terminate(); proc.wait(timeout=10)
+    assert taken["game"]["pid"] == 4242 and taken["game"]["exe"] == "SkyrimVR.exe"
+
+
+def test_diff_refuses_a_snapshot_holding_a_failed_read(tmp_path):
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    a.write_text(json.dumps(snap(inventory={"_error": "HTTP 504"})))
+    b.write_text(json.dumps(snap(inventory={"_error": "HTTP 504"})))
+    assert gs.main(["diff", str(a), str(b)]) == 2
+
+
+def test_a_repeated_id_keeps_the_rest_of_the_list_matched_by_id():
+    a = snap(inventory=[{"formId": "0x1", "count": 1}, {"formId": "0x1", "count": 2}, {"formId": "0x2", "count": 5}])
+    b = snap(inventory=[{"formId": "0x2", "count": 5}, {"formId": "0x1", "count": 1}, {"formId": "0x1", "count": 2}])
+    assert gs.diff(a, b) == []

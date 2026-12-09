@@ -13,9 +13,13 @@ controls, followerset, teammate, beastrevert, ghostremove, notify, setoption) pr
 --apply is given. Saving (SAVEGAME, RESCUE) and Transplant (SNAPSHOT, APPLY) are refused here: saving stays a
 manual player action, and Transplant belongs in ReSaver Plus's own window.
 
-The pipe is \\\\.\\pipe\\ReSaverHelper (owner-only, local). Protocol: ReSaverPP helper/src/Protocol.h -- one tab-separated
-request line, one reply line: <id> OK <fields...> or <id> ERR <message>. Windows only.
-Exit codes: 0 OK reply (or dry run) · 1 ERR reply · 2 usage, refused command, or no helper listening.
+ReSaverHelper.dll is ReSaver Plus's optional SKSE plugin: it comes with ReSaver Plus (install it from there; the
+toolkit neither builds nor ships it). This client was checked against ReSaver Plus build 89's helper/src/Protocol.h
+(helper protocol version 23), argument counts included; it is not yet verified in a running game.
+The pipe is \\\\.\\pipe\\ReSaverHelper (owner-only, local). Protocol: one tab-separated request line, one reply line:
+<id> OK <fields...> or <id> ERR <message>. Windows only. A reply that takes longer than 30 s (a hung game) ends the
+call with exit 2; the game may still act on the request later.
+Exit codes: 0 OK reply (or dry run) · 1 ERR reply · 2 usage, refused command, timeout or no helper listening.
 """
 from __future__ import annotations
 
@@ -25,7 +29,7 @@ PIPE = r"\\.\pipe\ReSaverHelper"
 READS = {"HELLO": 0, "QUEST": 1, "PROGRESS": 0, "FOLLOWERS": 0, "RESOLVE": 2, "GETOPTION": 1}
 WRITES = {"SETSTAGE": (2, 4), "COMPLETE": (1, 3), "STOP": (1, 3), "RESET": (1, 3), "REFRESH": (0, 1),
           "GATHER": (0, 2), "CONTROLS": (0, 1), "FOLLOWERSET": (1, 2), "TEAMMATE": (2, 3), "BEASTREVERT": (1, 2),
-          "GHOSTREMOVE": (1, 2), "NOTIFY": (1, 2), "SETOPTION": (2, 2)}
+          "GHOSTREMOVE": (1, 2), "NOTIFY": (2, 2), "SETOPTION": (2, 2)}    # NOTIFY <notify> <message>: both required
 REFUSED = {"SAVEGAME": "saving stays a manual player action", "RESCUE": "RESCUE saves the game",
            "SNAPSHOT": "Transplant belongs in ReSaver Plus's own window", "APPLY": "Transplant belongs in ReSaver Plus's own window"}
 # Defaults the protocol needs that a caller rarely cares about: <notify> and <message> (see Protocol.h).
@@ -83,18 +87,36 @@ def parse(reply: str, request_id: int = 1):
 
 
 def exchange(line: str, path: str = PIPE, timeout: float = 30.0) -> str:
-    """One request, one reply, over the helper's pipe."""
+    """One request, one reply, over the helper's pipe. A blocking pipe read cannot time out by itself, so the
+    exchange runs on a daemon thread and the caller stops waiting after `timeout` s (review 2026-12-08: the timeout
+    was accepted and never used, so a hung game hung the CLI)."""
     if sys.platform != "win32":
         raise OSError("ReSaverHelper's pipe exists only on Windows")
-    with open(path, "r+b", buffering=0) as pipe:
-        pipe.write(line.encode("utf-8"))
-        data = b""
-        while not data.endswith(b"\n"):
-            chunk = pipe.read(65536)
-            if not chunk:
-                break
-            data += chunk
-    return data.decode("utf-8", "replace")
+    import threading
+    result = {}
+
+    def talk():
+        try:
+            with open(path, "r+b", buffering=0) as pipe:
+                pipe.write(line.encode("utf-8"))
+                data = b""
+                while not data.endswith(b"\n"):
+                    chunk = pipe.read(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+            result["reply"] = data.decode("utf-8", "replace")
+        except BaseException as error:          # handed to the caller below
+            result["error"] = error
+    worker = threading.Thread(target=talk, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        raise TimeoutError("ReSaverHelper did not answer within {:g} s (is the game hung?); the request may still "
+                           "be acted on".format(timeout))
+    if "error" in result:
+        raise result["error"]
+    return result["reply"]
 
 
 def main(argv=None, transport=exchange) -> int:

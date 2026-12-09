@@ -13459,3 +13459,26 @@ MUTATIONS += [pytest.param(path, anchor, replacement, _LQ + test, id="r450-" + n
      "test_main_keeps_a_queued_turn_when_restore_is_unfinished", "main-keeps-turn"),
 ]]
 
+# 4.5.0: second review of the recovered work (DevBench gate, snapshots, ReSaverHelper, housekeep), 2026-12-08.
+MUTATIONS += [pytest.param(path, anchor, replacement, "tests/" + test, id="r450-" + name)
+              for path, anchor, replacement, test, name in [
+    ("tools/skyguard/mcp_rules.py", '    if len(argv) > 1 and argv[1] == "--force":', "    if False:",
+     "test_skyguard_mcp.py::test_the_safety_gate_override_does_not_hide_the_call", "force-not-hiding-reset"),
+    ("tools/devbench-cli.sh", "    exit 7", "    exit 4",
+     "test_devbench_cli.py::test_writes_refuse_and_send_nothing_when_unsafe", "gate-own-exit-code"),
+    ("tools/devbench-cli.sh", '    s=${s//"$q"/"$bs$q"}', "    :",
+     "test_devbench_cli.py::test_writes_send_valid_json_with_and_without_jq", "nojq-json-quote"),
+    ("tools/game_snapshot.py", "            if error.code != 404:", "            if False:",
+     "test_game_snapshot.py::test_a_busy_game_or_no_save_fails_the_capture_and_writes_nothing", "snapshot-busy-fails"),
+    ("tools/game_snapshot.py", "    if bad:", "    if False:",
+     "test_game_snapshot.py::test_diff_refuses_a_snapshot_holding_a_failed_read", "diff-refuses-failed-read"),
+    ("tools/game_snapshot.py", "        keyed = all(keys)", "        keyed = all(keys) and len(set(keys)) == len(keys)",
+     "test_game_snapshot.py::test_a_repeated_id_keeps_the_rest_of_the_list_matched_by_id", "snapshot-repeated-id"),
+    ("tools/resaverhelper.py", "    if worker.is_alive():", "    if False:",
+     "test_resaverhelper.py::test_a_helper_that_never_answers_ends_the_call", "helper-timeout"),
+    ("tools/resaverhelper.py", '"NOTIFY": (2, 2)', '"NOTIFY": (1, 2)',
+     "test_resaverhelper.py::test_notify_needs_both_its_fields", "notify-two-fields"),
+    ("tools/housekeep.py", "    if planned:", "    if True:",
+     "test_housekeep_rules.py::StaleReviewNote", "review-note-current-code"),
+]]
+

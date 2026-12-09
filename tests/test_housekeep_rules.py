@@ -344,12 +344,14 @@ class DeadlineAndStaleReview(unittest.TestCase):
         def slow_plan(c):
             calls["planned"] = time.time()
             return {"actions": [{"bytes": 1}], "rows": [], "coverage": {}}
-        with patch.object(daily, "approved", return_value=True), \
+        with tempfile.TemporaryDirectory() as scratch, patch.object(daily, "low_priority"), \
+             patch.object(daily, "approved", return_value=True), \
              patch.object(daily.housekeep, "plan", side_effect=slow_plan), \
              patch.object(daily.housekeep, "print_coverage"), patch.object(daily.housekeep, "print_rows"), \
              patch.object(daily.housekeep, "apply", return_value={"gib": 0, "failed": 0, "deferred": 0}) as apply, \
              patch.object(daily, "write_alerts"), patch.object(daily, "log"), \
-             patch.object(daily, "f", side_effect=lambda c, n: Path(tempfile.mkdtemp()) / n):
+             patch.object(daily, "f", side_effect=lambda c, n: Path(scratch) / n):
+            # low_priority patched: the real one drops the whole pytest process to idle priority (review 2026-12-08)
             daily.run(cfg, now=time.time() - 3600)          # the run "started" an hour ago
         self.assertGreater(apply.call_args.kwargs["deadline"], time.time())
 
@@ -361,3 +363,19 @@ class DeadlineAndStaleReview(unittest.TestCase):
             self.assertFalse(h._code_approved({}))
             module.side_effect = ImportError("broken")
             self.assertFalse(h._code_approved({}))
+
+
+class StaleReviewNote(unittest.TestCase):
+    def test_the_review_note_names_only_a_review_written_for_the_current_code(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(h, "_daily_module") as module:
+            module.return_value.approved.return_value = False
+            module.return_value.code_sha256.return_value = "b" * 64
+            review = Path(d) / "REVIEW-NEEDED.md"
+            review.write_text("Code sha256: `{}`.".format("a" * 64), encoding="utf-8")
+            cfg = {"daily_enabled": True}
+            self.assertIn("next daily run will only plan", h._review_note(cfg, review))   # a stale review: not offered
+            review.write_text("Code sha256: `{}`.".format("b" * 64), encoding="utf-8")
+            self.assertIn("only PLANNED", h._review_note(cfg, review))
+            self.assertIsNone(h._review_note({"daily_enabled": False}, review))          # no run will ever plan
+            module.return_value.approved.return_value = True
+            self.assertIsNone(h._review_note(cfg, review))

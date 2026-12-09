@@ -96,7 +96,7 @@ DEFAULTS = {
                         "CMakeFiles", "vcpkg_installed", "buildtrees"],
     "build_exts": [".obj", ".pch", ".ilk", ".iobj", ".ipdb", ".tlog", ".idb"],
     "active_hours": 48,
-    # code fingerprint (housekeep_daily.code_sha256: housekeep, housekeep_archive, housekeep_backups, housekeep_daily) whose
+    # code fingerprint (housekeep_daily.code_sha256 over every file in housekeep_daily.CODE_FILES) whose
     # dry-run output the user has reviewed. housekeep_daily.py APPLIES only
     # when the code still matches; otherwise it dry-runs and writes REVIEW-NEEDED.md (2026-10-28: a new rule acted
     # on its first run, unreviewed, and took a library a live build needed).
@@ -2074,9 +2074,9 @@ def session(cfg, state: Path) -> int:
         notes.append("worktree inventory unavailable: {}".format(exc))
         r["failed"] += 1
     review = cfg["root"] / ".claude" / "diag" / "housekeep" / "REVIEW-NEEDED.md"
-    # Only while the code is still unapproved: the receipt is kept after approval, and must not nag forever.
-    if review.is_file() and not daily_due and not _code_approved(cfg):   # a run just now said so already
-        notes.append("housekeep code changed: the daily run only PLANNED; read {} and approve it".format(review))
+    note = None if daily_due else _review_note(cfg, review)              # a run just now said so already
+    if note:
+        notes.append(note)
     alerts = cfg["root"] / ".claude" / "diag" / "housekeep" / "alerts.txt"
     try:
         if time.time() - alerts.stat().st_mtime < 36 * 3600:
@@ -2110,6 +2110,23 @@ def _daily_module():
 
 
 # --------------------------------------------------------------------------- report
+
+def _review_note(cfg, review):
+    """The session-start line about unapproved housekeep code, or None. The review file is kept after approval and
+    names the code it planned with (review 2026-12-08: a review written for older code was offered as the current
+    one, and approving the sha in it approved nothing new)."""
+    if not cfg.get("daily_enabled") or _code_approved(cfg):
+        return None
+    try:
+        daily = _daily_module()
+        current = daily.code_sha256()
+        planned = review.is_file() and "`{}`".format(current) in review.read_text(encoding="utf-8")
+    except Exception:
+        planned, current = False, None
+    if planned:
+        return "housekeep code changed: the daily run only PLANNED; read {} and approve it".format(review)
+    return "housekeep code changed since you approved it; the next daily run will only plan and write {}".format(review)
+
 
 def _code_approved(cfg) -> bool:
     """Whether the housekeep code matches its approval. Unknown counts as not approved, so the note still shows."""

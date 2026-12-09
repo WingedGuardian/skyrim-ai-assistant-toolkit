@@ -46,15 +46,22 @@ Restart the agent after registering, launch the game, load a save, then ask it t
 Its writes are on by default, including `save_game`, `load_save` and `load_most_recent_save`. Saving and
 loading are best left to you: a save started from outside the game at the wrong moment has hung games before.
 The toolkit's save vault keeps every version of every save either way, so this is advice, not a guard.
+`take_snapshot` is described both as an observation and as a request to save; until that is settled, turn it off
+too. Tool names can change between SkyLink versions, and a deny entry with a wrong name silently denies nothing:
+check the names your version lists before relying on the list.
 
-- Claude Code, `.claude/settings.json`: add `"mcp__skylink_vr__save_game"`, `"mcp__skylink_vr__load_save"` and
-  `"mcp__skylink_vr__load_most_recent_save"` to `permissions.deny`.
-- Codex: in its `[mcp_servers.skylink_vr]` table, `disabled_tools = ["save_game", "load_save", "load_most_recent_save"]`
+- Claude Code, `.claude/settings.local.json` (your own file; `.claude/settings.json` is the toolkit's, which an update may change):
+  add `"mcp__skylink_vr__save_game"`, `"mcp__skylink_vr__load_save"`, `"mcp__skylink_vr__load_most_recent_save"`
+  and `"mcp__skylink_vr__take_snapshot"` to `permissions.deny`. A denied tool no longer appears in the agent's tool
+  list, which is how to confirm each name took effect.
+- Codex: in its `[mcp_servers.skylink_vr]` table,
+  `disabled_tools = ["save_game", "load_save", "load_most_recent_save", "take_snapshot"]`
   (`codex mcp get skylink_vr` lists them).
 
 ## Using it with the toolkit
 
-- The `quest-doctor` skill uses its quest tools for the live half of a diagnosis.
-- `game_snapshot.py` can take its snapshots from DevBench; SkyLink's `get_character_blueprint` is a second source.
+- For the live half of a quest diagnosis (stage, running, objectives), its quest tools are an alternative to
+  DevBench; the `quest-doctor` skill itself uses DevBench.
+- `game_snapshot.py` takes its snapshots from DevBench; SkyLink's `get_character_blueprint` is a second source.
 - Read before you write, check the result after, and never blindly repeat a write that timed out: the mod's
   own guide warns that a queued write can still run later.

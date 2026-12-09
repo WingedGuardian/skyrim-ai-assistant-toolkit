@@ -14,19 +14,28 @@ Work finished in November that never reached a release (found 2026-12-08), broug
   may release it after 30 quiet minutes. When a run's restoration fails, its claims and turn are kept until `off`
   succeeds. One owner name has one ticket: a second process under the same name is refused. A user's play session hands its turn to the game
   (`bind-play`) and frees as soon as that game closes.
-- **DevBench only acts on your own game.** `tools/devbench_own.py` checks that the game answering DevBench is the
-  one your session launched before every call, so a leftover helper cannot drive another session's game.
-- **DevBench safety gate.** `devbench-cli.sh` exec/call/notify/tool refuse (exit 4) while the game is loading,
-  saving, paused, busy, behind a blocking menu or in a kill move; reads are not gated; `--force` overrides.
-- **Game snapshots:** `tools/game_snapshot.py` captures the loaded character (player, inventory, quests, effects)
-  read-only and compares two captures; the mod-update check takes one before and after each wave.
+- **DevBench calls that only act on your own game.** `tools/devbench_own.py call ... --pid <your game>` checks,
+  before each call, that the game answering DevBench is the one your session launched, so a helper that outlives its
+  run cannot drive another session's game. `devbench-cli.sh` and `game_snapshot.py` do not make this check.
+- **DevBench safety gate.** `devbench-cli.sh` exec/call/notify/tool refuse with exit 7 (wait and retry) while a load
+  is in progress, frames are not advancing (paused, or a load or save holding the main thread), main-thread tasks
+  are queued, a blocking menu is open or the player is in a kill move. Reads are not gated; `--force` right after
+  the command overrides, and the crash guard still reads the call behind it. Exit 4 stays DevBench's "bad
+  arguments" (400). Without jq, quotes and backslashes in a console command or notification are now escaped.
+- **Game snapshots:** `tools/game_snapshot.py` captures the loaded character (player, inventory, quests, effects,
+  state) read-only and compares two captures; the mod-update check takes one before and after each wave. A capture
+  taken while the game is busy or loading fails instead of writing a partial snapshot.
 - **ReSaverHelper client:** `tools/resaverhelper.py` reads quests, followers and options in the running game through
-  ReSaver Plus's SKSE plugin; commands that change the game need `--apply`, and saving or transplanting is refused.
+  ReSaver Plus's optional SKSE plugin (it comes with ReSaver Plus; the toolkit does not ship it). Commands that
+  change the game need `--apply`, and saving or transplanting is refused. Checked against ReSaver Plus build 89's
+  protocol; not yet verified in a running game. A helper that does not answer within 30 s ends the call.
 - **quest-doctor skill:** why a quest is stuck, will not start or shows no objective, from the plugins' definition
   compared with the running game's state. Diagnoses first; never applies a fix unasked.
-- **SkyLink AI** setup notes (`docs/skylink.md`): registration for this folder only and turning off its save and
-  load tools.
-- Housekeep's time box starts after planning, and its "code changed" note is no longer stale.
+- **SkyLink AI** setup notes (`docs/skylink.md`): registration for this folder only and turning off its save, load
+  and snapshot tools.
+- Housekeep: the daily time box starts after planning (no new step starts after it; one already running finishes),
+  and the "code changed" note names a review only when it was written for the current code. This release changes
+  housekeep's code, so an install that approved the previous version plans only until you approve this one.
 - Shared preservation core pinned to 4c8faab (unchanged).
 
 ## v4.4.4 — unreleased

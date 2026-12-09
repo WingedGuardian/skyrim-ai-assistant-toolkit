@@ -6,13 +6,18 @@
     python tools/game_snapshot.py diff before.json after.json
 
 `capture` asks DevBench (read-only `inspect` calls, nothing is changed in the game) for the player, inventory,
-quests, active effects and game state, and writes them with the time and DevBench's identity. `diff` compares two
-snapshots field by field. List entries are matched by their id (formId/formID/id/editorId/name) rather than by
-position, so an item that moved in a list is not reported as changed. Fields that always differ between two reads
-(frame counters, timestamps) are ignored.
+quests, active effects and game state, and writes them with the time and DevBench's identity (the game's pid and
+exe from /api/health). It covers only those five kinds; anything DevBench's `inspect` does not report is not
+compared. A kind DevBench does not offer (404) is recorded as unsupported; any other failure (a 504 while the game
+is busy or loading, a refused call) fails the capture, so a half-read character is never written. `diff` compares
+two snapshots field by field and refuses a snapshot holding a failed read. List entries are matched by their id
+(formId/formID/id/editorId/name, numbered when one id appears more than once) rather than by position, so an item
+that moved in a list is not reported as changed. Fields that always differ between two reads (frame counters,
+timestamps) are ignored.
 
 Port: $DEVBENCH_PORT, else Data/SKSE/Plugins/devbench/runtime.json, else 8921 for VR and 8920 for SE/AE.
-Exit codes: 0 ok (diff: identical) · 1 differences found · 2 usage, DevBench unreachable or unreadable snapshot.
+Exit codes: 0 ok (diff: identical) · 1 differences found · 2 usage, no save loaded, DevBench unreachable or busy,
+or an unreadable or incomplete snapshot.
 """
 from __future__ import annotations
 
@@ -48,19 +53,44 @@ def inspect(kind: str, base: str, timeout: float = 15.0):
         return json.load(response)
 
 
+class Incomplete(ValueError):
+    """A capture or a snapshot that does not hold a full, successful read."""
+
+
+def identity(base: str, timeout: float = 5.0) -> dict:
+    """The game DevBench answers for (pid, exe), from the off-thread /api/health; {} when it has none."""
+    try:
+        with urllib.request.urlopen(base + "/api/health", timeout=timeout) as response:
+            health = json.load(response)
+    except (urllib.error.URLError, OSError, ValueError):
+        return {}
+    return {k: health.get(k) for k in ("pid", "exe", "vr") if k in health}
+
+
 def capture(out: Path, base: str | None = None) -> dict:
     base = base or "http://127.0.0.1:{}".format(port())
-    snap = {"schema": 1, "taken": datetime.datetime.now().astimezone().isoformat(), "devbench": base, "kinds": {}}
+    snap = {"schema": 1, "taken": datetime.datetime.now().astimezone().isoformat(), "devbench": base,
+            "game": identity(base), "kinds": {}}
     for kind in KINDS:
         try:
             snap["kinds"][kind] = inspect(kind, base)
-        except urllib.error.HTTPError as error:      # an unsupported kind is recorded, not fatal
-            snap["kinds"][kind] = {"_error": "HTTP {}".format(error.code)}
+        except urllib.error.HTTPError as error:
+            if error.code != 404:      # review 2026-12-08: a 504 (busy, loading) was stored as data and diffed as equal
+                raise Incomplete("DevBench could not read '{}' (HTTP {}); wait until the game is idle with the save "
+                                 "loaded, then capture again".format(kind, error.code)) from error
+            snap["kinds"][kind] = {"_unsupported": "HTTP 404"}     # this DevBench has no such kind
     state = snap["kinds"].get("state") or {}
     if isinstance(state, dict) and state.get("playerLoaded") is False:
-        raise SystemExit("no save is loaded; load the save you are keeping, then capture")
+        raise Incomplete("no save is loaded; load the save you are keeping, then capture")
     out.write_text(json.dumps(snap, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     return snap
+
+
+def check_complete(snap: dict, name: str) -> None:
+    """Refuse a snapshot holding a failed read (one written by an older capture): it would diff as 'no change'."""
+    bad = [k for k, v in (snap.get("kinds") or {}).items() if isinstance(v, dict) and "_error" in v]
+    if bad:
+        raise Incomplete("{} holds failed reads ({}); capture it again".format(name, ", ".join(sorted(bad))))
 
 
 def _key(entry):
@@ -81,7 +111,13 @@ def flatten(value, path="", out=None) -> dict:
             flatten(child, "{}.{}".format(path, name) if path else name, out)
     elif isinstance(value, list):
         keys = [_key(entry) for entry in value]
-        keyed = all(keys) and len(set(keys)) == len(keys)
+        keyed = all(keys)
+        if keyed and len(set(keys)) != len(keys):     # one id twice (an item with different extra data): number
+            seen = {}                                  # the repeats, so the rest of the list stays matched by id
+            for index, k in enumerate(keys):
+                seen[k] = seen.get(k, 0) + 1
+                if seen[k] > 1:
+                    keys[index] = "{}#{}".format(k, seen[k])
         for index, entry in enumerate(value):
             flatten(entry, "{}[{}]".format(path, keys[index] if keyed else index), out)
         if not value:
@@ -113,6 +149,8 @@ def main(argv=None) -> int:
             return 0
         if len(args) == 3 and args[0] == "diff":
             before, after = (json.loads(Path(p).read_text(encoding="utf-8")) for p in args[1:])
+            check_complete(before, args[1])
+            check_complete(after, args[2])
             rows = diff(before, after)
             for kind, path, old, new in rows:
                 print("{:8} {}: {} -> {}".format(kind, path, json.dumps(old), json.dumps(new)))

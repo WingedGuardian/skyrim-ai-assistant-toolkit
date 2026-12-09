@@ -37,9 +37,11 @@ bash tools/devbench-cli.sh safe                        # is it safe to ACT now? 
 ```
 
 **Writes are gated.** `exec`, `call`, `notify` and `tool` (except `inspect`, `ping`, `capture`) run `safe` first and
-refuse with exit 4 while the game is loading, saving, paused, busy on its main thread, behind a blocking menu
-(tutorial, message box) or in a kill move. Wait and retry; pass `--force` right after the command only for a
-deliberate override (it says so on stderr). Reads are never gated.
+refuse with exit 7 while a load is in progress, frames are not advancing (paused, or a load or save holding the
+main thread), main-thread tasks are queued, a blocking menu is open (tutorial, message box) or the player is in a
+kill move. Exit 7: wait and retry. Exit 4 is different: DevBench rejected the arguments (400), so a retry will not
+help; fix the call. Pass `--force` right after the command only for a deliberate override (it says so on stderr).
+Reads are never gated.
 
 **Hard requirement: the game must be running.** The server only exists while the game is genuinely
 running with a save loaded. In VR that normally means the headset is on (Skyrim VR errors at VR-init

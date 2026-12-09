@@ -68,3 +68,39 @@ def test_no_helper_listening_is_reported(capsys):
         raise FileNotFoundError(rh.PIPE)
     assert rh.main(["hello"], transport=missing) == 2
     assert "no ReSaverHelper is listening" in capsys.readouterr().err
+
+
+def test_notify_needs_both_its_fields():
+    # Protocol.h (helper protocol 23): NOTIFY <notify> <message>
+    with pytest.raises(rh.Refused):
+        rh.build("NOTIFY", ["hud"], apply=True)
+    assert rh.build("NOTIFY", ["hud", "hi"], apply=True) == "1\tNOTIFY\thud\thi\n"
+
+
+def test_a_helper_that_never_answers_ends_the_call(monkeypatch, capsys):
+    # review 2026-12-08: the timeout was accepted and never used, so a hung game hung the CLI
+    import threading
+    gate = threading.Event()
+
+    class Hung:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def write(self, data):
+            return len(data)
+
+        def read(self, n):
+            gate.wait(30)
+            return b""
+    monkeypatch.setattr(rh.sys, "platform", "win32")
+    monkeypatch.setattr(rh, "open", lambda *a, **k: Hung(), raising=False)
+    try:
+        with pytest.raises(TimeoutError):
+            rh.exchange("1\tHELLO\n", timeout=0.2)
+        assert rh.main(["hello"], transport=lambda line: rh.exchange(line, timeout=0.2)) == 2
+        assert "did not answer" in capsys.readouterr().err
+    finally:
+        gate.set()

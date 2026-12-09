@@ -124,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
         if self.path == "/api/tool/inspect":
             # Legacy path: the main-thread frame counter, advancing.
-            state = {"plugin": "devbench", "vr": True, "playerLoaded": True, "frame": 2000 + _tick() * 90}
+            state = {"plugin": "devbench", "vr": True, "playerLoaded": MODE != "notingame", "frame": 2000 + _tick() * 90}
             if MODE == "blocked":
                 state["blockedBy"] = [{"name": "Tutorial Menu", "hint": "menu accept"}]
             return self._send(200, state)
