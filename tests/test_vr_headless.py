@@ -388,9 +388,27 @@ def test_a_steamvr_update_during_the_session_is_kept_not_downgraded(tree, capsys
     assert tree["null"].read_bytes() == b"stock null driver, newer build"
     assert tree["sig"].read_bytes() == b"signature of the newer build"
     assert tree["manifest"].read_bytes() == stock_manifest, "a file the update did not touch goes back to stock"
-    assert "kept SteamVR's own update of" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "kept SteamVR's own update of" in out
+    assert "of SteamVR's own updated file(s) kept" in out, "the summary must not claim every file was restored"
     assert tree["dll"].read_bytes() == OC_BYTES, "the rest of the install is restored as before"
     assert mod.load_state() is None, "the session must close, not hold the turn"
+
+
+def test_a_torn_restore_is_never_kept_as_steamvrs_update(tree):
+    """An earlier `off` was cut off while writing the driver back (the journal's restore-from record exists) and the
+    build then moved: the half-written file is not SteamVR's update, so `off` fails and keeps the state (review H1)."""
+    mod = tree["mod"]
+    mod.main(["on"])
+    fetch_package(tree)
+    _steamvr_build(tree, "27046144")
+    assert mod.main(["emu", "on"]) == 0
+    tree["null"].write_bytes(b"half of the stock driver")
+    context = mod.open_context(mod.load_state(), "emu_context")
+    context.journal.entry(Path(tree["null"]), "restore-from").write_bytes(EMU_DLL)
+    _steamvr_build(tree, "27046145")
+    assert mod.main(["off"]) == 3
+    assert mod.load_state() is not None
 
 
 def test_a_clash_on_the_tests_own_driver_is_not_steamvrs_update(tree, monkeypatch):

@@ -851,6 +851,7 @@ def restore_context(st, key, entries):
     kept = steamvr_kept(st, context, result["conflicts"]) if key == "emu_context" else []
     if kept:
         context.journal.record("steamvr-update", {"before": st.get("emu_steamvr_build"), "kept": kept})
+        st.setdefault("steamvr_kept", []).extend(kept)
         print("  kept SteamVR's own update of: " + ", ".join(kept))
     return [f"{path}: {reason}" for path, reason in result["conflicts"].items() if path not in kept]
 
@@ -871,6 +872,8 @@ def steamvr_kept(st, context, conflicts) -> list:
             continue
         if not context.journal.entry(Path(path), "publication").exists():
             continue                               # no proof the swap happened: an interrupted or foreign write
+        if context.journal.entry(Path(path), "restore-from").exists():
+            continue                               # a restore of it had started writing: a torn file, not an update
         try:
             live, _ = context.backend.capture(Path(path))
         except (OSError, ValueError):
@@ -1254,9 +1257,11 @@ def cmd_off(skyrimnet_db=None) -> int:
             print("  " + pr, file=sys.stderr)
         return 3
     clear_state()
-    print("HEADLESS OFF. {} file(s) restored, every hash verified (steamvr.vrsettings, openvr_api.dll{}{}).".format(
-        len(entries), ", parked plugins" if any(e.get("park") for e in entries) else "",
-        ", the emulator swap" if emu_entries(st) else ""))
+    kept = st.get("steamvr_kept") or []
+    print("HEADLESS OFF. {} file(s) restored, every hash verified (steamvr.vrsettings, openvr_api.dll{}{}){}.".format(
+        len(entries) - len(kept), ", parked plugins" if any(e.get("park") for e in entries) else "",
+        ", the emulator swap" if emu_entries(st) else "",
+        "; {} of SteamVR's own updated file(s) kept".format(len(kept)) if kept else ""))
     return report_db(db_result)
 
 
@@ -1359,8 +1364,11 @@ def cmd_emu(arg) -> int:
         st.pop("emu_context", None)
         st.pop("emu_steamvr_build", None)
         st.pop("emu_recovery_pending", None)
+        kept = st.pop("steamvr_kept", None) or []
         save_state(st)
-        print("stock null driver restored -- hash verified")
+        print("stock null driver restored -- hash verified" if not kept else
+              "emulator removed: SteamVR's own update of {} file(s) kept, the rest restored -- hash verified".format(
+                  len(kept)))
         return 0
     print("usage: vr-headless emu on|off", file=sys.stderr)
     return 2

@@ -9853,6 +9853,10 @@ _R432_REVIEW2 = [
      '        if live is None:\n            continue',
      "tests/test_vr_headless.py::test_a_clash_on_the_tests_own_driver_is_not_steamvrs_update",
      "r450-kept-not-the-tests-own-bytes"),
+    ("tools/vr-headless.py", '        if context.journal.entry(Path(path), "restore-from").exists():\n            continue',
+     '        if False:\n            continue',
+     "tests/test_vr_headless.py::test_a_torn_restore_is_never_kept_as_steamvrs_update",
+     "r450-kept-never-a-torn-restore"),
 ]
 _R432_REVIEW2 += [
     (_AS, "            if i < len(values) and left > 0:", "            if i < len(values):",
