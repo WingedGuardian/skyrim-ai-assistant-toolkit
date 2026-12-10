@@ -162,6 +162,31 @@ def test_an_accepted_offset_in_another_module_is_unknown_not_accepted(tmp_path):
     assert "ACCEPTED" not in r.stdout and "UNKNOWN        : 1" in r.stdout, r.stdout
 
 
+@pytest.mark.parametrize("header, ver", [("Skyrim VR v1.4.15", "1.4.15"), ("Skyrim SSE v1.6.1170", "1.6.1170"),
+                                         ("Skyrim SSE v1.5.97", "1.5.97")])
+def test_the_game_line_is_read_for_every_runtime(tmp_path, header, ver):
+    """CrashLoggerSSE writes "Skyrim SSE v..." on SE/AE (CommonHeader.cpp); the old pattern read only VR there."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("crash_triage_for_test", CRASH)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    p = tmp_path / "crash-2026-12-10-00-00-00.log"
+    p.write_text(crash_log("0B84F05", "x").replace("Skyrim VR v1.4.15", header), encoding="utf-8")
+    assert m.parse(p)["game"] == ver
+
+
+def test_a_vr_ruling_never_matches_an_se_ae_crash(tmp_path):
+    """The rulings are VR's: SkyrimSE.exe at an accepted VR offset is UNKNOWN, not ACCEPTED."""
+    d = tmp_path / "SKSE"
+    d.mkdir()
+    (d / "crash-2026-12-10-01.log").write_text(
+        crash_log("0B84F05", "x").replace("SkyrimVR.exe+", "SkyrimSE.exe+").replace("Skyrim VR v1.4.15",
+                                                                                   "Skyrim SSE v1.6.1170"),
+        encoding="utf-8")
+    r = run(CRASH, str(d))
+    assert "SkyrimSE.exe+0B84F05   [** UNKNOWN **]" in r.stdout and "ACCEPTED" not in r.stdout, r.stdout
+
+
 def test_crash_flags_an_unrecognised_signature_as_unknown(crash_dir):
     r = run(CRASH, str(crash_dir))
     assert "[** UNKNOWN **]" in r.stdout, r.stdout
