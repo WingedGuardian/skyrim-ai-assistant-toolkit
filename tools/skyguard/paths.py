@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import posixpath
 import re
+import sys
 from pathlib import Path
 from typing import Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
 
@@ -503,22 +504,47 @@ def roots(root_posix: str, root_win: str, env: EnvLike) -> Roots:
 # ---------------------------------------------------------------------------------------------------------
 # plugins.txt lookup (tools; the Codex precedence, kept in step with tools/xelib/active-plugins.js)
 # ---------------------------------------------------------------------------------------------------------
-# The per-game folder names under Documents/My Games and %LOCALAPPDATA%, in priority order. THE one list: the triage
-# tools' tools/skyrim_paths.py imports it, and tools/xelib/active-plugins.js mirrors it (tests/fixtures/
-# paths_precedence.json holds the two to the same answers). VR first; the GOG and Epic builds of SE/AE write under
-# their own names (SKSE64's SAVE_FOLDER_NAME, skse64_common/skse_version.h in ianpatt/skse64), after the Steam one.
+# The per-game folder names under Documents/My Games and %LOCALAPPDATA%. THE one list: the triage tools'
+# tools/skyrim_paths.py imports it, and tools/xelib/active-plugins.js mirrors it (tests/fixtures/
+# paths_precedence.json holds the two to the same answers). The GOG and Epic builds of SE/AE write under their own
+# names (SKSE64's SAVE_FOLDER_NAME, skse64_common/skse_version.h in ianpatt/skse64), after the Steam one. Where one
+# folder must win, game_folders() orders the list by the runtime the game folder holds; this order (VR first) is
+# only the fallback when that runtime is unknown.
 GAME_FOLDERS = ("Skyrim VR", "Skyrim Special Edition", "Skyrim Special Edition GOG", "Skyrim Special Edition EPIC",
                 "Skyrim")
+_SE_FOLDERS = tuple(g for g in GAME_FOLDERS if g.startswith("Skyrim Special Edition"))
+TOOLKIT_ROOT = Path(__file__).resolve().parents[2]        # tools/skyguard/paths.py -> the toolkit folder
+
+
+def runtime_of(game_root) -> str:
+    """"vr" when the game folder holds SkyrimVR.exe, "se" when it holds SkyrimSE.exe (SE and AE share it), else ""
+    (neither, both, or no folder): an unknown runtime, never a guess."""
+    if not game_root:
+        return ""
+    vr = os.path.isfile(os.path.join(game_root, "SkyrimVR.exe"))
+    se = os.path.isfile(os.path.join(game_root, "SkyrimSE.exe"))
+    return "vr" if vr and not se else "se" if se and not vr else ""
+
+
+def game_folders(runtime: str = "") -> Tuple[str, ...]:
+    """GAME_FOLDERS in the order a lookup should try them: the SE/AE folders first for "se", GAME_FOLDERS as listed
+    (VR first) for "vr" and for an unknown runtime."""
+    if runtime == "se":
+        return _SE_FOLDERS + tuple(g for g in GAME_FOLDERS if g not in _SE_FOLDERS)
+    return GAME_FOLDERS
 
 
 def plugins_txt(environ: Mapping[str, str], default_paths_files=()) -> str:
     """Which plugins.txt a tool should read: PLUGINS_TXT > SKYRIM_LOADORDER_DIR (env) > the paths file
     (SKYRIM_PATHS_FILE, else the first of default_paths_files that exists) > probe LOCALAPPDATA for the first
-    existing GAME_FOLDERS entry (VR when none exists). A malformed SKYRIM_LOADORDER_DIR in the file raises, as
-    active-plugins.js does. tests/fixtures/paths_precedence.json holds both implementations to the same answers."""
+    existing game_folders() entry, ordered by the runtime in the game folder ($SKYRIM_GAME_ROOT > the paths file's
+    SKYRIM_GAME_ROOT > the toolkit folder; VR first when that is unknown), warning on stderr when another also
+    exists. A malformed SKYRIM_LOADORDER_DIR in the file raises, as active-plugins.js does.
+    tests/fixtures/paths_precedence.json holds both implementations to the same answers."""
     if environ.get("PLUGINS_TXT"):
         return environ["PLUGINS_TXT"]
     configured = environ.get("SKYRIM_LOADORDER_DIR", "")
+    file_root = ""
     if not configured:
         explicit = environ.get("SKYRIM_PATHS_FILE", "")
         files = [explicit] if explicit else [str(f) for f in default_paths_files]
@@ -526,18 +552,22 @@ def plugins_txt(environ: Mapping[str, str], default_paths_files=()) -> str:
         if explicit and not found:
             raise ValueError("Configured paths file is missing: " + explicit)
         if found:
-            vals = read_config(Path(found), {}).file.get("SKYRIM_LOADORDER_DIR", ())
+            file_vals = read_config(Path(found), {}).file
+            vals = file_vals.get("SKYRIM_LOADORDER_DIR", ())
             if not vals and _names_key(found):
                 raise ValueError("Malformed SKYRIM_LOADORDER_DIR in " + found)
             configured = vals[0] if vals else ""          # active-plugins.js reads the FIRST assignment
+            file_root = next(iter(file_vals.get("SKYRIM_GAME_ROOT", ())), "")
     if configured:
         return os.path.join(configured, "plugins.txt")
     base = environ.get("LOCALAPPDATA") or os.path.join(environ.get("USERPROFILE", ""), "AppData", "Local")
-    for game in GAME_FOLDERS:
-        p = os.path.join(base, game, "plugins.txt")
-        if os.path.exists(p):
-            return p
-    return os.path.join(base, GAME_FOLDERS[0], "plugins.txt")
+    games = game_folders(runtime_of(environ.get("SKYRIM_GAME_ROOT") or file_root or str(TOOLKIT_ROOT)))
+    existing = [p for p in (os.path.join(base, g, "plugins.txt") for g in games) if os.path.exists(p)]
+    if len(existing) > 1:
+        print("[plugins_txt] more than one plugins.txt exists; using:\n  " + existing[0] + "".join(
+            "\n  ignoring: " + o for o in existing[1:]) + "\n  If the wrong one won, set PLUGINS_TXT "
+            "(or SKYRIM_GAME_ROOT, so the game's runtime picks).", file=sys.stderr)
+    return existing[0] if existing else os.path.join(base, games[0], "plugins.txt")
 
 
 def _names_key(file: str) -> bool:
