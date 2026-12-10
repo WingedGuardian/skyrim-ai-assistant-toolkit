@@ -11,7 +11,7 @@ Systematically check the mod the user named (`$ARGUMENTS` in Claude Code) agains
 ## Step 1: SKSE Dependency Check
 
 - Does the mod require SKSE64? → Needs SKSEVR equivalent
-- Check for address library dependencies → VR address library is entirely different
+- Check for address library dependencies → VR uses its own "VR Address Library for SKSEVR" (`version-1-4-15-0.csv`); the SE/AE files (`version-1-5-97-0.bin`, `versionlib-<version>.bin` from "Address Library for SKSE Plugins", Nexus 32444) do not apply
 - Look for DLL plugins in `Data/SKSE/Plugins/` → must be compiled against SKSEVR
 - Check if CommonLibSSE-NG versions exist (supports SE + AE + VR in one build)
 

@@ -110,7 +110,7 @@ The clearest example: **xeditlib**. XEditLib.dll is the engine inside SSEEdit/xE
 - **Conflict resolution answered by xEdit, not guessed** -- `skyrim-winner` loads your **full** active load order and asks xEdit which plugin actually wins a record, prints the whole override chain, or lists every record a plugin loses. No index and no cache, so there is nothing to go stale.
 - **Log triage that cannot quietly drop rows** -- `papyrus-triage` buckets and attributes a Papyrus log; `crash-triage` reduces ~5,500-line CrashLogger dumps to ranked signatures and labels the ones your knowledgebase already ruled on. Both print the denominator first, sum their rows against independently counted totals, and print the not-shown row even when it is zero -- and both are mutation-tested, so a check that stopped biting fails CI.
 - **Dry-run workflow** -- All ESP and asset changes go through a preview pass first. Claude shows you exactly what it will do before touching anything.
-- **Claude Code skills** -- Slash commands like `/inspect-esp MyMod.esp`, `/port-to-vr`, and `/create-mod` that trigger guided workflows. Auto-loading context that injects critical Skyrim gotchas when Claude works with game files.
+- **Claude Code skills** -- Slash commands like `/inspect-esp MyMod.esp`, `/port-to-ae`, `/port-to-vr`, and `/create-mod` that trigger guided workflows. Auto-loading context that injects critical Skyrim gotchas when Claude works with game files.
 - **Requirements** -- **Claude Code 2.1.295+** when you use Claude Code (its guard hooks set `"onFailure": "block"`, so a guard that crashes or times out blocks the call; `setup.sh` refuses an older one). **Python 3.10+ is required** for the safety hooks and offline shared harness (tested on 3.10–3.13; without a suitable Python they refuse commands until it is installed and `setup.sh` is re-run). `jq` is optional. xeditlib needs Node.js; the OpenCode JavaScript transport has separate [setup and qualification notes](.opencode/SKYRIM-OPENCODE.md), and its standalone transport tests use Node.
 - **Auto-setup** -- One prompt installs prerequisites, configures paths, sets up hooks, and optionally installs modding tools. No manual configuration.
 
@@ -158,7 +158,9 @@ DevBench is an optional SKSE mod installed through your mod manager. Its documen
 the newest release the docs were read against is **1.32.0** (2026-10-25, the recorded API/docs reference).
 It has been read against the upstream changelog and tool descriptions, not runtime-tested here. One behaviour
 changed in 1.25.0: a Papyrus `call` with an omitted optional argument is refused (400) unless the argument is passed or
-`fillNeutral:true` is sent. The VR Address Library metadata reference is
+`fillNeutral:true` is sent. The Address Library file depends on the runtime: SE 1.5.97 `version-1-5-97-0.bin`, AE 1.6+
+`versionlib-<game version>.bin` (both "Address Library for SKSE Plugins", Nexus 32444), VR
+`version-1-4-15-0.csv` ("VR Address Library for SKSEVR"). The VR Address Library metadata reference is
 **newest seen: 0.279.0**. These sightings do not change pins or recommend an upgrade;
 follow [installing-tools.md](docs/installing-tools.md) for verification and installation guidance.
 

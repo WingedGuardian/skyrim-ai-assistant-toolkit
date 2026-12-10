@@ -216,21 +216,42 @@ an unguarded call errors on every tick, and that error storm can degrade the VM 
 
 ---
 
-## VR vs SSE Differences
+## SE / AE / VR Differences
+
+The toolkit supports Skyrim SE, AE and VR. This section compares the three runtimes; the sections after the table
+describe VR only, unless a line says otherwise.
 
 ### Engine Foundation
 
-- Skyrim VR is functionally based on SSE but is a **separate engine build** — not compatible with SSE or Oldrim
-- Game mode in XEditLib: `gmSSE=4` (use this for VR — there is no VR-specific mode)
-- Registry key: `HKLM\SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition` (SSE key, not VR)
+- Skyrim VR is functionally based on SSE but is a **separate engine build** — not compatible with SSE or Oldrim.
+  AE (1.6+) is a later SE build that keeps the SE file layout and SKSE64.
+- Game mode in XEditLib: `gmSSE=4` for SE, AE and VR — there is no AE- or VR-specific mode
+- Registry key: `HKLM\SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition` is the one key XEditLib
+  reads, on every runtime; it must name the install being scripted (see `docs/xelib-guide.md`)
 
-### SKSE: SE vs VR
+### Runtime reference
 
-- SKSEVR is a **completely separate build** from SKSE64 (SE)
-- Address libraries are entirely different — thousands of addresses differ between SE and VR
+| | SE 1.5.97 | AE 1.6+ | VR |
+|---|---|---|---|
+| Game exe | `SkyrimSE.exe` | `SkyrimSE.exe` | `SkyrimVR.exe` |
+| SKSE build and log | SKSE64, `skse64.log` in `My Games/Skyrim Special Edition/SKSE` | SKSE64 (AE build), `skse64.log` in the same folder | SKSEVR, `sksevr.log` in `My Games/Skyrim VR/SKSE` |
+| Address Library file | `version-1-5-97-0.bin` ("Address Library for SKSE Plugins", Nexus 32444) | `versionlib-<version>.bin`, e.g. `versionlib-1-7-104-0.bin` (same mod page) | `version-1-4-15-0.csv` ("VR Address Library for SKSEVR") |
+| Save / My Games folder | `Skyrim Special Edition`; GOG: `Skyrim Special Edition GOG`; Epic: `Skyrim Special Edition EPIC` | same as SE | `Skyrim VR` |
+| INIs | `Skyrim.ini`, `SkyrimPrefs.ini` | same as SE | `Skyrim.ini`, `SkyrimVR.ini`, `SkyrimPrefs.ini` |
+| ESL (light plugins) | yes | yes; 1.6.1130 and later also take object IDs from `0x001` (see Plugin Types) | no native support; depends on an ESL-support plugin |
+
+### SKSE: SE vs AE vs VR
+
+- SKSEVR is a **completely separate build** from SKSE64 (SE and AE)
+- Address libraries are entirely different — thousands of addresses differ between SE and VR, and SE (`.bin`)
+  and AE (`versionlib-*.bin`) use different files
+- A DLL built for SE 1.5.97 only does not load on AE, and an AE build does not load on 1.5.97, unless it is
+  version-independent (CommonLibSSE-NG with Address Library); AE needs the `SKSEPlugin_Version` export
 - Manual offset updates required when porting SE plugins to VR
 - CommonLibSSE NG supports SE, AE, and VR in a single multi-runtime build
-- **#1 mod breakage cause**: mods requiring SKSE64 (not SKSEVR) won't load
+- **#1 mod breakage cause**: mods requiring SKSE64 (not SKSEVR) won't load on VR
+
+### VR-only sections (everything below, up to "xEdit / xelib / ESP Editing")
 
 ### Animation System
 

@@ -9,7 +9,7 @@ Use `python tools/whats-here.py --help` for the installed CLI. It combines nativ
 
 Route the question to a bounded observation:
 
-- “What is this / its form ID?”: `look`, then `ref` for the identified candidate if needed. A bounds candidate is not a confirmed collision hit. If gaze is unavailable, say so; never substitute the first nearby reference.
+- “What is this / its form ID?”: `look`, then `ref` for the identified candidate if needed. A bounds candidate is not a confirmed collision hit. If gaze is unavailable, say so; never substitute the first nearby reference. On SE/AE `look` defaults to the crosshair (VR defaults to the HMD); the separate What Am I Looking At mod (Nexus 199906) can add an `externalPick`, and SE/AE support is experimental (no live runs yet).
 - “Missing texture right here”: `look --textures`, then `near --textures` if the owner is ambiguous. Compare the matching shapes and bounds, not reference origins. A large composite can own geometry close to the player.
 - “Something keeps happening to me”: `effects` for the current state, then `watch --seconds 180` for intermittent events. Summarize recorded sources, capture coverage, queue omissions and cursor loss. Ring retention evictions alone do not mean this consumer missed events. Do not turn same-frame correlation into proof of causation.
 

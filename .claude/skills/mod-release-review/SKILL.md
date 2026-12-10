@@ -95,15 +95,15 @@ description — is treated as in-diff.
 | Shipped `.pex` matches the `.psc` it claims to be | Champollion-decompile the shipped `.pex` and compare with the source |
 | Scripts compile | Caprica, with the command in the `skyrim-context` skill |
 | **Did the author's testing exercise THIS mod's record?** | `bash tools/skyrim-winner.sh winner <formid>` on the author's load order. If another plugin wins it, their test ran the other plugin's version |
-| Dependencies another install may lack | the plugin's masters; `GetFormFromFile` on another mod's forms (returns `None` silently when that mod is absent); SKSE plugins and frameworks at a VR-compatible build and minimum version. **The author's own install has all of these, so their testing cannot catch this class** |
+| Dependencies another install may lack | the plugin's masters; `GetFormFromFile` on another mod's forms (returns `None` silently when that mod is absent); SKSE plugins and frameworks at a build for each runtime the release claims (VR / SE 1.5.97 / AE 1.6+) and a minimum version. **The author's own install has all of these, so their testing cannot catch this class** |
 | Properties | non-auto properties stay blank after load; added, removed or renamed properties against the plugin's VMAD |
 | Save compatibility for players mid-playthrough | new masters; removed scripts, forms or quests; changed property sets → verdict SAFE / RISKY / DON'T |
 | Plugin structure | ESL FormID range, FormID reuse, ONAM for ESM overrides |
 | Package contents | file list and hashes against baseline + diff; loose files vs BSA; FOMOD paths resolve to the intended `Data/` layout; no source bundle inside the main package (see *Packaging rules*) |
 | Content that must never be published | the author's private or development plugins, and assets they have no right to redistribute. Ask the author for their list once and record it |
 | Leftover development scaffolding | diagnostic logging, disabled test functions, unused globals |
-| Meshes | cross-read with PyNifly (never PyFFI alone); no PreWEAPON/PreSHIELD nodes (VR) |
-| SKSE DLL | VR build; built from the source that was reviewed; Address Library dependency stated |
+| Meshes | cross-read with PyNifly (never PyFFI alone); no PreWEAPON/PreSHIELD nodes (a VR-only concern; skip it for an SE/AE-only release) |
+| SKSE DLL | A build for each runtime the release claims (VR / SE 1.5.97 / AE 1.6+), or one version-independent CommonLibSSE-NG build; AE needs the `SKSEPlugin_Version` export; built from the source that was reviewed; Address Library dependency stated (SE `version-1-5-97-0.bin`, AE `versionlib-<version>.bin`, VR `version-1-4-15-0.csv`) |
 | Claims | version string, changelog and the Nexus description match the files; every number re-derived |
 | Permissions and credits | every asset from another author: permission status and credit line |
 
