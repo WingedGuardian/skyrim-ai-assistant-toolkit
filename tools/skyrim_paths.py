@@ -19,9 +19,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # tools/, for the guard's paths module
-# Priority order, VR first (where both exist the rival is usually the leftover), then SE/AE including its GOG
-# and Epic folders. ONE list, owned by the guard: a second copy here would drift from the one the guard uses.
-from skyguard.paths import GAME_FOLDERS  # noqa: E402
+# The folder names (SE/AE including its GOG and Epic folders, VR, LE). ONE list, owned by the guard: a second copy
+# here would drift from the one the guard uses. game_folders() orders it by the runtime of the game folder.
+from skyguard.paths import GAME_FOLDERS, game_folders, runtime_of  # noqa: E402,F401
 
 
 def _recorded_documents() -> str:
@@ -59,13 +59,25 @@ def my_games() -> Path:
     return Path(profile) / "Documents" / "My Games"
 
 
+def runtime_folders(environ=None) -> tuple[str, ...]:
+    """GAME_FOLDERS ordered by the runtime of this install's game folder (game_root()): SkyrimSE.exe puts the SE/AE
+    folders first, SkyrimVR.exe the VR one. VR first only when the runtime is unknown (no exe, both, unreadable config)."""
+    try:
+        root, _ = game_root(environ)
+    except ValueError:
+        return game_folders("")
+    return game_folders(runtime_of(str(root)))
+
+
 def find_game_dir(subpath: str, base: Path | None = None,
-                  games: tuple[str, ...] = GAME_FOLDERS):
-    """Return (chosen, others) for <base>/<game>/<subpath>.
+                  games: tuple[str, ...] | None = None):
+    """Return (chosen, others) for <base>/<game>/<subpath>, trying `games` in order (default: runtime_folders()).
 
     `others` is every rival that also exists. Callers are expected to surface
     it rather than drop it -- see the module docstring.
     """
+    if games is None:
+        games = runtime_folders()
     root = Path(base) if base is not None else my_games()
     existing = [root / g / subpath for g in games if (root / g / subpath).is_dir()]
     if not existing:
@@ -87,7 +99,8 @@ def resolve_dir(env_var: str, subpath: str, base: Path | None = None):
                  f"  {chosen}"]
         lines += [f"  ignoring: {o}" for o in others]
         lines += ["  They can belong to different installs, and the wrong one",
-                  f"  reads perfectly. If this picked wrong, set {env_var}."]
+                  f"  reads perfectly. If this picked wrong, set {env_var}",
+                  "  (or SKYRIM_GAME_ROOT, so the game's runtime picks)."]
         print("\n".join(lines), file=sys.stderr)
     return chosen, others
 

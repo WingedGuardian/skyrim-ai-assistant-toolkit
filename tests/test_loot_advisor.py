@@ -480,3 +480,50 @@ def test_python_bytecode_in_the_unpacked_copy_is_refused_and_none_is_written(tmp
     (extracted / "loot" / "__pycache__" / "__init__.cpython-310.pyc").write_bytes(b"planted")
     with pytest.raises(libloot_loader.Unavailable, match="does not"):
         libloot_loader.load(**kw)
+
+
+# ---- the game type: the exe decides; a folder holding both is refused unless --game-type names one
+
+@pytest.mark.parametrize("exes,want", [(["SkyrimSE.exe"], "SkyrimSE"), (["SkyrimVR.exe"], "SkyrimVR")])
+def test_the_game_type_is_the_exe_in_the_game_folder(tmp_path, exes, want):
+    for exe in exes:
+        (tmp_path / exe).write_bytes(b"")
+    assert loot_advisor.game_type(tmp_path) == want
+
+
+def test_a_folder_with_both_exes_is_refused_and_names_the_override(tmp_path):
+    (tmp_path / "SkyrimSE.exe").write_bytes(b"")
+    (tmp_path / "SkyrimVR.exe").write_bytes(b"")
+    with pytest.raises(ValueError, match="ambiguous.*--game-type"):
+        loot_advisor.game_type(tmp_path)
+
+
+@pytest.mark.parametrize("override", ["SkyrimSE", "SkyrimVR"])
+def test_game_type_override_settles_an_ambiguous_folder(tmp_path, override):
+    (tmp_path / "SkyrimSE.exe").write_bytes(b"")
+    (tmp_path / "SkyrimVR.exe").write_bytes(b"")
+    assert loot_advisor.game_type(tmp_path, override) == override
+
+
+def test_game_type_override_names_a_folder_with_no_exe(tmp_path):
+    assert loot_advisor.game_type(tmp_path, "SkyrimSE") == "SkyrimSE"
+    with pytest.raises(ValueError, match="neither.*--game-type"):
+        loot_advisor.game_type(tmp_path)
+
+
+def test_the_cli_game_type_reaches_the_advice(monkeypatch, capsys, install, tmp_path):
+    game, local, names = install
+    (game / "SkyrimSE.exe").write_bytes(b"")                      # both exes: ambiguous without the flag
+    fake = FakeLoot(names, {"Skyrim.esm", "A.esp", "B.esp"}, ["Skyrim.esm", "A.esp", "B.esp"])
+    monkeypatch.setattr(loot_advisor.skyrim_paths, "game_root", lambda: (game, "test"))
+    monkeypatch.setattr(loot_advisor, "_plugin_check", lambda: types.SimpleNamespace(
+        mo2_folders=lambda env: ([], None), locate=lambda n, d, f: str(game / "Data" / n)))
+    monkeypatch.setattr(loot_advisor.libloot_loader, "load", lambda: fake)
+    monkeypatch.setattr(loot_advisor, "CACHE", tmp_path / "cache")
+    net = Net()
+    net.branches["skyrimse"] = net.branches["skyrimvr"]
+    monkeypatch.setattr(loot_advisor, "_get", lambda url, timeout=20.0: net(url))
+    assert loot_advisor.main(["--plugins-txt", str(local / "Plugins.txt"), "--json"]) == 2
+    assert "--game-type" in capsys.readouterr().err
+    assert loot_advisor.main(["--plugins-txt", str(local / "Plugins.txt"), "--json", "--game-type", "SkyrimSE"]) == 0
+    assert json.loads(capsys.readouterr().out)["game"] == "SkyrimSE"

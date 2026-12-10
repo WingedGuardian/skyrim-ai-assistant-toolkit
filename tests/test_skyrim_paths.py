@@ -21,6 +21,23 @@ sys.path.insert(0, str(REPO / "tools"))
 import skyrim_paths  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _unknown_runtime(tmp_path, monkeypatch):
+    """The folder order depends on the runtime of the configured game folder; pin it to one with no exe (unknown)
+    so these tests never read the machine's own install. Tests that need a runtime set their own."""
+    (tmp_path / "no-exe").mkdir()
+    monkeypatch.setenv("SKYRIM_GAME_ROOT", str(tmp_path / "no-exe"))
+
+
+def game_with(tmp_path: Path, monkeypatch, *exes: str) -> Path:
+    root = tmp_path / "game"
+    root.mkdir()
+    for exe in exes:
+        (root / exe).write_bytes(b"")
+    monkeypatch.setenv("SKYRIM_GAME_ROOT", str(root))
+    return root
+
+
 def make_games(tmp_path: Path, *games: str) -> Path:
     base = tmp_path / "My Games"
     for g in games:
@@ -43,12 +60,47 @@ def test_every_rival_candidate_is_reported(tmp_path):
     assert others == [base / "Skyrim Special Edition" / "Logs" / "Script"]
 
 
-def test_vr_is_preferred_over_special_edition(tmp_path):
-    # Order is load-bearing, not cosmetic: this toolkit is VR-first, and the
-    # rival is usually the stale leftover.
+def test_the_runtime_decides_and_vr_wins_only_when_it_is_unknown(tmp_path):
+    # The toolkit serves SE, AE and VR alike: with the runtime unknown (no exe in the game folder, or both) the
+    # fallback order puts VR first; the next tests show the game folder's exe deciding.
     base = make_games(tmp_path, "Skyrim Special Edition", "Skyrim VR")
     chosen, _ = skyrim_paths.find_game_dir("Logs/Script", base=base)
-    assert "Skyrim VR" in str(chosen)
+    assert chosen == base / "Skyrim VR" / "Logs" / "Script"
+
+
+def test_an_se_game_folder_puts_the_se_folders_first(tmp_path, monkeypatch):
+    game_with(tmp_path, monkeypatch, "SkyrimSE.exe")
+    base = make_games(tmp_path, "Skyrim VR", "Skyrim Special Edition GOG")
+    chosen, others = skyrim_paths.find_game_dir("Logs/Script", base=base)
+    assert chosen == base / "Skyrim Special Edition GOG" / "Logs" / "Script"
+    assert others == [base / "Skyrim VR" / "Logs" / "Script"]
+
+
+def test_a_vr_game_folder_puts_the_vr_folder_first(tmp_path, monkeypatch):
+    game_with(tmp_path, monkeypatch, "SkyrimVR.exe")
+    base = make_games(tmp_path, "Skyrim Special Edition", "Skyrim VR")
+    chosen, _ = skyrim_paths.find_game_dir("Logs/Script", base=base)
+    assert chosen == base / "Skyrim VR" / "Logs" / "Script"
+
+
+def test_a_folder_with_both_exes_is_an_unknown_runtime(tmp_path, monkeypatch):
+    game_with(tmp_path, monkeypatch, "SkyrimVR.exe", "SkyrimSE.exe")
+    assert skyrim_paths.runtime_folders()[0] == "Skyrim VR"
+
+
+def test_an_se_game_folder_with_nothing_found_names_the_se_path(tmp_path, monkeypatch):
+    game_with(tmp_path, monkeypatch, "SkyrimSE.exe")
+    base = tmp_path / "My Games"
+    base.mkdir()
+    chosen, _ = skyrim_paths.find_game_dir("SKSE", base=base)
+    assert chosen == base / "Skyrim Special Edition" / "SKSE"
+
+
+def test_an_unreadable_game_root_falls_back_to_the_unknown_order(tmp_path, monkeypatch):
+    def broken(environ=None, toolkit=None):
+        raise ValueError("bad paths file")
+    monkeypatch.setattr(skyrim_paths, "game_root", broken)
+    assert skyrim_paths.runtime_folders() == skyrim_paths.GAME_FOLDERS
 
 
 def test_no_candidate_still_names_a_real_location(tmp_path):

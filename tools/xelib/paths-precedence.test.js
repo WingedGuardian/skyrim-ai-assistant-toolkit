@@ -25,7 +25,7 @@ const { defaultPluginsTxt } = require('./active-plugins');
 const fixture = JSON.parse(fs.readFileSync(
   path.join(__dirname, '..', '..', 'tests', 'fixtures', 'paths_precedence.json'), 'utf8'));
 
-const KEYS = ['PLUGINS_TXT', 'SKYRIM_LOADORDER_DIR', 'SKYRIM_PATHS_FILE', 'LOCALAPPDATA'];
+const KEYS = ['PLUGINS_TXT', 'SKYRIM_LOADORDER_DIR', 'SKYRIM_PATHS_FILE', 'LOCALAPPDATA', 'SKYRIM_GAME_ROOT'];
 
 function norm(p) {
   const n = path.normalize(p);
@@ -42,6 +42,10 @@ for (const c of fixture.cases) {
     for (const game of c.probe) {
       fs.mkdirSync(path.join(local, game), { recursive: true });
       fs.writeFileSync(path.join(local, game, 'plugins.txt'), '*Skyrim.esm\n', 'utf8');
+    }
+    for (const [name, exes] of Object.entries(c.games || {})) {
+      fs.mkdirSync(path.join(tmp, name));
+      for (const exe of exes) fs.writeFileSync(path.join(tmp, name, exe), '');
     }
     const pf = path.join(tmp, 'skyrim-paths.env');
     fs.writeFileSync(pf, sub(c.paths_file), 'utf8');

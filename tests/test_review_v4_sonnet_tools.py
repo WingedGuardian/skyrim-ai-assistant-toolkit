@@ -37,11 +37,70 @@ def test_baseline_stdout_prints_and_leaves_the_baseline_alone(tmp_path):
     baseline = game / ".claude/baseline_checksums.txt"
     baseline.write_text("the baseline\n")
     (game / "CLAUDE.md").write_text("x")
-    env = dict(os.environ, GAME_DIR=str(game).replace("\\", "/"), CONFIG_DIR=str(tmp_path / "none").replace("\\", "/"))
+    env = dict(_baseline_env(tmp_path), GAME_DIR=str(game).replace("\\", "/"),
+               CONFIG_DIR=str(tmp_path / "none").replace("\\", "/"))
     r = subprocess.run([BASH, str(REPO / "scripts/generate-baseline.sh"), "--stdout"], capture_output=True, text=True, env=env)
     assert r.returncode == 0 and "## Project Files" in r.stdout and "CLAUDE.md" in r.stdout
     assert "Generating" not in r.stdout
     assert baseline.read_text() == "the baseline\n"
+
+
+def _baseline_env(tmp_path):
+    """A scratch HOME and LOCALAPPDATA, so the script never reads this machine's own INIs or load order."""
+    env = {k: v for k, v in os.environ.items() if k not in ("CONFIG_DIR", "LOADORDER_DIR", "GAME_DIR")}
+    env.update(HOME=str(tmp_path / "home").replace("\\", "/"), LOCALAPPDATA=str(tmp_path / "local").replace("\\", "/"))
+    return env
+
+
+def _baseline_with(tmp_path, exes, folders):
+    """Run --stdout for a game folder holding `exes`, with each of `folders` present under Documents/My Games
+    (holding Skyrim.ini) and LOCALAPPDATA (holding plugins.txt); return (stdout, stderr)."""
+    game = tmp_path / "game"
+    (game / ".claude").mkdir(parents=True)
+    for exe in exes:
+        (game / exe).write_bytes(b"")
+    for name in folders:
+        (tmp_path / "home/Documents/My Games" / name).mkdir(parents=True)
+        (tmp_path / "home/Documents/My Games" / name / "Skyrim.ini").write_text(name)
+        (tmp_path / "local" / name).mkdir(parents=True)
+        (tmp_path / "local" / name / "plugins.txt").write_text("*" + name)
+    env = dict(_baseline_env(tmp_path), GAME_DIR=str(game).replace("\\", "/"))
+    r = subprocess.run([BASH, str(REPO / "scripts/generate-baseline.sh"), "--stdout"], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    return r.stdout, r.stderr
+
+
+def _hashed(out, kind):
+    return [ln.split("/")[-2] for ln in out.splitlines() if ln.endswith(kind)]
+
+
+@pytest.mark.parametrize("exes,folders,want", [
+    (["SkyrimSE.exe"], ["Skyrim VR", "Skyrim Special Edition"], "Skyrim Special Edition"),
+    (["SkyrimSE.exe"], ["Skyrim VR", "Skyrim Special Edition GOG"], "Skyrim Special Edition GOG"),
+    (["SkyrimSE.exe"], ["Skyrim Special Edition EPIC"], "Skyrim Special Edition EPIC"),
+    (["SkyrimVR.exe"], ["Skyrim Special Edition", "Skyrim VR"], "Skyrim VR"),
+])
+def test_baseline_reads_the_folders_of_the_runtime_in_the_game_folder(tmp_path, exes, folders, want):
+    out, _ = _baseline_with(tmp_path, exes, folders)
+    assert _hashed(out, "Skyrim.ini") == [want]
+    assert _hashed(out, "plugins.txt") == [want]
+
+
+def test_baseline_with_an_unknown_runtime_reports_the_choice(tmp_path):
+    out, err = _baseline_with(tmp_path, [], ["Skyrim Special Edition", "Skyrim VR"])
+    assert _hashed(out, "plugins.txt") == ["Skyrim VR"]
+    assert "Skyrim Special Edition also exists" in err and "LOADORDER_DIR" in err and "CONFIG_DIR" in err
+
+
+def test_baseline_loadorder_dir_overrides_the_lookup(tmp_path):
+    lo = tmp_path / "mo2-profile"
+    lo.mkdir()
+    (lo / "plugins.txt").write_text("*Mine.esp")
+    game = tmp_path / "game"
+    (game / ".claude").mkdir(parents=True)
+    env = dict(_baseline_env(tmp_path), GAME_DIR=str(game).replace("\\", "/"), LOADORDER_DIR=str(lo).replace("\\", "/"))
+    r = subprocess.run([BASH, str(REPO / "scripts/generate-baseline.sh"), "--stdout"], capture_output=True, text=True, env=env)
+    assert _hashed(r.stdout, "plugins.txt") == ["mo2-profile"]
 
 
 # ---- 1.3

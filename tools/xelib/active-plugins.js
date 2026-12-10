@@ -18,11 +18,35 @@
 const fs = require('fs');
 const path = require('path');
 
-// Candidate per-game folders under %LOCALAPPDATA%, in priority order. VR is first because
-// that is the case the SSE-mode loader gets wrong; SE/AE (Steam, then GOG, then Epic) and LE fall through.
-// Mirrors tools/skyguard/paths.py GAME_FOLDERS; tests/fixtures/paths_precedence.json holds the two together.
+// Candidate per-game folders under %LOCALAPPDATA%. gameFolders() orders them by the runtime the game folder
+// holds (SkyrimSE.exe: SE/AE first, Steam then GOG then Epic; SkyrimVR.exe: VR first); this order, VR first,
+// is only the fallback when that runtime is unknown. LE falls through last.
+// Mirrors tools/skyguard/paths.py GAME_FOLDERS / game_folders(); tests/fixtures/paths_precedence.json holds the
+// two together.
 const GAME_FOLDERS = ['Skyrim VR', 'Skyrim Special Edition', 'Skyrim Special Edition GOG',
     'Skyrim Special Edition EPIC', 'Skyrim'];
+const SE_FOLDERS = GAME_FOLDERS.filter(g => g.startsWith('Skyrim Special Edition'));
+const TOOLKIT_ROOT = path.resolve(__dirname, '../..');
+
+// 'vr' (SkyrimVR.exe), 'se' (SkyrimSE.exe, SE and AE alike) or '' when neither or both: unknown, never a guess.
+function runtimeOf(gameRoot) {
+    if (!gameRoot) return '';
+    const has = exe => { try { return fs.statSync(path.join(gameRoot, exe)).isFile(); } catch (e) { return false; } };
+    const vr = has('SkyrimVR.exe'), se = has('SkyrimSE.exe');
+    return vr && !se ? 'vr' : se && !vr ? 'se' : '';
+}
+
+function gameFolders(runtime) {
+    return runtime === 'se' ? SE_FOLDERS.concat(GAME_FOLDERS.filter(g => !SE_FOLDERS.includes(g))) : GAME_FOLDERS;
+}
+
+// The game folder whose runtime orders the probe: $SKYRIM_GAME_ROOT > the paths file > the toolkit folder.
+function configuredGameRoot() {
+    if (process.env.SKYRIM_GAME_ROOT) return process.env.SKYRIM_GAME_ROOT;
+    let value = '';
+    try { value = configuredValue('SKYRIM_GAME_ROOT'); } catch (e) { /* unreadable == not configured */ }
+    return value || TOOLKIT_ROOT;
+}
 
 function localAppData() {
     return process.env.LOCALAPPDATA
@@ -37,15 +61,15 @@ function localAppData() {
 // loader fail, it makes it succeed with a complete, plausible, wrong load order, and every
 // answer computed from that order is then confidently wrong. Reporting the rivals is what lets
 // the caller say so out loud.
-function findPluginsTxt(base = localAppData()) {
+function findPluginsTxt(base = localAppData(), games = gameFolders(runtimeOf(configuredGameRoot()))) {
     const existing = [];
-    for (const game of GAME_FOLDERS) {
+    for (const game of games) {
         const p = path.join(base, game, 'plugins.txt');
         try { if (fs.existsSync(p)) existing.push(p); } catch (e) { /* unreadable == absent */ }
     }
     // Fall back to the VR path even when nothing exists, so the error names a real location.
     if (!existing.length) {
-        return { chosen: path.join(base, GAME_FOLDERS[0], 'plugins.txt'), others: [] };
+        return { chosen: path.join(base, games[0], 'plugins.txt'), others: [] };
     }
     return { chosen: existing[0], others: existing.slice(1) };
 }
@@ -68,7 +92,8 @@ function defaultPluginsTxt(base) {
             ...others.map(o => '  ignoring: ' + o),
             '  They can disagree, and the stale one loads without complaint --',
             '  a wrong load order that never errors. If the wrong file won, set',
-            '  PLUGINS_TXT to the one your game actually uses.',
+            '  PLUGINS_TXT to the one your game actually uses (or SKYRIM_GAME_ROOT, so the',
+            "  game's runtime picks).",
         ].join('\n'));
     }
     return chosen;
@@ -77,21 +102,33 @@ function defaultPluginsTxt(base) {
 // Read setup's assignments as DATA, never by spawning/sourcing a shell. Supports its
 // single-quoted values, including the '\'' spelling used for an embedded apostrophe.
 function configuredLoadOrder() {
-    const root = path.resolve(__dirname, '../..');
+    const result = configuredValue('SKYRIM_LOADORDER_DIR');
+    if (result && !path.isAbsolute(result)) throw new Error('Invalid load-order root in ' + configuredFile());
+    return result;
+}
+
+function configuredFile() {
+    const root = TOOLKIT_ROOT;
     const candidates = process.env.SKYRIM_PATHS_FILE ? [process.env.SKYRIM_PATHS_FILE]
         : [path.join(root, 'skyrim-paths.env'), path.join(root, '.claude', 'skyrim-paths.env')];
     const file = candidates.find(p => fs.existsSync(p));
     if (!file && process.env.SKYRIM_PATHS_FILE) throw new Error('Configured paths file is missing: ' + process.env.SKYRIM_PATHS_FILE);
+    return file || '';
+}
+
+// The first assignment of `key` in setup's paths file, '' when none.
+function configuredValue(key) {
+    const file = configuredFile();
     if (!file) return '';
     for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
-        const match = line.match(/^\s*SKYRIM_LOADORDER_DIR\s*=(.*)$/);
+        const match = line.match(new RegExp('^\\s*' + key + '\\s*=(.*)$'));
         if (!match) continue;
         const raw = match[1].trim();
         let result = '', i = 0;
         while (i < raw.length) {
             if (raw[i] === "'") {
                 const end = raw.indexOf("'", i + 1);
-                if (end < 0) throw new Error('Malformed SKYRIM_LOADORDER_DIR in ' + file);
+                if (end < 0) throw new Error('Malformed ' + key + ' in ' + file);
                 result += raw.slice(i + 1, end); i = end + 1;
             } else if (raw[i] === '\\' && i + 1 < raw.length) {
                 result += raw[i + 1]; i += 2;
@@ -99,7 +136,7 @@ function configuredLoadOrder() {
                 throw new Error('Expected setup-generated quoted path in ' + file);
             }
         }
-        if (!result || !path.isAbsolute(result)) throw new Error('Invalid load-order root in ' + file);
+        if (!result) throw new Error('Invalid ' + key + ' in ' + file);
         return result;
     }
     return '';
@@ -123,4 +160,4 @@ function loadActive(xelib, { smartLoad = true, buildRefs = false, pluginsTxt = d
     return active;
 }
 
-module.exports = { readActivePlugins, loadActive, defaultPluginsTxt, findPluginsTxt };
+module.exports = { readActivePlugins, loadActive, defaultPluginsTxt, findPluginsTxt, gameFolders, runtimeOf };

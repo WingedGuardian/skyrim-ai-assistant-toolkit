@@ -36,6 +36,16 @@ STARTS = {
     "applaunch": r'"C:\Program Files (x86)\Steam\steam.exe" -applaunch 611670',
     "steamvr-url": "start steam://rungameid/250820",
     "se-applaunch": "steam.exe -applaunch 489830",
+    "gog-galaxy-rungame": r'"C:\Program Files (x86)\GOG Galaxy\GalaxyClient.exe" /command=runGame /gameId=1711230643 '
+                          r'/path="D:\GOG Games\Skyrim Anniversary Edition"',
+    "gog-galaxy-id-first": "GalaxyClient.exe /gameId=1711230643 /command=runGame",
+    "gog-galaxy-ae-upgrade-id": "GalaxyClient.exe /command=runGame /gameId=1162721350",
+    "gog-galaxy-via-start": r'start "" "C:\Program Files (x86)\GOG Galaxy\GalaxyClient.exe" /command=runGame /gameId=1711230643',
+    "gog-galaxy-start-process": r'Start-Process "C:\Program Files (x86)\GOG Galaxy\GalaxyClient.exe" '
+                                '-ArgumentList "/command=runGame /gameId=1711230643"',
+    "epic-url": 'start "" "com.epicgames.launcher://apps/ac82db5035584c7f8a2c548d98c86b2c?action=launch&silent=true"',
+    "epic-url-triple": "Start-Process 'com.epicgames.launcher://apps/ns%3Aitem%3Aac82db5035584c7f8a2c548d98c86b2c?action=launch&silent=true'",
+    "epic-url-second-app": "explorer.exe com.epicgames.launcher://apps/5d600e4f59974aeba0259c7734134e27?action=launch",
     "loader-direct": rf'"{GAME}\sksevr_loader.exe"',
     "loader-relative": "./sksevr_loader.exe &",
     "game-bare": "SkyrimVR.exe",
@@ -98,6 +108,13 @@ DATA = {
     "python-c-escaped": 'python -c "import json; print(\\"SkyrimVR\\")"',
     "heredoc-body": "cat > notes.txt <<'EOF'\nStart-Process steam://rungameid/250820\nSkyrimVR.exe\nEOF",
     "echo-steam-link": "echo steam://rungameid/611670",
+    "echo-galaxy-line": 'echo "GalaxyClient.exe /command=runGame /gameId=1711230643"',
+    "galaxy-other-game": "GalaxyClient.exe /command=runGame /gameId=1207658924",
+    "galaxy-library-page-only": "GalaxyClient.exe /command=launch /gameId=1711230643",
+    "galaxy-id-prefix-of-another": "GalaxyClient.exe /command=runGame /gameId=17112306439",
+    "epic-other-app": 'start "" "com.epicgames.launcher://apps/Guppy?action=launch&silent=true"',
+    "epic-store-link": "start com.epicgames.launcher://apps/ac82db5035584c7f8a2c548d98c86b2c?action=show",
+    "grep-epic-id": "grep -rn ac82db5035584c7f8a2c548d98c86b2c?action=launch notes/",
     "pwsh-string-expression": "powershell -NoProfile -Command \"'SkyrimVR remaining: ' + (@(Get-Process SkyrimVR).Count)\"",
 }
 
