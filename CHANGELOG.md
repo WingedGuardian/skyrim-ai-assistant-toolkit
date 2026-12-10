@@ -71,7 +71,7 @@
   `skyrim-launch.py --queue`), with your approval for each launch.
 - Housekeep: the "code changed" note names a review only when it was written for the current code. This release
   changes housekeep's code, so an install that approved the previous version plans only until you approve this one.
-- Shared preservation core pinned to 1707100 (adds the shared test journal, declared test files and the line merge).
+- Shared preservation core pinned to 70a9f63 (adds the shared test journal, declared test files and the line merge).
 
 ## v4.4.4 — 2026-12-08
 
