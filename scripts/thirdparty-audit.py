@@ -685,6 +685,9 @@ REGISTRY = [
     {"name": "CrashLoggerSSE", "upstream": ("github", "alandtse/CrashLoggerSSE"), "nexus": ("skyrimspecialedition", 59818),
      "not_delivered": "a game mod the user installs with their own mod manager; the toolkit never installs or names a version of it; crash-triage reads the dumps of whatever version is installed"},
     {"name": "SKSE VR", "upstream": ("nexus", "skyrimspecialedition", 30457), "not_delivered": "a game mod the user installs with their own mod manager; the toolkit never installs or names a version of it"},
+    # The SE/AE counterparts of the two VR entries above (SKSE plugins such as DevBench need them on SE/AE).
+    {"name": "SKSE64", "upstream": ("nexus", "skyrimspecialedition", 30379), "not_delivered": "a game mod the user installs with their own mod manager; the toolkit never installs or names a version of it"},
+    {"name": "Address Library for SKSE Plugins", "upstream": ("nexus", "skyrimspecialedition", 32444), "not_delivered": "a game mod the user installs with their own mod manager; the toolkit never installs or names a version of it"},
     {"name": "Champollion", "pins": [("regex", PINNED_DOWNLOADS, table_row("Champollion"))],
      "upstream": ("github", "Orvid/Champollion"),
      "refs": [{"pattern": r"Champollion[. ](?P<v>v\d+\.\d+\.\d+)"}],
@@ -812,7 +815,7 @@ REGISTRY = [
 # Names the manual audit (2026-10-05) covered; tests/test_thirdparty_audit.py holds the registry to this floor.
 # Every entry either reads a pin from the repo or says why the toolkit never delivers it (tests hold this).
 AUDIT_FLOOR = ("Spriggit", ".NET SDK", "Node.js", "Python", "AutoMod", "PyNifly", "DevBench", "VR Address Library",
-               "CrashLoggerSSE", "SKSE VR", "Champollion", "Caprica", "xeditlib", "zEdit", "koffi", "PyFFI",
+               "CrashLoggerSSE", "SKSE VR", "SKSE64", "Address Library for SKSE Plugins", "Champollion", "Caprica", "xeditlib", "zEdit", "koffi", "PyFFI",
                "ReSaver (FallrimTools)", "ReSaver Plus (ReSaverPP)",
                "NifSkope", "Blender (4.2 LTS)", "Cathedral Assets Optimizer", "BSArch",
                "Mod Organizer 2", "Vortex", "Codex CLI", "Claude Code", "devcontainer base image",
