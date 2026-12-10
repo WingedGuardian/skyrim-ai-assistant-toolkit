@@ -16,7 +16,7 @@
   exit (a game process that closes within a minute, as Steam's DRM restart does, is followed to the next one), then
   restores the files and releases the turn; while any game still runs it keeps the turn instead. The game window opens
   on your desktop and may take focus; DevBench answers on port 8920. Windows only; a Steam build needs the Steam client
-  running.
+  running. Tested end to end on Steam SE 1.7.104 with SKSE 2.3.1 and DevBench 1.40.0.
 - **A queued test lists the files it changes** (`--test-file`, or `files=[...]` from a script); a test without the
   list is refused. The files are backed up when the turn starts and put back after the game exits. Edits other
   sessions made to the same files meanwhile are kept: only the test's own lines are undone, and a clash on the same
