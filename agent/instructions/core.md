@@ -37,7 +37,7 @@ All under `tools/`:
 | **crash-triage** | Reduces CrashLogger dumps (~5.5k lines each) to ranked signatures and labels the ones your knowledgebase already ruled on. | `python tools/crash-triage.py [dir\|file] [--frames N] [--all]` |
 | **DevBench** | **LIVE in-game** inspect / console / Papyrus / scenario via a localhost REST+MCP server — only while the game is actually running | `bash tools/devbench-cli.sh <verb>`; skill `devbench` |
 
-- Live game work uses DevBench (pausing: skill `devbench`); verify in-game. **Start Skyrim VR only with `bash tools/vr-headless.sh run ... --queue`** after the user's approval; nothing else may start it or SteamVR. SE/AE: the user starts it.
+- Live game work uses DevBench (pausing: skill `devbench`); verify in-game. **Launch only via the queue**, once the user approves: VR `tools/vr-headless.sh run --queue`, SE/AE `tools/skyrim-launch.py run --queue`; nothing else may start Skyrim or SteamVR.
 
 > **Note**: only papyrus-triage, crash-triage and cosave-info are bundled (Python 3). How to install and verify each one: `docs/installing-tools.md`.
 

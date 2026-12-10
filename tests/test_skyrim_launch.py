@@ -79,9 +79,9 @@ def wire(sl, monkeypatch, root, queue, games, restored=True, running=()):
     return started, popen
 
 
-def call(sl, queue, popen, hold=False, vanilla=False, files=(), game_files=()):
+def call(sl, queue, popen, hold=False, vanilla=False, files=(), game_files=(), queued=True):
     return sl.run("tester", list(files), list(game_files), None, "test", 5, hold, vanilla, vr=queue, popen=popen,
-                  sleep=lambda s: None, now=lambda: 1000.0)
+                  sleep=lambda s: None, now=lambda: 1000.0, queue=queued)
 
 
 def test_a_vr_install_is_sent_to_vr_headless(sl, tmp_path, monkeypatch):
@@ -153,10 +153,41 @@ def test_hold_stops_at_the_turn_without_starting(sl, tmp_path, monkeypatch, caps
     queue = FakeQueue()
     root = game(tmp_path, "SkyrimSE.exe")
     started, popen = wire(sl, monkeypatch, root, queue, [(77, "s")])
-    assert call(sl, queue, popen, hold=True) == 10
+    assert call(sl, queue, popen, hold=True, files=["C:/x/a.ini"]) == 10
     assert started == [] and "seal" not in queue.calls
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    assert "skyrim-launch.py run --owner tester --queue" in out["next"] and "restore --owner tester" in out["if_declined"]
+    assert "skyrim-launch.py run --owner tester within" in out["next"] and "WITHOUT --queue" in out["next"]
+    assert "restore --owner tester" in out["if_declined"]
+
+
+def test_hold_without_files_does_not_name_a_restore(sl, tmp_path, monkeypatch, capsys):
+    queue = FakeQueue()
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [])
+    assert call(sl, queue, popen, hold=True) == 10
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert "restore" not in out["if_declined"] and "release SLOT --owner tester" in out["if_declined"]
+
+
+def test_the_reconfirmed_run_takes_over_the_held_turn_without_a_second_one(sl, tmp_path, monkeypatch):
+    # review 2026-12-09: a second --queue turn backed the files up again after the test changed them
+    queue = FakeQueue()
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")])
+    monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: True)
+    assert call(sl, queue, popen, queued=False) == 0
+    assert not any(isinstance(c, tuple) and c[0] == "turn" for c in queue.calls)
+    assert queue.calls[:2] == ["claim", "seal"] and queue.calls[-3:] == ["restore", "release", "release-live"]
+
+
+def test_a_run_without_queue_and_without_a_held_turn_refuses(sl, tmp_path, monkeypatch):
+    queue = FakeQueue()
+    root = game(tmp_path, "SkyrimSE.exe")
+    started, popen = wire(sl, monkeypatch, root, queue, [(77, "s")])
+    monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: False)
+    with pytest.raises(sl.Refused, match="no queued turn"):
+        call(sl, queue, popen, queued=False)
+    assert started == [] and queue.calls == []
 
 
 def test_a_game_that_never_appears_still_restores_and_releases(sl, tmp_path, monkeypatch):
@@ -187,7 +218,8 @@ def test_started_after_keeps_only_processes_from_this_run(sl, monkeypatch):
     assert sl.started_after(entries, 1000.0) == [(3, "1970-01-01T00:17:00+00:00"), (2, "1970-01-01T00:16:50+00:00")]
 
 
-@pytest.mark.parametrize("argv", [["run", "--queue"], ["run", "--owner", "x"], ["launch"], ["run", "--owner"]])
+@pytest.mark.parametrize("argv", [["run", "--queue"], ["launch"], ["run", "--owner"],
+                                  ["run", "--owner", "x", "--hold"], ["run", "--owner", "x", "--test-file", "a"]])
 def test_usage_needs_run_owner_and_queue(sl, argv):
     assert sl.main(argv) == 2
 

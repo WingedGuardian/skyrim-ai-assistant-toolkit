@@ -10,6 +10,11 @@
   a machine pin (one ledger for the whole machine) the queue refuses any other ledger; without one, `vr-headless`
   uses the configured ledger. One owner name has one ticket. A user's play session hands its turn to the game
   (`bind-play`) and frees as soon as that game closes.
+- **Flat Skyrim (SE/AE) launcher:** `python tools/skyrim-launch.py run --owner NAME --queue` starts SE or AE through
+  the same launch queue as `vr-headless`, with the same `--test-file` / `--game-file` backup and restore and the same
+  `--hold`. It starts `skse64_loader.exe` (`SkyrimSE.exe` with `--vanilla` or without SKSE), follows a Steam relaunch,
+  waits for the game to exit, then restores the files and releases the turn. The game window opens on your desktop and
+  may take focus; DevBench answers on port 8920.
 - **A queued test lists the files it changes** (`--test-file`, or `files=[...]` from a script); a test without the
   list is refused. The files are backed up when the turn starts and put back after the game exits. Edits other
   sessions made to the same files meanwhile are kept: only the test's own lines are undone, and a clash on the same
@@ -34,7 +39,7 @@
   owner queued again. The journal needs the toolkit's state folder and the game on local NTFS;
   `--park` and the emulator's `.sig` refuse when they are on different drives.
 - **New guard rules.** S-LAUNCH-OUTSIDE-QUEUE refuses a command that itself starts Skyrim, an SKSE loader or SteamVR;
-  its message names the route for each runtime (Skyrim VR: `vr-headless --queue`; SE/AE: the user starts the game).
+  its message names the route for each runtime (Skyrim VR: `vr-headless --queue`; SE/AE: `skyrim-launch.py --queue`).
   W-/S-GAME-FILE-HELD refuse agent edits to a file a running test listed with `--game-file`, until its restore. Both
   fail open with an audit line if their own check breaks. The launch guard also judges command substitutions
   (`$(...)`, backticks), including inside double quotes. Known gaps are listed in `docs/guard-coverage.md`.
@@ -62,8 +67,8 @@
   compared with the running game's state. Diagnoses first; never applies a fix unasked.
 - **SkyLink AI** setup notes (`docs/skylink.md`): registration for this folder only and turning off its save, load
   and snapshot tools.
-- **Agent instructions:** start Skyrim VR only through `vr-headless --queue`, with your approval for each launch; on
-  SE/AE you start the game.
+- **Agent instructions:** start the game only through the launch queue (Skyrim VR: `vr-headless --queue`; SE/AE:
+  `skyrim-launch.py --queue`), with your approval for each launch.
 - Housekeep: the "code changed" note names a review only when it was written for the current code. This release
   changes housekeep's code, so an install that approved the previous version plans only until you approve this one.
 - Shared preservation core pinned to 1707100 (adds the shared test journal, declared test files and the line merge).

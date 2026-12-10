@@ -13673,4 +13673,8 @@ MUTATIONS += [pytest.param("tools/skyrim-launch.py", anchor, replacement, _SL + 
      "test_wait_for_exit_does_not_count_an_unreadable_check_as_an_exit", "unknown-not-exit"),
     ("        vr.seal_test_files(owner)\n        since = now()", "        since = now()",
      "test_order_turn_seal_start_exit_restore_release", "seal-before-start"),
+    ("    elif not holds_queued_turn(owner):", "    elif False:",
+     "test_a_run_without_queue_and_without_a_held_turn_refuses", "no-queue-needs-held-turn"),
+    ("        listed = bool(files or game_files)", "        listed = True",
+     "test_hold_without_files_does_not_name_a_restore", "declined-restore-only-with-files"),
 ]]

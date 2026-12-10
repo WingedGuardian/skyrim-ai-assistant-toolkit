@@ -50,14 +50,17 @@ offline tools (xelib, Spriggit, ReSaver, PyNifly).
 
 ## Game launch approval
 
-Skyrim VR starts only through `vr-headless --queue`; on SE/AE the user starts the game. Before every launch or restart you start, in any mode (normal, menu-only, headless, background, probe, smoke, E2E), ask approval for that specific launch and wait. Name the game, mode, desktop/focus impact and test profile/save; for each headless session ask which desktop, never reusing a prior choice. Approval of development, deployment, test plans or batches, resource exemptions, earlier launches and "continue" do not count; no launches inside test scripts. If work delays an approved launch, reconfirm just before it. Without approval, continue offline work.
+The game starts only through the launch queue: Skyrim VR with `vr-headless --queue`, SE/AE with `skyrim-launch.py --queue`. Before every launch or restart you start, in any mode (normal, menu-only, headless, background, probe, smoke, E2E), ask approval for that specific launch and wait. Name the game, mode, desktop/focus impact and test profile/save; for each headless session ask which desktop, never reusing a prior choice. Approval of development, deployment, test plans or batches, resource exemptions, earlier launches and "continue" do not count; no launches inside test scripts. If work delays an approved launch, reconfirm just before it. Without approval, continue offline work.
 
 A retry needs fresh approval, with one exception, a **safe retry**: rerun an approved run at once and report afterwards when it failed fast with no collateral damage (nothing left running, saves verified unchanged, swapped files restored, claims released), its cause is found and fixed, due diligence shows the rerun is safe, and it is the same run (game, runtime, mode, desktop, profile/save). One retry per diagnosed cause, within the same session (its desktop choice stands for that retry only); ask
 again if the cause or state is unclear or anything material changed.
 
 **Every launch goes through the shared launch queue** (`tools/shared_claims.py`), so two sessions, or a Skyrim and
 an X4 session on one machine, never start a game over each other: `bash tools/vr-headless.sh run --desktop <choice>
---owner <your session name> --queue [--approved-at <when the user approved>]`. It waits its turn, claims both
+--owner <your session name> --queue [--approved-at <when the user approved>]` on Skyrim VR, `python
+tools/skyrim-launch.py run --owner <your session name> --queue [--test-file PATH]... [--game-file PATH]...` on SE/AE
+(it starts skse64_loader.exe, or SkyrimSE.exe with `--vanilla`; the game window opens on the user's desktop and may
+take focus, so say so when asking; DevBench answers on 8920). It waits its turn, claims both
 shared slots for that owner, runs, and releases them afterwards (kept if restoration fails, until `off` succeeds).
 To reconfirm a delayed launch, add `--hold`: it stops at the turn with exit 10 and prints the exact next command.
 After the user confirms, run `run --desktop <same> --owner <same>` (plus `--park`/`--emu` if used) within 30 minutes,
@@ -104,7 +107,8 @@ console, frame rate. Anything that depends on where the head and hands are (HIGG
 hand collision) needs the real headset. `emu on|off` (Steam closed) swaps in the official SkyrimVR
 Devkit v2.0.1 driver (its hands track) once the user has fetched it (`tools/vr-emu-driver/README.md`:
 pinned, hash-verified download, never shipped); prepare with `on` + `emu on`, then `run` adopts it.
-Skyrim VR only.
+Skyrim VR only (the null driver is OpenVR's). SE/AE needs no headset: `skyrim-launch.py` starts the normal game
+through the queue, with the same file backup and restore, on the user's desktop.
 
 **A headless run must not take over the user's desktop.** The user may be at the same computer: never
 send keystrokes or mouse input to their desktop, and never bring a window to the foreground to drive

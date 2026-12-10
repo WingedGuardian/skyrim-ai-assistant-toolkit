@@ -4,6 +4,7 @@ queue. The SE/AE counterpart of tools/vr-headless.py (Skyrim VR), with the same 
 
     python tools/skyrim-launch.py run --owner NAME --queue [--test-file PATH]... [--game-file PATH]...
                                        [--approved-at WHEN] [--reason TEXT] [--queue-timeout MIN] [--hold] [--vanilla]
+    python tools/skyrim-launch.py run --owner NAME [--vanilla]     # after --hold, once the user has reconfirmed
 
 `run` owns the session:
  1. It refuses on a Skyrim VR install (use vr-headless), without SkyrimSE.exe, or while any Skyrim, SKSE loader or
@@ -11,7 +12,8 @@ queue. The SE/AE counterpart of tools/vr-headless.py (Skyrim VR), with the same 
  2. It waits for its turn in the shared launch queue (tools/shared_claims.py), which claims both shared slots for
     NAME. The files listed with --test-file (other files the test changed) and --game-file (files the game itself
     rewrites during the run that must go back, e.g. SkyrimNet's settings; never saves) are backed up when the turn
-    starts. `--hold` stops at the turn (exit 10) for a launch the user reconfirms.
+    starts. `--hold` stops at the turn (exit 10) for a launch the user reconfirms; the reconfirmed run then goes
+    WITHOUT --queue and takes over the held turn (a second turn would back the files up again).
  3. It seals the listed files and starts the game: skse64_loader.exe when present, else SkyrimSE.exe (`--vanilla`
     forces SkyrimSE.exe). The game opens its window on the CURRENT desktop and may take focus: tell the user
     before the launch. DevBench answers on port 8920 (or the port in Data/SKSE/Plugins/devbench/runtime.json).
@@ -56,7 +58,8 @@ CREATE_NO_WINDOW = 0x08000000
 STATE_DIR = TOOLS.parent / ".claude" / "backups" / "skyrim-launch"   # $SKYRIM_LAUNCH_DIR wins; read by devbench_own.py
 
 USAGE = ("usage: python tools/skyrim-launch.py run --owner NAME --queue [--test-file PATH]... [--game-file PATH]... "
-         "[--approved-at WHEN] [--reason TEXT] [--queue-timeout MIN] [--hold] [--vanilla]")
+         "[--approved-at WHEN] [--reason TEXT] [--queue-timeout MIN] [--hold] [--vanilla]\n"
+         "       python tools/skyrim-launch.py run --owner NAME [--vanilla]    (after --hold, once the user confirms)")
 
 
 class Refused(Exception):
@@ -210,21 +213,42 @@ def devbench_port(root: Path) -> int:
         return 8920
 
 
+def holds_queued_turn(owner) -> bool:
+    """True when `owner` holds both shared slots from a queue turn (a `--hold` that the user reconfirmed)."""
+    import shared_claims
+    try:
+        ledger = shared_claims.Ledger(shared_claims.write_ledger_path())
+    except (shared_claims.Refused, OSError, ValueError) as e:
+        raise Refused("the launch ledger cannot be read ({}); not launching".format(e))
+    return all(ledger.value.get(slot) == owner
+               and str((ledger.details(slot) or {}).get("reason", "")).startswith("queued launch")
+               for slot in shared_claims.SLOTS)
+
+
 def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanilla, vr=None,
-        popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic, now=time.time) -> int:
+        popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic, now=time.time, queue=True) -> int:
     root = game_dir()
     program = pick_program(root, vanilla)
     refuse_running_game()
     vr = vr or _vr()
-    vr.refuse_foreign_claims(owner)
-    vr.wait_for_turn(owner, "current", reason, approved_at, timeout_min, files=files, game_files=game_files)
+    if queue:
+        vr.refuse_foreign_claims(owner)
+        vr.wait_for_turn(owner, "current", reason, approved_at, timeout_min, files=files, game_files=game_files)
+    elif not holds_queued_turn(owner):
+        # Without --queue only a turn this owner already holds (a reconfirmed --hold) may launch. Taking a second
+        # turn would back the listed files up again after the test changed them and orphan the first backup
+        # (review 2026-12-09).
+        raise Refused("{} holds no queued turn: run with --queue".format(owner))
     if hold:
+        listed = bool(files or game_files)
         print(json.dumps({"held": True, "exit": 10,
-                          "next": "reconfirm with the user, then run: python tools/skyrim-launch.py run --owner {} "
-                                  "--queue{} within 30 minutes (same owner; the held turn keeps the listed files)"
-                                  .format(owner, " --vanilla" if vanilla else ""),
-                          "if_declined": "python tools/shared_claims.py restore --owner {0}, then release each slot: "
-                                         "python tools/shared_claims.py release SLOT --owner {0}".format(owner)}))
+                          "next": "reconfirm with the user, then run: python tools/skyrim-launch.py run --owner {}{} "
+                                  "within 30 minutes (same owner, WITHOUT --queue/--hold: the held turn already "
+                                  "holds the listed files)".format(owner, " --vanilla" if vanilla else ""),
+                          "if_declined": ("python tools/shared_claims.py restore --owner {0}, then release each "
+                                          "slot: python tools/shared_claims.py release SLOT --owner {0}" if listed else
+                                          "release each slot: python tools/shared_claims.py release SLOT --owner {0}")
+                                         .format(owner)}))
         return 10
     claimed = vr.claim_live_test(owner)
 
@@ -311,13 +335,16 @@ def main(argv) -> int:
     except (IndexError, ValueError) as e:
         print("skyrim-launch: {}\n{}".format(e, USAGE), file=sys.stderr)
         return 2
-    if not opts["owner"] or not opts["queue"]:
-        print("skyrim-launch: a launch needs --owner NAME and --queue (it always waits for its turn)\n" + USAGE,
-              file=sys.stderr)
+    if not opts["owner"]:
+        print("skyrim-launch: a launch needs --owner NAME\n" + USAGE, file=sys.stderr)
+        return 2
+    if not opts["queue"] and (opts["hold"] or opts["files"] or opts["game_files"] or opts["approved_at"]):
+        print("skyrim-launch: --hold, --test-file, --game-file and --approved-at go with --queue; a reconfirmed "
+              "run after --hold uses only --owner (and --vanilla)\n" + USAGE, file=sys.stderr)
         return 2
     try:
         return run(opts["owner"], opts["files"], opts["game_files"], opts["approved_at"], opts["reason"],
-                   opts["timeout"], opts["hold"], opts["vanilla"])
+                   opts["timeout"], opts["hold"], opts["vanilla"], queue=opts["queue"])
     except Refused as e:
         print("REFUSED: {}".format(e), file=sys.stderr)
         return 2
