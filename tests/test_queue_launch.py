@@ -41,6 +41,7 @@ STARTS = {
     "game-bare": "SkyrimVR.exe",
     "cmd-start": rf'cmd /c start "" /d "{GAME}" sksevr_loader.exe',
     "cmd-c": rf'cmd.exe /c "{GAME}\SkyrimVR.exe"',
+    "ps-variable-start": '$g = "' + GAME + r'"; Start-Process -FilePath "$g\sksevr_loader.exe" -WorkingDirectory $g',
     "start-process": rf'Start-Process -FilePath "{GAME}\sksevr_loader.exe" -WorkingDirectory "{GAME}"',
     "saps": rf"saps '{GAME}\SkyrimVR.exe'",
     "call-operator": rf'& "{GAME}\sksevr_loader.exe"',

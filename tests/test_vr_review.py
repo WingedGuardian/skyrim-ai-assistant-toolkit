@@ -75,6 +75,7 @@ def test_managed_run_keeps_files_when_ownership_refusal_is_followed_by_a_missed_
         monkeypatch.setattr(mod, "read_process_tree", unknown)
     with pytest.raises((mod.Refused, mod.ProcessReadError)):
         mod.cmd_run("background")
+    assert seen[0] >= 2, "the race was never injected: the read counting moved again"
     assert mod.load_state() is not None, "a failed ownership proof restored files after a missed process read"
     assert tree["dll"].read_bytes() == VALVE_BYTES
     assert world.terminated == [] and world.quits == []

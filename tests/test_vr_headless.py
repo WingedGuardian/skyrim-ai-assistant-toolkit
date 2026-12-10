@@ -288,10 +288,11 @@ def test_a_failure_midway_restores_both_files(tree, monkeypatch, capsys):
     calls = []
 
     def failing(journal, dst, data, backend, baseline):
-        # The SECOND publication fails, so the first one has really changed a file: failing the first one proved
+        # The DLL swap (the last publication) fails after the settings were rewritten: failing the first one proved
         # nothing (there was nothing to undo), and the restore twin survived (4.5.0 CI).
         calls.append(dst)
-        if len(calls) == 2:
+        if dst == tree["dll"]:
+            assert tree["settings"].read_bytes() != before["settings"], "the settings were not rewritten first"
             raise OSError("the file is in use")
         return real(journal, dst, data, backend, baseline)
 
@@ -299,7 +300,7 @@ def test_a_failure_midway_restores_both_files(tree, monkeypatch, capsys):
     rc = mod.main(["on"])
     err = capsys.readouterr().err
     assert rc == 2 and "every file was restored and verified" in err, err
-    assert len(calls) == 2, calls
+    assert len(calls) >= 2 and calls[-1] == tree["dll"], calls
     assert snapshot(tree) == before
     assert not (tree["tmp"] / "state" / "state.json").exists()
 
