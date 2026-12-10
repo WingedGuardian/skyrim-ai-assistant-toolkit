@@ -283,18 +283,83 @@ def test_vr_markers_are_checked_on_vr(tmp_path, sevenz):
     assert "VR markers: CommonLibVR" in dll and "SKSEPlugin_Load" in dll, r.stdout
 
 
-def test_the_vr_heuristic_is_skipped_on_se_and_says_so(tmp_path, sevenz):
+def version_exe(major, minor, build=0):
+    """Bytes shaped like an exe's version strings: the UTF-16 ProductVersion key, padding, then its value. The fixed
+    info is deliberately absent: SkyrimVR.exe carries 1.0.0.0 there, so the tool reads the string."""
+    value = "{}.{}.{}.0".format(major, minor, build).encode("utf-16-le") + b"\0\0"
+    return b"MZ" + b"\0" * 30 + "ProductVersion".encode("utf-16-le") + b"\0\0" + b"\0\0" + value + b"\0" * 32
+
+
+def game_with_se_exe(tmp_path, version):
     game = make_game(tmp_path, exe="SkyrimSE.exe")
+    if version is not None:
+        (game / "SkyrimSE.exe").write_bytes(version_exe(*version))
+    return game
+
+
+@pytest.mark.parametrize("version, runtime", [((1, 5, 97), "SE"), ((1, 6, 1170), "AE"), ((1, 7, 104), "AE"),
+                                              (None, "SE/AE")])
+def test_the_se_exe_version_picks_se_or_ae(tmp_path, version, runtime):
+    assert triage.detect_runtime(game_with_se_exe(tmp_path, version)) == runtime
+
+
+def test_both_executables_are_ambiguous_never_silently_vr(tmp_path, sevenz):
+    game = make_game(tmp_path, exe="SkyrimVR.exe")
+    (game / "SkyrimSE.exe").write_text("", encoding="utf-8")
+    assert triage.detect_runtime(game) == "ambiguous"
+    r = run(make_archive(tmp_path, "x.7z", ENTRIES), sevenz=sevenz, game=game)
+    assert "runtime ambiguous" in r.stdout
+    dll = row(r.stdout, "DLL ExampleMod/Data/SKSE/Plugins/ExampleFramework.dll")
+    assert "[runtime ambiguous" in dll and "VR markers: CommonLibVR" in dll, r.stdout
+
+
+@pytest.mark.parametrize("version", [(1, 5, 97), (1, 6, 1170), None])
+def test_a_vr_build_on_se_ae_is_flagged_as_wrong_runtime(tmp_path, sevenz, version):
+    game = game_with_se_exe(tmp_path, version)
     r = run(make_archive(tmp_path, "x.7z", ENTRIES), sevenz=sevenz, game=game)
     dll = row(r.stdout, "DLL ExampleMod/Data/SKSE/Plugins/ExampleFramework.dll")
-    assert "VR-marker check skipped: this install is SE/AE" in dll, r.stdout
-    assert "no VR markers" not in r.stdout and "VR markers:" not in r.stdout
+    assert "VR markers: CommonLibVR -> WRONG RUNTIME?" in dll and "SKSE64 will not load" in dll, r.stdout
+
+
+@pytest.mark.parametrize("version", [(1, 5, 97), (1, 6, 1170), None])
+def test_a_clean_se_ae_build_is_not_flagged(tmp_path, sevenz, version):
+    entries = [{"path": "Data/SKSE/Plugins/Flat.dll",
+                "data": "MZ SKSEPlugin_Version SKSEPlugin_Query SKSEPlugin_Load CommonLibSSE"}]
+    r = run(make_archive(tmp_path, "f.7z", entries), sevenz=sevenz, game=game_with_se_exe(tmp_path, version))
+    dll = row(r.stdout, "DLL Data/SKSE/Plugins/Flat.dll")
+    assert "no VR markers" in dll and "UNPROVEN" not in dll and "!!" not in dll, r.stdout
+
+
+@pytest.mark.parametrize("version, flagged", [((1, 6, 1170), True), (None, True), ((1, 5, 97), False)])
+def test_an_skse_plugin_without_skseplugin_version_will_not_load_on_ae(tmp_path, sevenz, version, flagged):
+    entries = [{"path": "Data/SKSE/Plugins/Old.dll", "data": "MZ SKSEPlugin_Query SKSEPlugin_Load"}]
+    r = run(make_archive(tmp_path, "o.7z", entries), sevenz=sevenz, game=game_with_se_exe(tmp_path, version))
+    dll = row(r.stdout, "DLL Data/SKSE/Plugins/Old.dll")
+    assert dll, r.stdout
+    assert ("no SKSEPlugin_Version -> will not load on AE 1.6+" in dll) is flagged, r.stdout
+    assert "SKSEPlugin_Query ->" not in dll
+
+
+@pytest.mark.parametrize("version, flagged", [((1, 5, 97), True), ((1, 6, 1170), False)])
+def test_an_skse_plugin_without_skseplugin_query_will_not_load_on_se(tmp_path, sevenz, version, flagged):
+    entries = [{"path": "Data/SKSE/Plugins/New.dll", "data": "MZ SKSEPlugin_Version SKSEPlugin_Load"}]
+    r = run(make_archive(tmp_path, "n.7z", entries), sevenz=sevenz, game=game_with_se_exe(tmp_path, version))
+    dll = row(r.stdout, "DLL Data/SKSE/Plugins/New.dll")
+    assert dll, r.stdout
+    assert ("no SKSEPlugin_Query -> will not load on SE 1.5.97" in dll) is flagged, r.stdout
+
+
+def test_a_dll_that_is_not_an_skse_plugin_gets_no_export_finding(tmp_path, sevenz):
+    entries = [{"path": "Data/SKSE/Plugins/Helper.dll", "data": "MZ helper library"}]
+    r = run(make_archive(tmp_path, "h.7z", entries), sevenz=sevenz, game=game_with_se_exe(tmp_path, (1, 6, 1170)))
+    dll = row(r.stdout, "DLL Data/SKSE/Plugins/Helper.dll")
+    assert dll and "!!" not in dll, r.stdout
 
 
 def test_an_unidentified_runtime_labels_the_heuristic(tmp_path, sevenz):
     game = make_game(tmp_path, exe="Other.exe")
     r = run(make_archive(tmp_path, "x.7z", ENTRIES), sevenz=sevenz, game=game)
-    assert "[VR-only heuristic; the game runtime was not identified]" in r.stdout, r.stdout
+    assert "[the game runtime was not identified]" in r.stdout, r.stdout
 
 
 @pytest.mark.parametrize("args", [[], ["--bogus", "x.7z"], ["--json"], ["--data"]])
