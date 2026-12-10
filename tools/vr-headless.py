@@ -749,7 +749,10 @@ def steamvr_updated(st) -> frozenset:
         now = None                                 # "no update" is the safe answer; `off` must still restore
     if not now or before == now:
         return frozenset()
-    return frozenset(e["path"] for e in emu_entries(st) if not e.get("controls"))
+    # The Devkit controls file is ours, never SteamVR's: a 4.4.x entry flags it, a journal entry is known by its path.
+    controls = os.path.normcase(str(devkit_controls()))
+    return frozenset(e["path"] for e in emu_entries(st)
+                     if not e.get("controls") and os.path.normcase(e["path"]) != controls)
 
 
 def restore_entries(entries, steamvr_update=frozenset()) -> list:
@@ -848,7 +851,14 @@ def restore_context(st, key, entries):
     result = context.restore(restore_authority(context, owner))
     if result["preserved"]:
         print("  kept independent changes live: " + ", ".join(result["preserved"]))
-    return [f"{path}: {reason}" for path, reason in result["conflicts"].items()]
+    # SteamVR updated itself during the session (its build id changed since `emu on`) and replaced its own null-driver
+    # files: those are kept, as in 4.3.2, and are not a failed restore that holds the turn (4.5.0 review, user
+    # 2026-12-10). The journal keeps its conflict receipt; anything else that clashes still fails.
+    updated = steamvr_updated(st) if key == "emu_context" else frozenset()
+    kept = sorted(p for p in result["conflicts"] if p in updated)
+    if kept:
+        print("  kept SteamVR's own update of: " + ", ".join(kept))
+    return [f"{path}: {reason}" for path, reason in result["conflicts"].items() if path not in updated]
 
 
 def owned_running(st) -> list:

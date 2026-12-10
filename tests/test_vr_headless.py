@@ -373,7 +373,8 @@ def test_emu_needs_a_fetch_swaps_the_driver_and_is_restored_by_off(tree, capsys)
 
 def test_a_steamvr_update_during_the_session_is_kept_not_downgraded(tree, capsys):
     """4.3.2: SteamVR updates itself while Steam is open (background sessions need it open), replacing the swapped-in
-    driver and writing a new signature. `off` keeps those newer stock files and restores everything else."""
+    driver and writing a new signature. `off` keeps those newer stock files, restores everything else, and FINISHES:
+    the session closes instead of holding the turn on a clash with SteamVR's own files (4.5.0, user 2026-12-10)."""
     mod = tree["mod"]
     mod.main(["on"])
     fetch_package(tree)
@@ -383,12 +384,27 @@ def test_a_steamvr_update_during_the_session_is_kept_not_downgraded(tree, capsys
     tree["null"].write_bytes(b"stock null driver, newer build")       # what the update wrote
     tree["sig"].write_bytes(b"signature of the newer build")
     _steamvr_build(tree, "27046145")
-    assert mod.main(["off"]) == 3
+    assert mod.main(["off"]) == 0
     assert tree["null"].read_bytes() == b"stock null driver, newer build"
     assert tree["sig"].read_bytes() == b"signature of the newer build"
     assert tree["manifest"].read_bytes() == stock_manifest, "a file the update did not touch goes back to stock"
-    assert "publication" in capsys.readouterr().err
+    assert "kept SteamVR's own update of" in capsys.readouterr().out
     assert tree["dll"].read_bytes() == OC_BYTES, "the rest of the install is restored as before"
+    assert mod.load_state() is None, "the session must close, not hold the turn"
+
+
+def test_a_changed_null_driver_without_a_steamvr_update_still_fails(tree, capsys):
+    """Same change to the driver, but SteamVR's build id did not move: no evidence of an update, so the clash stays a
+    failed restore and the state is kept (release review of f3ae63a: a changed file alone is no evidence)."""
+    mod = tree["mod"]
+    mod.main(["on"])
+    fetch_package(tree)
+    _steamvr_build(tree, "27046144")
+    assert mod.main(["emu", "on"]) == 0
+    tree["null"].write_bytes(b"something else wrote this")
+    assert mod.main(["off"]) == 3
+    assert tree["null"].read_bytes() == b"something else wrote this"
+    assert mod.load_state() is not None
 
 
 def _steamvr_build(tree, build):

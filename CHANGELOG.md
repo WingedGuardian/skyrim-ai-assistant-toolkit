@@ -36,7 +36,8 @@
   `off` puts back what the test changed and leaves independent edits live (it no longer restores byte for byte, and
   exits 3 with the list when it cannot). SteamVR's own settings file is the exception: SteamVR rewrites it, so `off`
   always resets it and keeps the run's version in the journal. That rewrite no longer stops a launch or leaves VR
-  headless afterwards. A crash in the middle of a write no longer leaves a file that can never be restored, `off`
+  headless afterwards. When SteamVR updates itself during an emulator session (its build number changed), `off`
+  keeps SteamVR's new null-driver files, restores the rest and finishes, as in 4.3.2. A crash in the middle of a write no longer leaves a file that can never be restored, `off`
   finishes a restore that was itself interrupted, and it still puts VR back after a run lost its turn or the same
   owner queued again. The journal needs the toolkit's state folder and the game on local NTFS;
   `--park` and the emulator's `.sig` refuse when they are on different drives.
