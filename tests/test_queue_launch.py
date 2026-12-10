@@ -37,7 +37,7 @@ STARTS = {
     "steamvr-url": "start steam://rungameid/250820",
     "se-applaunch": "steam.exe -applaunch 489830",
     "gog-galaxy-rungame": r'"C:\Program Files (x86)\GOG Galaxy\GalaxyClient.exe" /command=runGame /gameId=1711230643 '
-                          r'/path="D:\GOG Games\Skyrim Anniversary Edition"',
+                          r'/path="D:\Games\Skyrim Anniversary Edition"',
     "gog-galaxy-id-first": "GalaxyClient.exe /gameId=1711230643 /command=runGame",
     "gog-galaxy-ae-upgrade-id": "GalaxyClient.exe /command=runGame /gameId=1162721350",
     "gog-galaxy-via-start": r'start "" "C:\Program Files (x86)\GOG Galaxy\GalaxyClient.exe" /command=runGame /gameId=1711230643',

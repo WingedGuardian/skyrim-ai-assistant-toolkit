@@ -154,8 +154,8 @@ read against; the one behaviour that did change is the Papyrus `call` rule below
 for your runtime current before updating DevBench:** DevBench 1.19+ is built on CommonLibSSE-NG 8.3.0 and
 needs a current Address Library. SE 1.5.97 uses `version-1-5-97-0.bin` and AE 1.6+ uses
 `versionlib-<game version>.bin` (e.g. `versionlib-1-7-104-0.bin`), both from "Address Library for SKSE
-Plugins" (Nexus 32444). VR uses "VR Address Library for SKSEVR" (`version-1-4-15-0.csv`). The newest VR
-Address Library seen when this was written is **0.279.0**;
+Plugins" (Nexus 32444). VR uses "VR Address Library for SKSEVR" (`version-1-4-15-0.csv`).
+The newest VR Address Library seen when this was written is **0.279.0**;
 a stale Address Library is the usual reason an SKSE plugin fails to load.
 **Console capture:** 1.19 fixed capture when the output buffer is empty (#96) and 1.24 changed how
 console output is captured (#117). 1.28 (#130) makes `console exec` with `capture:true` return the
