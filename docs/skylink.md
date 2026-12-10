@@ -12,7 +12,7 @@ The toolkit recommends it but does not bundle or install it. Like DevBench it is
 | Game | Mod | Notes |
 |---|---|---|
 | Skyrim VR | **SkyLink AI VR**, Nexus mod 195413 (a separate port) | VR 1.2.3 checked in a running VR game (2026-11-15): connection, the safety check, player, quests, followers, weather and the character blueprint all answered, and a weather write landed and was put back |
-| Skyrim SE / AE | **SkyLink AI**, Nexus mod 175682 | SE 1.5.97, AE 1.6.1130–1.6.1170 and 1.7.104 with the matching SKSE, per its mod page; not yet checked by the toolkit in a running SE/AE game; not VR |
+| Skyrim SE / AE | **SkyLink AI**, Nexus mod 175682 | SE 1.5.97, AE 1.6.1130–1.6.1170 and 1.7.104 with the matching SKSE (its mod page); not VR |
 
 The SE/AE build does not load on VR, and the two have their own update pages: an update to one is not an
 update to the other. Both need the **.NET 10 Runtime** (system software: install it yourself) and the current
