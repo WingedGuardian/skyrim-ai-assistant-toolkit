@@ -9828,24 +9828,31 @@ _R432_REVIEW2 = [
      _DBT + "test_launch_refuses_a_session_whose_database_was_already_handled", "launch-is-the-choke-point"),
     ("tools/vr-headless.py", "    if not before:\n        return frozenset()", "    if False:\n        return frozenset()",
      "tests/test_vr_headless.py::test_off_does_not_depend_on_finding_steamvr_when_no_build_was_recorded", "no-build-no-paths"),
-    ("tools/vr-headless.py", '                     if not e.get("controls") and os.path.normcase(e["path"]) != controls)',
-     '                     if os.path.normcase(e["path"]) != controls)',
+    ("tools/vr-headless.py", '    return frozenset(e["path"] for e in emu_entries(st) if not e.get("controls"))',
+     '    return frozenset(e["path"] for e in emu_entries(st))',
      "tests/test_vr_headless.py::test_a_pre_journal_session_keeps_only_steamvrs_own_files_after_an_update",
      "controls-not-steamvrs"),
-    # 4.5.0 (user 2026-12-10): on the journal path the controls file is known by its path, and only SteamVR's own
-    # files are kept after its update; a clash anywhere else still fails the restore.
-    ("tools/vr-headless.py", '                     if not e.get("controls") and os.path.normcase(e["path"]) != controls)',
-     '                     if not e.get("controls"))',
-     "tests/test_vr_headless.py::test_a_changed_controls_file_goes_back_even_after_a_steamvr_update",
-     "r450-journal-controls-not-steamvrs"),
-    ("tools/vr-headless.py", '    return [f"{path}: {reason}" for path, reason in result["conflicts"].items() if path not in updated]',
+    # 4.5.0 (user 2026-12-10): a clash on the journal path is SteamVR's update only when every clause of steamvr_kept
+    # holds; one twin per clause.
+    ("tools/vr-headless.py", '    return [f"{path}: {reason}" for path, reason in result["conflicts"].items() if path not in kept]',
      '    return [f"{path}: {reason}" for path, reason in result["conflicts"].items()]',
      "tests/test_vr_headless.py::test_a_steamvr_update_during_the_session_is_kept_not_downgraded",
      "r450-steamvr-update-finishes"),
-    ("tools/vr-headless.py", '    updated = steamvr_updated(st) if key == "emu_context" else frozenset()',
-     '    updated = frozenset(e["path"] for e in emu_entries(st))',
+    ("tools/vr-headless.py", '    if not steamvr_updated(st):\n        return []', '    if False:\n        return []',
      "tests/test_vr_headless.py::test_a_changed_null_driver_without_a_steamvr_update_still_fails",
      "r450-kept-only-after-a-real-update"),
+    ("tools/vr-headless.py", '            e["steamvr"] = os.path.normcase(e["path"]) in theirs',
+     '            e["steamvr"] = True',
+     "tests/test_vr_headless.py::test_a_changed_controls_file_goes_back_even_after_a_steamvr_update",
+     "r450-controls-never-steamvrs"),
+    ("tools/vr-headless.py", '        if not context.journal.entry(Path(path), "publication").exists():\n            continue',
+     '        if False:\n            continue',
+     "tests/test_vr_headless.py::test_an_unverified_swap_goes_back_to_stock_even_after_an_update",
+     "r450-kept-needs-the-swap-proved"),
+    ("tools/vr-headless.py", '        if live is None or live.get("sha256") in rows[path]:\n            continue',
+     '        if live is None:\n            continue',
+     "tests/test_vr_headless.py::test_a_clash_on_the_tests_own_driver_is_not_steamvrs_update",
+     "r450-kept-not-the-tests-own-bytes"),
 ]
 _R432_REVIEW2 += [
     (_AS, "            if i < len(values) and left > 0:", "            if i < len(values):",
@@ -9951,8 +9958,8 @@ _R432_EMU = [
      _VHT + "test_legacy_recovery_recognizes_only_verified_steamvr_updates[1]", "needs-an-update"),
     ("tools/vr-headless.py", "    if not now or before == now:\n", "    if before == now:\n",
      _VHT + "test_legacy_recovery_recognizes_only_verified_steamvr_updates[None]", "unreadable-build-is-no-update"),
-    ("tools/vr-headless.py", '    return frozenset(e["path"] for e in emu_entries(st)\n',
-     '    return frozenset(e["path"] for e in emu_entries(st) + st.get("files", [])\n',
+    ("tools/vr-headless.py", '    return frozenset(e["path"] for e in emu_entries(st) if not e.get("controls"))\n',
+     '    return frozenset(e["path"] for e in emu_entries(st) + st.get("files", []))\n',
      _VHT + "test_legacy_recovery_recognizes_only_verified_steamvr_updates[2]", "only-emulator-files"),
 ]
 _DBG = "tools/skyrimnet_db_guard.py"

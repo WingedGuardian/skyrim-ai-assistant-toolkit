@@ -749,10 +749,7 @@ def steamvr_updated(st) -> frozenset:
         now = None                                 # "no update" is the safe answer; `off` must still restore
     if not now or before == now:
         return frozenset()
-    # The Devkit controls file is ours, never SteamVR's: a 4.4.x entry flags it, a journal entry is known by its path.
-    controls = os.path.normcase(str(devkit_controls()))
-    return frozenset(e["path"] for e in emu_entries(st)
-                     if not e.get("controls") and os.path.normcase(e["path"]) != controls)
+    return frozenset(e["path"] for e in emu_entries(st) if not e.get("controls"))
 
 
 def restore_entries(entries, steamvr_update=frozenset()) -> list:
@@ -851,14 +848,37 @@ def restore_context(st, key, entries):
     result = context.restore(restore_authority(context, owner))
     if result["preserved"]:
         print("  kept independent changes live: " + ", ".join(result["preserved"]))
-    # SteamVR updated itself during the session (its build id changed since `emu on`) and replaced its own null-driver
-    # files: those are kept, as in 4.3.2, and are not a failed restore that holds the turn (4.5.0 review, user
-    # 2026-12-10). The journal keeps its conflict receipt; anything else that clashes still fails.
-    updated = steamvr_updated(st) if key == "emu_context" else frozenset()
-    kept = sorted(p for p in result["conflicts"] if p in updated)
+    kept = steamvr_kept(st, context, result["conflicts"]) if key == "emu_context" else []
     if kept:
+        context.journal.record("steamvr-update", {"before": st.get("emu_steamvr_build"), "kept": kept})
         print("  kept SteamVR's own update of: " + ", ".join(kept))
-    return [f"{path}: {reason}" for path, reason in result["conflicts"].items() if path not in updated]
+    return [f"{path}: {reason}" for path, reason in result["conflicts"].items() if path not in kept]
+
+
+def steamvr_kept(st, context, conflicts) -> list:
+    """The emulator files whose restore clash is SteamVR's own update, kept as in 4.3.2 so `off` finishes instead of
+    holding the turn (user 2026-12-10). All of it must hold, or the clash stays a failed restore:
+    SteamVR's build id changed since `emu on` (a changed file alone is no evidence, review of f3ae63a); `emu on` tagged
+    the file as SteamVR's (never the Devkit controls file); the journal proves the test's swap happened; and the live
+    file is neither the test's version nor the original."""
+    if not steamvr_updated(st):
+        return []
+    steamvr = {e["path"] for e in emu_entries(st) if e.get("steamvr")}
+    rows = {str(target): hashes for target, hashes in context.journal.rows.items()}
+    kept = []
+    for path in conflicts:
+        if path not in steamvr or path not in rows:
+            continue
+        if not context.journal.entry(Path(path), "publication").exists():
+            continue                               # no proof the swap happened: an interrupted or foreign write
+        try:
+            live, _ = context.backend.capture(Path(path))
+        except (OSError, ValueError):
+            continue
+        if live is None or live.get("sha256") in rows[path]:
+            continue                               # gone, or still the test's/original bytes: not an update
+        kept.append(path)
+    return sorted(kept)
 
 
 def owned_running(st) -> list:
@@ -1295,6 +1315,9 @@ def cmd_emu(arg) -> int:
             operations[controls] = lambda data, _captured: mouse_look_off(data)
         context, baseline, payloads = VrTestContext.capture(state_dir(), CLAIM_OWNER, operations, files.values(), authority)
         entries = context_entries(context)
+        theirs = {os.path.normcase(str(target)) for target in operations if target != controls}
+        for e in entries:                          # SteamVR's own files, which its update may replace (never controls)
+            e["steamvr"] = os.path.normcase(e["path"]) in theirs
         st["emu"] = entries
         st["emu_context"] = context.record
         st["emu_steamvr_build"] = steamvr_build(p["steamvr"])

@@ -62,6 +62,8 @@ CI_ONLY = {
     "tests/test_housekeep_rules.py",
     "tests/test_setup_agent.py",          # full setup runs in independent installed fixtures
     "tests/test_setup_paths.py",
+    "tests/test_review_v4_opus_tools.py",  # full setup.sh runs too; it hangs on this dev machine since v4.4.4 or
+                                          # earlier (a local shim loop, under investigation); CI runs it every push
 }
 # changed path prefix -> extra test files (a changed test file always runs itself)
 PATH_TESTS = {

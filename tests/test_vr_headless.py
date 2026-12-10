@@ -393,6 +393,28 @@ def test_a_steamvr_update_during_the_session_is_kept_not_downgraded(tree, capsys
     assert mod.load_state() is None, "the session must close, not hold the turn"
 
 
+def test_a_clash_on_the_tests_own_driver_is_not_steamvrs_update(tree, monkeypatch):
+    """SteamVR's build moved, but the driver file still holds the test's emulator DLL and its restore fails for another
+    reason (a locked file): that is no update to keep, so `off` fails and keeps the state."""
+    mod = tree["mod"]
+    mod.main(["on"])
+    fetch_package(tree)
+    _steamvr_build(tree, "1")
+    assert mod.main(["emu", "on"]) == 0
+    assert tree["null"].read_bytes() == EMU_DLL
+    _steamvr_build(tree, "2")
+    from modding_harness.test_context import Journal
+    real = Journal.restore_one
+
+    def locked(journal, target, *a, **k):
+        if Path(target) == Path(tree["null"]):
+            raise OSError("the file is in use")
+        return real(journal, target, *a, **k)
+    monkeypatch.setattr(Journal, "restore_one", locked)
+    assert mod.main(["off"]) == 3
+    assert mod.load_state() is not None
+
+
 def test_a_changed_null_driver_without_a_steamvr_update_still_fails(tree, capsys):
     """Same change to the driver, but SteamVR's build id did not move: no evidence of an update, so the clash stays a
     failed restore and the state is kept (release review of f3ae63a: a changed file alone is no evidence)."""

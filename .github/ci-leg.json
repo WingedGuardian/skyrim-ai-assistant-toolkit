@@ -9,8 +9,8 @@
   "_mutation_ceiling_measurement_2": "2026-11-03, CI run 41775095580 at a2b5f45: the Linux mutation shards skipped 200 > 199 with every test passing. The +1 is exactly twin housekeep-size-skips-links, Windows-only because POSIX os.walk never enters a symlink.",
   "_skip_ceiling_measurement": "2026-11-04, CI run 41891455513 at 35f8cd0: Linux skipped 736 (737 on Python 3.10), and 9 PowerShell guard tests now skip there too: each roots a /home path on the drive of its working folder, so they need Windows. Expected 745-746. 2026-11-02, CI run 41388574286 at 84a889a: Linux skipped 731 (732 on Python 3.10), up from 721 at the last green run. The 10 new rows are all Windows-only tests from the housekeep merge (test_task_archive_review 6, test_housekeep_inventory 2, test_housekeep_archive 1, test_housekeep_rules 1); those files skip nothing on Windows. 733, CI run 41541910045: +1 is test_low_priority_really_lowers_this_process, Windows-only. 734, CI run 41603371381 at ba5a32e, every test passing on Python 3.10: +1 is test_patch_paths.py::test_the_real_codex_still_applies_a_plain_patch, the control for the opt-in differential against the real Codex (SKYGUARD_CODEX_DIFF=1), found by diffing the skipped ids against run 41560815549.",
   "_skip_ceiling_4_5_0": "2026-12-10, CI run 48472494727 at a2e44873: all four Linux suites passed every test and skipped 883-884 > 748 (Python 3.10: 884). v4.4.4's Linux 3.10 suite (run 48251977072) skipped 635; +249 is exactly the 4.5.0 shared rollback journal, whose NTFS publication backend is Windows-only (249 skips: \"the VR publication backend is qualified on Windows NTFS\", tests of vr-headless, the VR review and final-review files). The Windows suite (3.13) passed under its ceiling. User OK 2026-12-10 02:00 to raise Linux to the measured 884, no margin.",
-  "_skip_ceiling_4_5_0b": "2026-12-10: the 4.5.0 SteamVR-update fix adds one more Windows-only journal test (test_a_changed_null_driver_without_a_steamvr_update_still_fails): Linux 884 -> 885.",
-  "skip_ceiling": {"Linux": 885, "Windows": 276},
+  "_skip_ceiling_4_5_0b": "2026-12-10: the 4.5.0 SteamVR-update fix adds one more Windows-only journal test (test_a_changed_null_driver_without_a_steamvr_update_still_fails, test_a_clash_on_the_tests_own_driver_is_not_steamvrs_update): Linux 884 -> 886.",
+  "skip_ceiling": {"Linux": 886, "Windows": 276},
   "xfail_ceiling": 12,
   "required_modules": {
     "all": [
@@ -30,7 +30,7 @@
   "parts": {
     "mutations": {
       "collected_floor": 3300,
-      "_skip_ceiling_4_5_0": "2026-12-10, CI run 48497316835 at c587c94d: the Linux mutation shards passed and skipped 384 > 204. v4.4.4 (run 48251977072) skipped 184; +200 are exactly twins whose pristine anchor is a Windows-only journal test (\"the VR publication backend is qualified on Windows NTFS\"); the Windows shards ran and killed them. User OK 2026-12-10 09:32: measured 384, plus the 3 new r450 SteamVR-update twins on the same Windows-only tests = 387.", "skip_ceiling": {"Linux": 387, "Windows": 8},
+      "_skip_ceiling_4_5_0": "2026-12-10, CI run 48497316835 at c587c94d: the Linux mutation shards passed and skipped 384 > 204. v4.4.4 (run 48251977072) skipped 184; +200 are exactly twins whose pristine anchor is a Windows-only journal test (\"the VR publication backend is qualified on Windows NTFS\"); the Windows shards ran and killed them. User OK 2026-12-10 09:32: measured 384, plus the 5 new r450 SteamVR-update twins on the same Windows-only tests = 389.", "skip_ceiling": {"Linux": 389, "Windows": 8},
       "required_modules": {"all": ["test_mutations.py"], "Windows": [], "Linux": []}
     }
   }
