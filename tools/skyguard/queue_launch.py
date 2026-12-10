@@ -182,10 +182,7 @@ def _start_process_target(rest):
     if _name(target) in PROGRAMS:
         return target.strip("\"'")
     steam = STEAM_RE.search(target)
-    if steam:
-        return steam.group(0)
-    store = _store_start(target if _name(target) not in STORE_LAUNCHERS else " ".join(rest))
-    return store.group(0) if store else ""
+    return steam.group(0) if steam else ""
 
 
 def finding(req):
