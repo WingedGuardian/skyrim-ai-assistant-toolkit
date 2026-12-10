@@ -668,3 +668,41 @@ def test_a_hand_set_path_that_is_not_a_folder_is_not_kept(tmp_path):
                    encoding="utf-8")
     assert run_setup(game).returncode == 0
     assert re.search(r"(?m)^SKYRIM_MO2_MODS=''$", env.read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------- SE/AE store builds (parity audit 2026-12-09)
+
+def _loadorder_dir(game):
+    line = next(l for l in (game / "skyrim-paths.env").read_text(encoding="utf-8").splitlines()
+                if l.startswith("SKYRIM_LOADORDER_DIR="))
+    return line.split("=", 1)[1].strip("'\"").replace("\\", "/")
+
+
+@pytest.mark.parametrize("marker,folder", [
+    ("goggame-1711230643.info", "Skyrim Special Edition GOG"),
+    ("Galaxy64.dll", "Skyrim Special Edition GOG"),
+    ("EOSSDK-Win64-Shipping.dll", "Skyrim Special Edition EPIC"),
+    (None, "Skyrim Special Edition"),
+])
+def test_se_store_builds_get_their_own_folder(tmp_path, marker, folder):
+    """The GOG and Epic builds of SE/AE write under 'Skyrim Special Edition GOG' / '... EPIC' (SKSE64
+    SAVE_FOLDER_NAME); setup wrote the Steam name, so plugins.txt was looked for where it does not exist."""
+    from conftest import make_game
+    game = make_game(tmp_path, exe="SkyrimSE.exe")
+    if marker:
+        (game / marker).write_bytes(b"")
+    local = tmp_path / "Local"
+    local.mkdir()
+    r = run_setup(game, env_overrides={"LOCALAPPDATA": str(local)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _loadorder_dir(game).endswith("/" + folder), _loadorder_dir(game)
+
+
+def test_an_existing_store_folder_decides_when_no_store_file_is_present(tmp_path):
+    from conftest import make_game
+    game = make_game(tmp_path, exe="SkyrimSE.exe")
+    local = tmp_path / "Local"
+    (local / "Skyrim Special Edition EPIC").mkdir(parents=True)
+    r = run_setup(game, env_overrides={"LOCALAPPDATA": str(local)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _loadorder_dir(game).endswith("/Skyrim Special Edition EPIC"), _loadorder_dir(game)

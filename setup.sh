@@ -620,6 +620,24 @@ elif [ -d "$DOCUMENTS_DIR/My Games/Skyrim Special Edition" ] && [ ! -d "$DOCUMEN
 else
     SKYRIM_FOLDER="Skyrim VR"
 fi
+# The GOG and Epic builds of SE/AE write their settings, saves and load order under their own names (SKSE64's
+# SAVE_FOLDER_NAME, skse64_common/skse_version.h). Their install folders carry store files (GOG: goggame-*.info and
+# Galaxy64.dll; Epic: EOSSDK-Win64-Shipping.dll); without one, a store-named folder that exists while the Steam one
+# does not decides (parity audit 2026-12-09: the load-order tools read the Steam folder that does not exist).
+if [ "$SKYRIM_FOLDER" = "Skyrim Special Edition" ]; then
+    if compgen -G "$GAME_DIR/goggame-*.info" >/dev/null || [ -f "$GAME_DIR/Galaxy64.dll" ]; then
+        SKYRIM_FOLDER="Skyrim Special Edition GOG"
+    elif [ -f "$GAME_DIR/EOSSDK-Win64-Shipping.dll" ]; then
+        SKYRIM_FOLDER="Skyrim Special Edition EPIC"
+    else
+        for store_folder in "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC"; do
+            if [ -d "$LOCALAPPDATA_DIR/$store_folder" ] && [ ! -d "$LOCALAPPDATA_DIR/Skyrim Special Edition" ]; then
+                SKYRIM_FOLDER="$store_folder"
+                break
+            fi
+        done
+    fi
+fi
 CONFIG_DIR="$DOCUMENTS_DIR/My Games/$SKYRIM_FOLDER"
 DOCUMENTS_GAME_DIR="$CONFIG_DIR"       # stays here when MO2 profile INIs move CONFIG_DIR: the saves do not move
 LOADORDER_DIR="$LOCALAPPDATA_DIR/$SKYRIM_FOLDER"

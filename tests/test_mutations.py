@@ -9127,7 +9127,7 @@ _SU = [
     ('tools/agent-harness.py', '            os.environ.pop(name, None)', '            pass',
      'tests/test_update_check.py::test_the_harness_never_passes_an_inherited_pwd_to_what_it_starts',
      'su-harness-drops-inherited-pwd'),
-    ('tools/skyguard/update_check.py', '    if documents and Path(documents).name in ("Skyrim VR", "Skyrim Special Edition"):', '    if False:',
+    ('tools/skyguard/update_check.py', '    if documents and Path(documents).name in ("Skyrim VR", "Skyrim Special Edition", "Skyrim Special Edition GOG",', '    if False and ("Skyrim VR", "Skyrim Special Edition", "Skyrim Special Edition GOG",',
      'tests/test_update_check.py::test_the_settings_folder_name_is_the_one_setup_chose', 'su-folder-as-setup-chose'),
     ('tools/skyguard/hidden.py', 'FLAGS = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW if os.name == "nt" else 0',
      'FLAGS = 0x00000008 | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW if os.name == "nt" else 0',
@@ -13681,3 +13681,16 @@ MUTATIONS += [pytest.param("tools/skyrim-launch.py", anchor, replacement, _SL + 
     ("        listed = bool(files or game_files)", "        listed = True",
      "test_hold_without_files_does_not_name_a_restore", "declined-restore-only-with-files"),
 ]]
+
+# Parity audit 2026-12-09: setup names the GOG / Epic SE/AE folders.
+MUTATIONS += [
+    pytest.param("setup.sh", '        SKYRIM_FOLDER="Skyrim Special Edition GOG"\n    elif', '        :\n    elif',
+                 "tests/test_setup_paths.py::test_se_store_builds_get_their_own_folder",
+                 id="parity-setup-gog-folder"),
+    pytest.param("setup.sh", '        SKYRIM_FOLDER="Skyrim Special Edition EPIC"\n    else', '        :\n    else',
+                 "tests/test_setup_paths.py::test_se_store_builds_get_their_own_folder",
+                 id="parity-setup-epic-folder"),
+    pytest.param("tools/skyguard/update_check.py", '"Skyrim Special Edition GOG",', '"",',
+                 "tests/test_update_check.py::test_render_config_keeps_a_store_folder",
+                 id="parity-update-store-folder"),
+]

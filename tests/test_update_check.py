@@ -247,6 +247,25 @@ def test_the_settings_folder_name_is_the_one_setup_chose(monkeypatch, tmp_path):
     assert update_check.render_config(tmp_path)["skyrim_folder"] == "Skyrim Special Edition"
 
 
+def test_render_config_keeps_a_store_folder(monkeypatch, tmp_path):
+    """Parity audit 2026-12-09: a GOG or Epic SE/AE install's settings folder is 'Skyrim Special Edition GOG' / 'EPIC';
+    the updater turned it back into the Steam name when re-rendering the hook config."""
+    from skyguard import paths
+
+    class Cfg:
+        malformed = False
+
+        def first(self, key):
+            return {"SKYRIM_CONFIG_DIR": (tmp_path / "Docs/My Games/Skyrim Special Edition GOG").as_posix(),
+                    "SKYRIM_LOADORDER_DIR": (tmp_path / "Local/Skyrim Special Edition GOG").as_posix(),
+                    "SKYRIM_DOCUMENTS_DIR": (tmp_path / "Docs/My Games/Skyrim Special Edition GOG").as_posix(),
+                    "SKYRIM_GAME_ROOT": tmp_path.as_posix()}.get(key, "")
+    (tmp_path / "SkyrimSE.exe").write_bytes(b"")
+    monkeypatch.setattr(paths, "read_install", lambda root, env: Cfg())
+    monkeypatch.setattr(update_check, "_bash", lambda: "C:/Program Files/Git/bin/bash.exe")
+    assert update_check.render_config(tmp_path)["skyrim_folder"] == "Skyrim Special Edition GOG"
+
+
 def test_the_note_is_shown_once_per_version_from_the_cache(tmp_path):
     root = install(tmp_path)
     release.check(root, update_check.PROFILE, GitHub(), force=True, environ={})
