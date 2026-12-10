@@ -70,6 +70,9 @@
   and snapshot tools.
 - **Agent instructions:** start the game only through the launch queue (Skyrim VR: `vr-headless --queue`; SE/AE:
   `skyrim-launch.py --queue`), with your approval for each launch.
+- **Mod-update check knows SE vs AE:** a DLL must be built for this runtime, and on SE/AE for this game version
+  (1.5.97 or 1.6/1.7) with the matching Address Library, unless it is version-independent; a missing build is
+  `NO-RUNTIME-BUILD` (VR keeps `NO-VR-BUILD`).
 - **GOG and Epic copies of SE/AE:** setup now writes their own settings and load-order folders ("Skyrim Special
   Edition GOG" / "... EPIC", the names SKSE64 uses) instead of the Steam folder, so the load-order tools find
   `plugins.txt`. It tells them apart by the store's files in the game folder, or by which folder exists.
