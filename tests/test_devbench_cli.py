@@ -201,6 +201,9 @@ def test_dead_port_is_distinguishable_from_a_hang():
         sock.close()
     assert r.returncode == 1
     assert "no response" in (r.stdout + r.stderr).lower()
+    # Both runtimes get a route to a running game, not only VR.
+    assert "tools/vr-headless.sh" in r.stderr and "tools/skyrim-launch.py run --owner NAME --queue" in r.stderr
+    assert "skse64.log" in r.stderr
 
 
 # ----------------------------------------------------------- HTTP semantics
