@@ -1,18 +1,18 @@
-# SkyLink AI (optional)
+# SkyLink AI (recommended)
 
 SkyLink AI is an SKSE plugin plus a local MCP server that gives your agent about 90 live tools inside the
 running game: quests (stages, aliases, variables), followers, inventory, the player's build, weather, nearby
 NPCs, and its own "is it safe to act now" check. It complements DevBench: DevBench is the toolkit's test bench
 (console with output, Papyrus calls, scenarios, frame timing); SkyLink is a ready-made help desk.
 
-The toolkit does not bundle or install it. Like DevBench it is a **mod**: install it with your own mod manager.
+The toolkit recommends it but does not bundle or install it. Like DevBench it is a **mod**: install it with your own mod manager.
 
 ## Which build
 
 | Game | Mod | Notes |
 |---|---|---|
-| Skyrim VR | **SkyLink AI VR**, Nexus mod 195413 (a separate port) | VR 1.2.3 checked here: the plugin loads (`sksevr.log`) and the server lists 91 tools; its tools have **not yet been used in a running game**, and its own guide says this version is untested in game |
-| Skyrim SE / AE | **SkyLink AI**, Nexus mod 175682 | SE 1.5.97, AE 1.6.1130–1.6.1170 and 1.7.104 with the matching SKSE; not VR |
+| Skyrim VR | **SkyLink AI VR**, Nexus mod 195413 (a separate port) | VR 1.2.3 checked in a running VR game (2026-11-15): connection, the safety check, player, quests, followers, weather and the character blueprint all answered, and a weather write landed and was put back |
+| Skyrim SE / AE | **SkyLink AI**, Nexus mod 175682 | SE 1.5.97, AE 1.6.1130–1.6.1170 and 1.7.104 with the matching SKSE, per its mod page; not yet checked by the toolkit in a running SE/AE game; not VR |
 
 The SE/AE build does not load on VR, and the two have their own update pages: an update to one is not an
 update to the other. Both need the **.NET 10 Runtime** (system software: install it yourself) and the current
@@ -60,8 +60,10 @@ check the names your version lists before relying on the list.
 
 ## Using it with the toolkit
 
-- For the live half of a quest diagnosis (stage, running, objectives), its quest tools are an alternative to
-  DevBench; the `quest-doctor` skill itself uses DevBench.
+- For the live half of a quest diagnosis (stage, running, objectives) the `quest-doctor` skill uses DevBench, and,
+  when SkyLink is registered, its quest stage, alias and variable reads.
 - `game_snapshot.py` takes its snapshots from DevBench; SkyLink's `get_character_blueprint` is a second source.
+- Its reads refuse while any menu or message box is open ("Queries require unpaused gameplay in a save-eligible
+  state"): after a load, answer the mod prompts first (`bash tools/devbench-cli.sh safe` names what blocks).
 - Read before you write, check the result after, and never blindly repeat a write that timed out: the mod's
   own guide warns that a queued write can still run later.

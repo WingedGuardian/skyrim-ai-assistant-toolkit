@@ -58,6 +58,9 @@ let them choose. They are mods: the user installs them with their own mod manage
 | SkyLink (VR: Nexus 195413; SE/AE: Nexus 175682) | SE, AE, VR | Equipment and inventory reads that What's here uses for gear context when already connected. SkyLink for SE/AE 1.5+ can also install, clean and sort plugins; the toolkit's guard refuses those tools (S-MCP-WRITE). |
 | What Am I Looking At (Nexus 199906) | SE, AE only | Crosshair pick on flat Skyrim; a complement while ToolkitProbe is experimental there. |
 
+SkyLink, once the user has installed it: register its MCP server for this folder only as `docs/skylink.md` shows,
+ask whether to turn off its save and load tools, and leave the .NET 10 Runtime to them.
+
 Say plainly that each is optional and what it costs (another SKSE plugin in the load order). Record what the
 user chose in `KNOWLEDGEBASE.local.md` under `## My preferences`, so the next session does not ask again.
 
