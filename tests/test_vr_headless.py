@@ -285,8 +285,13 @@ def test_a_failure_midway_restores_both_files(tree, monkeypatch, capsys):
     from modding_harness.test_context import Journal
     real = Journal.publish
 
+    calls = []
+
     def failing(journal, dst, data, backend, baseline):
-        if dst == tree["settings"]:
+        # The SECOND publication fails, so the first one has really changed a file: failing the first one proved
+        # nothing (there was nothing to undo), and the restore twin survived (4.5.0 CI).
+        calls.append(dst)
+        if len(calls) == 2:
             raise OSError("the file is in use")
         return real(journal, dst, data, backend, baseline)
 
@@ -294,6 +299,7 @@ def test_a_failure_midway_restores_both_files(tree, monkeypatch, capsys):
     rc = mod.main(["on"])
     err = capsys.readouterr().err
     assert rc == 2 and "every file was restored and verified" in err, err
+    assert len(calls) == 2, calls
     assert snapshot(tree) == before
     assert not (tree["tmp"] / "state" / "state.json").exists()
 
@@ -1305,6 +1311,33 @@ def test_a_changed_controls_file_goes_back_even_after_a_steamvr_update(tree):
     assert mod.main(["off"]) == 3
     assert tree["controls"].read_bytes() == b"turn_speed 1\r\nmouse_enabled 1\r\n"
 
+
+
+def test_emu_controls_go_back_after_a_steamvr_update(tree):
+    """Review F10, with no independent edit: `emu on` changed the Devkit controls file, SteamVR updated meanwhile,
+    and `off` still puts the controls file back (only the null-driver files are SteamVR's to keep)."""
+    mod = tree["mod"]
+    before = tree["controls"].read_bytes()
+    tree["controls"].unlink()                                       # absent at `on`: `emu on` records it itself
+    mod.main(["on"])
+    tree["controls"].write_bytes(before)
+    fetch_package(tree)
+    _steamvr_build(tree, "1")
+    assert mod.main(["emu", "on"]) == 0
+    assert tree["controls"].read_bytes() != before, "emu on did not change the controls file; the test proves nothing"
+    _steamvr_build(tree, "2")
+    assert mod.main(["off"]) == 0
+    assert tree["controls"].read_bytes() == before
+
+
+def test_a_pre_journal_session_keeps_only_steamvrs_own_files_after_an_update(tree, monkeypatch):
+    """A session recorded before the rollback journal (4.4.x state: no test_context) restores through
+    steamvr_updated: after a SteamVR update only the null-driver files are SteamVR's to keep, never the Devkit
+    controls file (review F10)."""
+    mod = tree["mod"]
+    st = {"emu_steamvr_build": "1", "emu": [{"path": "driver_null.dll"}, {"path": "controls.txt", "controls": True}]}
+    monkeypatch.setattr(mod, "steamvr_build", lambda _steamvr: "2")
+    assert mod.steamvr_updated(st) == frozenset({"driver_null.dll"})
 
 # --------------------------------------------------------------------------- shared claims (tools/shared_claims.py)
 

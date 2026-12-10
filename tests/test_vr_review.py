@@ -1,4 +1,6 @@
 """Task 7 P3/A1: retained synthetic probes, with no native calls."""
+import traceback
+
 import pytest
 
 from test_vr_headless import tree, world, proc, launch_session, load, VALVE_BYTES
@@ -50,16 +52,22 @@ def test_managed_run_keeps_files_when_ownership_refusal_is_followed_by_a_missed_
     foreign = proc(27, "vrmonitor", str(tree["vr"] / "bin" / "vrmonitor.exe"))
     world.isolated = refusal != "boundary"
     read = world.read
+    seen = [0]
     def race():
         found = read()
-        if refusal == "ancestry" and world.reads == 2:
+        # Count the launch's own reads only: the queue turn's idle check (game_idle) reads the process list too, and
+        # counting it moved the simulated missed read off the launch (4.5.0 CI).
+        if any(f.name == "game_idle" for f in traceback.extract_stack()):
+            return found
+        seen[0] += 1
+        if refusal == "ancestry" and seen[0] == 2:
             # A live process of unproved ancestry: in every later read and in the census, so only the ownership
             # proof can refuse it (one that is gone again by the census is proved exited and ignored).
             world.procs.append(foreign)
             return found + [foreign]
         if refusal == "census":
-            return found + ([foreign] if world.reads == 2 else [])
-        return [p for p in found if p["ProcessName"] not in mod.VR_NAMES] if world.reads > 3 else found
+            return found + ([foreign] if seen[0] == 2 else [])
+        return [p for p in found if p["ProcessName"] not in mod.VR_NAMES] if seen[0] > 3 else found
     monkeypatch.setattr(mod, "read_processes", race)
     if refusal == "census":
         def unknown():

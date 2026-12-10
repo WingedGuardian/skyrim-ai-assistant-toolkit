@@ -9830,7 +9830,8 @@ _R432_REVIEW2 = [
      "tests/test_vr_headless.py::test_off_does_not_depend_on_finding_steamvr_when_no_build_was_recorded", "no-build-no-paths"),
     ("tools/vr-headless.py", '    return frozenset(e["path"] for e in emu_entries(st) if not e.get("controls"))',
      '    return frozenset(e["path"] for e in emu_entries(st))',
-     "tests/test_vr_headless.py::test_a_changed_controls_file_goes_back_even_after_a_steamvr_update", "controls-not-steamvrs"),
+     "tests/test_vr_headless.py::test_a_pre_journal_session_keeps_only_steamvrs_own_files_after_an_update",
+     "controls-not-steamvrs"),
 ]
 _R432_REVIEW2 += [
     (_AS, "            if i < len(values) and left > 0:", "            if i < len(values):",

@@ -113,7 +113,8 @@ STAYS = {
     # Priced (guard3): a -Command string with its own variables is code the parser read, not a variable's text.
     "pwsh-command-with-its-own-variables": ('P="<I>"; powershell -NoProfile -Command "Get-Item \'$P/x.dll\'; $v = 1"',
                                             "Bash"),
-    "start-process-of-a-literal-path": ('$g = "<IB>"; Start-Process -FilePath "$g' + BS + 'sksevr_loader.exe" '
+    # Not a game program: starting sksevr_loader.exe is a launch outside the queue (S-LAUNCH-OUTSIDE-QUEUE, 4.5.0).
+    "start-process-of-a-literal-path": ('$g = "<IB>"; Start-Process -FilePath "$g' + BS + 'SSEEdit.exe" '
                                         '-WorkingDirectory $g', "PowerShell"),
     "eval-of-a-literal-beside-data": ('c="echo hi"; eval "$c"; ls "<I>/Data"', "Bash"),
 }

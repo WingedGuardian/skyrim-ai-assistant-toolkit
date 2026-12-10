@@ -1,4 +1,5 @@
 """Release-review P1/P2/P3/P4: synthetic ownership, plus a real disposable Python child."""
+import traceback
 import ctypes
 import os
 import subprocess
@@ -106,10 +107,15 @@ def test_launcher_exiting_between_snapshots_is_not_a_refusal(tree, world, monkey
     mod = tree["mod"]
     mod.cmd_on()
     read = world.read
+    seen = [0]
     def race():
         found = read()
+        # The queue turn's idle check (game_idle) reads the process list too; count only the launch's reads (4.5.0 CI).
+        if any(f.name == "game_idle" for f in traceback.extract_stack()):
+            return found
+        seen[0] += 1
         # Visible to Get-Process, already gone in CIM and the confirming re-read.
-        if world.reads == 3:
+        if seen[0] == 3:
             return found + [proc(90, "vrstartup", str(tree["vr"] / "bin/win64/vrstartup.exe"))]
         return found
     world.roots_visible = False
