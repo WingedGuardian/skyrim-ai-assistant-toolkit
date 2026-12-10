@@ -40,9 +40,12 @@ A holder keeps its claim alive with `touch` (or a repeated `claim`); `check` onl
     python tools/shared_claims.py [--ledger FILE] seal --owner NAME      (a test's files, just before launch)
     python tools/shared_claims.py [--ledger FILE] restore --owner NAME   (after the game closed; see TEST FILES)
 
-Which ledger: --ledger, else $SHARED_CLAIMS_LEDGER, else the `ledger = PATH` line of the machine-local
-<toolkit>/.claude/shared-claims.conf (a relative PATH is taken from the toolkit folder), else
-<toolkit>/.claude/shared-claims.json. Lock: $SHARED_CLAIMS_LOCK, else the ledger with its suffix replaced by
+Which ledger: --ledger when given. Otherwise, on a machine with a launch-ledger pin
+(%LOCALAPPDATA%/modding-agent-harness/shared-claims/machine-ledger.json), the pinned ledger for claim, check,
+touch, release, release-stale, status, queue, seal, restore and the queue's own writes (enqueue, take_turn,
+dequeue and bind-play REFUSE any other ledger there). Without a pin: $SHARED_CLAIMS_LEDGER, else the
+`ledger = PATH` line of the machine-local <toolkit>/.claude/shared-claims.conf (a relative PATH is taken from the
+toolkit folder), else <toolkit>/.claude/shared-claims.json. Lock: $SHARED_CLAIMS_LOCK, else the ledger with its suffix replaced by
 `.gateway.lock` (one lock for every cooperating writer of the file).
 Exit codes: 0 ok, 3 refused (the JSON on stdout says why), 2 usage, unreadable ledger or unknown state.
 """
@@ -247,8 +250,9 @@ def write_ledger_path(explicit=None) -> Path:
     is refused, whichever way it was chosen
     (--ledger, $SHARED_CLAIMS_LEDGER, a conf file, or a second checkout's own default): a private ledger gives a
     caller a turn while the real queue shows the game free (MEASURED 2026-12-03: X4 runs had used a second ledger
-    since 2026-11-16). Slot claims and reads may still name any ledger (gateway and its tests claim slots in their
-    own ledgers). No pin file: unchanged behaviour (other machines)."""
+    since 2026-11-16). Slot claims and reads may still name any ledger EXPLICITLY (path=/--ledger: the gateway and
+    tests claim slots in their own ledgers); without one, they too use the pinned ledger (_queue_ledger). No pin
+    file: unchanged behaviour (other machines)."""
     ledger = ledger_path(explicit)
     pin = machine_pin_path()
     if not pin.exists():

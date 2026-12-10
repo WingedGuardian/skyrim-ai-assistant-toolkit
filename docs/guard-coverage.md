@@ -127,8 +127,9 @@ Ranked by what an agent can do through the route, the uncovered routes to close 
 
 ## Game starts go through the launch queue (2026-12-09): S-LAUNCH-OUTSIDE-QUEUE
 
-Every start of Skyrim goes through `bash tools/vr-headless.sh run ... --queue`, which waits for a turn in the shared
-launch queue and backs up what the test changes (user ruling 2026-12-09). The instruction files say so; this rule is
+Every agent start of Skyrim goes through the shared launch queue: Skyrim VR with `python tools/vr-headless.py run ...
+--queue`, Skyrim SE/AE with `python tools/skyrim-launch.py run --owner NAME --queue`. Both wait for a turn and back
+up what the test changes (user rulings 2026-12-09). The instruction files say so; this rule is
 the NARROW backstop: it refuses a shell command that itself STARTS Skyrim VR / SE, an SKSE loader or SteamVR (a Steam
 `rungameid`/`-applaunch` for 611670, 489830, 72850 or 250820; the program in command position or handed to `start`,
 `cmd /c`, `Start-Process` (its `-FilePath` or first positional argument), `Invoke-Item` or `&`; also inside `bash -c`
@@ -138,10 +139,10 @@ shell command on this machine: 7 of 60,741 Skyrim-project commands refused, all 
 or the SKSE loader; 0 of 45,276 in other projects except VaM (10 of 1,120, real SteamVR starts; this guard is not
 installed there). Known limits (4.5.0 review A-L2), each a start this rule does not see: a script file that starts the
 game when run (`python runner.py`), a path held in a variable, `python -c` with `os.startfile`/`Popen`, a single `&`
-background start (`sleep 1 & ./sksevr_loader.exe`), the text inside `cmd /c "..."`, a bash heredoc body (`$(...)` and backticks are judged, also inside double quotes), `explorer.exe ...SkyrimVR.exe` and `rundll32 url.dll,FileProtocolHandler
-steam://...`. vr-headless's own held-turn check covers its route, and the instructions name the queue as the only way.
-The refusal names a route that works per runtime: Skyrim VR through `vr-headless --queue`; SE/AE (no OpenVR path) or a
-user's play session: the user starts the game. Fail open with an audit line (`tools/skyguard/queue_launch.py`), like
+background start (`sleep 1 & ./sksevr_loader.exe`), the text inside `cmd /c "..."`, a bash heredoc or PowerShell here-string body (none of its text is judged, not even a `$(...)` in it), a process substitution `<(...)`, a program named by a substitution (`& $(Join-Path $g SkyrimVR.exe)`), `explorer.exe ...SkyrimVR.exe` and `rundll32 url.dll,FileProtocolHandler
+steam://...`. A `$(...)` substitution (and a bash backtick pair), also inside double quotes, IS judged as a command of its own; in PowerShell a backtick is an escape. The launchers' own held-turn checks cover their routes, and the instructions name the queue as the only way.
+The refusal names a route that works per runtime: Skyrim VR through `vr-headless.py run ... --queue`, SE/AE through
+`skyrim-launch.py run ... --queue`; a user's own play session is started by the user (`shared_claims.py bind-play`). Fail open with an audit line (`tools/skyguard/queue_launch.py`), like
 the rule below. OpenCode reaches both 2026-12-09 rules through the same portable engine (no OpenCode-specific test
 yet); Antigravity gets the instructions only, no guard.
 

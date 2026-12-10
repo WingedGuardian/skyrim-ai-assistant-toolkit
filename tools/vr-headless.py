@@ -2099,9 +2099,9 @@ def main(argv) -> int:
                         if "--emu" in flags and desktop == "background" and not (load_state() or {}).get("emu"):
                             # `run --desktop background --emu` refuses until the driver is in place (it needs Steam
                             # closed, the background desktop needs it open): name those steps first (round-2 N7).
-                            again = ("close Steam, `bash tools/vr-headless.sh on --owner {0}` and `bash tools/"
+                            again = ("close Steam, `bash tools/vr-headless.sh on{2} --owner {0}` and `bash tools/"
                                      "vr-headless.sh emu on --owner {0}`, open Steam, then `bash tools/vr-headless.sh "
-                                     "{1}`".format(CLAIM_OWNER, again))
+                                     "{1}`".format(CLAIM_OWNER, again, " --park" if "--park" in flags else ""))
                         else:
                             again = "run `bash tools/vr-headless.sh {}`".format(again)
                         release = "release each slot: python tools/shared_claims.py release SLOT --owner {}".format(

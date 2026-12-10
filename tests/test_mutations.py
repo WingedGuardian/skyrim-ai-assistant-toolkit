@@ -9203,7 +9203,7 @@ _QL = [
      '    if False:\n',
      'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[steam-url]',
      'rule-S-LAUNCH-OUTSIDE-QUEUE-steam'),
-    ('tools/skyguard/queue_launch.py', '            return _judge(_unquote(" ".join(rest[1:])))\n', '            return ""\n',
+    ('tools/skyguard/queue_launch.py', '            return _judge(_unquote(" ".join(rest[1:])), _name(words[i]) in ("pwsh", "powershell"))\n', '            return ""\n',
      'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[bash-c]',
      'rule-S-LAUNCH-OUTSIDE-QUEUE-shell-wrapper'),
     ('tools/skyguard/queue_launch.py', '                return ""                                    # a string value: data, never run\n',
@@ -9225,12 +9225,15 @@ _QL.append(('tools/skyguard/queue_launch.py', 'BRACED_VAR_RE = re.compile(r"""\\
 _QL.append(('tools/skyguard/queue_launch.py', 'BRACED_VAR_RE = re.compile(r"""\\$\\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*[^}\\s;|&\'"`$(){}<>]*\\}""")', 'BRACED_VAR_RE = re.compile(r"\\$\\{(?:env:)?[A-Za-z_][A-Za-z0-9_]*[^}\\s;|&]*\\}")',
              'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[quoted-brace-in-default]',
              'rule-S-LAUNCH-OUTSIDE-QUEUE-braced-body-narrow'))
-_QL.append(('tools/skyguard/queue_launch.py', '        elif command[i:i + 2] == "$(" or ch == "`":\n', '        elif False:\n',
-             'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[command-substitution]',
-             'rule-S-LAUNCH-OUTSIDE-QUEUE-substitution'))
-_QL.append(('tools/skyguard/queue_launch.py', '        if quote == \'"\' and (command[i:i + 2] == "$(" or ch == "`"):\n', '        if False:\n',
-             'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[quoted-substitution]',
+_QL.append(('tools/skyguard/queue_launch.py', '        if opens and quote in (None, \'"\'):\n', '        if opens and quote is None:\n',
+             'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[quoted-substitution-chain]',
              'rule-S-LAUNCH-OUTSIDE-QUEUE-quoted-substitution'))
+_QL.append(('tools/skyguard/queue_launch.py', '                current.append("_")             # the substitution is one word of the outer command\n', '                current = ["_"]\n',
+             'tests/test_queue_launch.py::test_a_command_that_only_names_the_game_is_not[hash-of-pwd-substitution]',
+             'rule-S-LAUNCH-OUTSIDE-QUEUE-substitution-resumes-outer'))
+_QL.append(('tools/skyguard/queue_launch.py', '        opens = command[i:i + 2] == "$(" or (ch == "`" and not powershell and not (stack and stack[-1][2] == "`"))\n', '        opens = command[i:i + 2] == "$(" or (ch == "`" and not (stack and stack[-1][2] == "`"))\n',
+             'tests/test_queue_launch.py::test_a_powershell_backtick_is_an_escape_not_a_substitution',
+             'rule-S-LAUNCH-OUTSIDE-QUEUE-powershell-backtick'))
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _QL]
 
 # Held game files (2026-12-09): W-/S-GAME-FILE-HELD, its engine wiring, the queue's restored check and both target kinds.

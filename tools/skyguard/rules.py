@@ -216,7 +216,7 @@ RULES = {
         "prefixes": [],
         "template": (
         'Blocked: this starts the game or SteamVR itself ({op}), outside the shared launch queue.' + '\n'
-        'Skyrim VR: `bash tools/vr-headless.sh run --desktop <choice> --owner NAME --queue` after the user approves. SE/AE, or a play session: ask the user to start it.'
+        'VR: `python tools/vr-headless.py run --desktop <choice> --owner NAME --queue`; SE/AE: `python tools/skyrim-launch.py run --owner NAME --queue`; a play session: the user starts it.'
     ),
     },
     # 2026-12-09: an edit to a game file (SkyrimNet settings) a running test holds; its restore resets the file
