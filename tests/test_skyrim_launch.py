@@ -65,6 +65,8 @@ def wire(sl, monkeypatch, root, queue, games, restored=True, running=()):
     monkeypatch.setattr(sl, "game_dir", lambda: root)
     monkeypatch.setattr(sl, "refuse_running_game",
                         lambda: (_ for _ in ()).throw(sl.Refused("already running: x")) if running else None)
+    monkeypatch.setattr(sl, "refuse_without_steam", lambda root: None)
+    monkeypatch.setattr(sl, "game_still_running", lambda: False)
     seq = list(games)
     monkeypatch.setattr(sl, "find_game", lambda since, timeout, touch, **kw: seq.pop(0) if seq else None)
     waited = []
@@ -190,12 +192,63 @@ def test_a_run_without_queue_and_without_a_held_turn_refuses(sl, tmp_path, monke
     assert started == [] and queue.calls == []
 
 
-def test_a_game_that_never_appears_still_restores_and_releases(sl, tmp_path, monkeypatch):
+def test_a_game_that_never_appears_restores_releases_and_says_so(sl, tmp_path, monkeypatch):
     queue = FakeQueue()
     root = game(tmp_path, "SkyrimSE.exe")
     _, popen = wire(sl, monkeypatch, root, queue, [])
-    assert call(sl, queue, popen) == 0
+    assert call(sl, queue, popen) == 4          # not 0: "the game ran" would be false
     assert queue.calls[-3:] == ["restore", "release", "release-live"]
+
+
+def test_a_game_still_running_at_the_end_keeps_the_turn_and_restores_nothing(sl, tmp_path, monkeypatch):
+    # review round 4: a game that came up late (Steam slow to start) ran outside any turn, on restored files
+    queue = FakeQueue()
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [])
+    monkeypatch.setattr(sl, "game_still_running", lambda: True)
+    assert call(sl, queue, popen, files=["C:/x/a.ini"]) == 3
+    assert "restore" not in queue.calls and "release" not in queue.calls
+
+
+def test_after_a_session_that_ran_a_new_game_is_never_adopted(sl, tmp_path, monkeypatch):
+    # review round 4: any SkyrimSE.exe started within 45 s of a normal exit (the user's own game) was followed
+    queue = FakeQueue()
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [(77, "a"), (78, "b")])
+    monkeypatch.setattr(sl, "RELAUNCH_IF_UNDER_S", 0.0)
+    assert call(sl, queue, popen) == 0
+    assert [c for c in queue.calls if isinstance(c, tuple) and c[0] == "exit"] == [("exit", 77)]
+
+
+def test_a_steam_build_refuses_while_steam_is_closed(sl, tmp_path, monkeypatch):
+    queue = FakeQueue()
+    root = game(tmp_path, "SkyrimSE.exe", "steam_api64.dll")
+    monkeypatch.setattr(sl, "game_dir", lambda: root)
+    monkeypatch.setattr(sl, "refuse_running_game", lambda: None)
+    monkeypatch.setattr(sl, "steam_running", lambda: False)
+    with pytest.raises(sl.Refused, match="Steam is not running"):
+        call(sl, queue, lambda *a, **k: None)
+    assert queue.calls == []
+
+
+def test_a_gog_build_does_not_need_steam(sl, tmp_path, monkeypatch):
+    root = game(tmp_path, "SkyrimSE.exe")
+    monkeypatch.setattr(sl, "steam_running", lambda: (_ for _ in ()).throw(AssertionError("asked")))
+    sl.refuse_without_steam(root)
+
+
+def test_the_real_vr_headless_helpers_match_how_skyrim_launch_calls_them(sl):
+    # review round 4: every other test injects a fake queue, so a renamed helper or changed signature stayed green
+    import inspect
+    vr = sl._vr()
+    expected = {"refuse_foreign_claims": ["owner"], "claim_live_test": ["owner"], "touch_claim": ["owner"],
+                "seal_test_files": ["owner"], "restore_test_files": ["owner"], "release_queued_claims": ["owner"],
+                "release_live_test": ["name"]}
+    for name, params in expected.items():
+        assert list(inspect.signature(getattr(vr, name)).parameters) == params, name
+    wait = inspect.signature(vr.wait_for_turn).parameters
+    assert list(wait)[:5] == ["owner", "desktop", "reason", "approved_at", "timeout_min"]
+    assert "files" in wait and "game_files" in wait
 
 
 def test_a_failed_start_restores_and_releases(sl, tmp_path, monkeypatch):
@@ -269,5 +322,18 @@ def test_devbench_own_defaults_to_the_runtimes_port(tmp_path, monkeypatch, exe, 
     import devbench_own as dbo
     monkeypatch.delenv("DEVBENCH_PORT", raising=False)
     (tmp_path / exe).write_bytes(b"")
-    monkeypatch.setattr(dbo, "ROOT", tmp_path)
+    monkeypatch.setattr(dbo, "_game_root", lambda: tmp_path)
     assert dbo._port() == port
+
+
+def test_devbench_own_reads_the_game_folder_not_the_toolkit_folder(tmp_path, monkeypatch):
+    # review round 4: a VR install with the toolkit elsewhere (SKYRIM_GAME_ROOT) got the SE port
+    import devbench_own as dbo
+    monkeypatch.delenv("DEVBENCH_PORT", raising=False)
+    game = tmp_path / "game"
+    game.mkdir()
+    (game / "SkyrimSE.exe").write_bytes(b"")
+    (tmp_path / "toolkit").mkdir()
+    monkeypatch.setenv("SKYRIM_GAME_ROOT", str(game))
+    monkeypatch.setattr(dbo, "ROOT", tmp_path / "toolkit")
+    assert dbo._port() == 8920            # read from the game folder; the toolkit folder holds no exe

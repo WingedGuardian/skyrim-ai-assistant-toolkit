@@ -625,7 +625,9 @@ fi
 # Galaxy64.dll; Epic: EOSSDK-Win64-Shipping.dll); without one, a store-named folder that exists while the Steam one
 # does not decides (parity audit 2026-12-09: the load-order tools read the Steam folder that does not exist).
 if [ "$SKYRIM_FOLDER" = "Skyrim Special Edition" ]; then
-    if compgen -G "$GAME_DIR/goggame-*.info" >/dev/null || [ -f "$GAME_DIR/Galaxy64.dll" ]; then
+    if [ -f "$GAME_DIR/steam_api64.dll" ]; then
+        :   # a Steam build: a stray GOG/Epic file copied in by a mod or a list does not make it one
+    elif compgen -G "$GAME_DIR/goggame-*.info" >/dev/null || [ -f "$GAME_DIR/Galaxy64.dll" ]; then
         SKYRIM_FOLDER="Skyrim Special Edition GOG"
     elif [ -f "$GAME_DIR/EOSSDK-Win64-Shipping.dll" ]; then
         SKYRIM_FOLDER="Skyrim Special Edition EPIC"

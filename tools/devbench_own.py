@@ -33,14 +33,25 @@ DEFAULT_STATE = ROOT / ".claude" / "backups" / "vr-headless"       # vr-headless
 FLAT_STATE = ROOT / ".claude" / "backups" / "skyrim-launch"       # skyrim-launch.py's session; $SKYRIM_LAUNCH_DIR wins
 
 
+def _game_root():
+    """The game folder (skyrim_paths: $SKYRIM_GAME_ROOT, skyrim-paths.env, else the toolkit's folder)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import skyrim_paths
+        return Path(skyrim_paths.game_root(toolkit=ROOT)[0])
+    except (ImportError, ValueError, OSError):
+        return ROOT
+
+
 def _port():
     """$DEVBENCH_PORT, else DevBench's runtime.json, else the runtime's default: 8921 on VR, 8920 on SE/AE."""
     if os.environ.get("DEVBENCH_PORT", "").isdigit():
         return int(os.environ["DEVBENCH_PORT"])
+    game = _game_root()
     try:
-        return int(json.loads((ROOT / "Data/SKSE/Plugins/devbench/runtime.json").read_text(encoding="utf-8"))["port"])
+        return int(json.loads((game / "Data/SKSE/Plugins/devbench/runtime.json").read_text(encoding="utf-8"))["port"])
     except (OSError, ValueError, KeyError, TypeError):
-        return 8921 if (ROOT / "SkyrimVR.exe").is_file() else 8920
+        return 8920 if (game / "SkyrimSE.exe").is_file() and not (game / "SkyrimVR.exe").is_file() else 8921
 
 
 BASE = "http://127.0.0.1:%d" % _port()

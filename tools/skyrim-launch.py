@@ -18,7 +18,8 @@ queue. The SE/AE counterpart of tools/vr-headless.py (Skyrim VR), with the same 
     forces SkyrimSE.exe). The game opens its window on the CURRENT desktop and may take focus: tell the user
     before the launch. DevBench answers on port 8920 (or the port in Data/SKSE/Plugins/devbench/runtime.json).
  4. It waits until the game exits (a Steam relaunch of the game is followed), then restores the listed files
-    (keeping other sessions' edits) and releases the turn. A restore that does not finish keeps the turn, so no
+    (keeping other sessions' edits) and releases the turn. Only a game process that closed within a minute of
+    starting is treated as Steam's DRM restart; after a session that ran, a newly started game is never adopted. A restore that does not finish keeps the turn, so no
     other session launches on a half-restored install; finish it with
     `python tools/shared_claims.py restore --owner NAME`.
 End a session early through DevBench (`bash tools/devbench-cli.sh exec qqq`, gated) or by closing the game; `run`
@@ -30,8 +31,10 @@ instructions, "Game launch approval").
 Not verified against a running SE/AE game by the toolkit's own tests (they use a fake game folder and fake
 processes); report what you observe.
 
-Exit: 0 the game ran and the files were restored; 2 refused or usage; 3 the game ran but the restore did not
-finish (turn kept); 10 held at the turn (`--hold`).
+Exit: 0 the game ran and the files were restored; 2 refused or usage; 3 the turn is kept (the restore did not
+finish, or a game is still running); 4 no game appeared (files restored, turn released); 10 held at the turn.
+Windows only (it reads the Windows process list; elsewhere it refuses before queueing). A Steam build refuses
+while the Steam client is not running.
 """
 from __future__ import annotations
 
@@ -53,6 +56,7 @@ LOADER = "skse64_loader.exe"
 VR_EXE = "SkyrimVR.exe"
 FIND_GAME_S = 180.0                  # how long after starting to wait for SkyrimSE.exe to appear
 RELAUNCH_S = 45.0                    # after the first game process exits, how long to look for Steam's relaunch
+RELAUNCH_IF_UNDER_S = 60.0           # only a game process that closed this soon can be Steam's DRM restart
 TOUCH_EVERY_S = 60.0
 CREATE_NO_WINDOW = 0x08000000
 STATE_DIR = TOOLS.parent / ".claude" / "backups" / "skyrim-launch"   # $SKYRIM_LAUNCH_DIR wins; read by devbench_own.py
@@ -133,13 +137,14 @@ def started_after(entries, since: float) -> list:
     return [(pid, start) for _, pid, start in sorted(found, reverse=True)]
 
 
-def find_game(since: float, timeout: float, touch, sleep=time.sleep, clock=time.monotonic):
-    """The SkyrimSE.exe this run started (the newest started since `since`), or None after `timeout` seconds."""
+def find_game(since: float, timeout: float, touch, sleep=time.sleep, clock=time.monotonic, exclude=()):
+    """The SkyrimSE.exe this run started (the newest started since `since`, not one in `exclude`), or None after
+    `timeout` seconds."""
     import shared_claims
     deadline = clock() + timeout
     while True:
         try:
-            found = started_after(game_processes(), since)
+            found = [g for g in started_after(game_processes(), since) if g not in exclude]
         except shared_claims.Unknown:
             found = []
         if found:
@@ -164,6 +169,41 @@ def wait_for_exit(pid, start, touch, sleep=time.sleep, clock=time.monotonic) -> 
             touch()
             last = clock()
         sleep(2.0)
+
+
+def steam_running() -> bool:
+    """Is the Steam client running? A failed read raises Unknown."""
+    import shared_claims
+    try:
+        result = subprocess.run(["tasklist", "/FI", "IMAGENAME eq steam.exe", "/FO", "CSV", "/NH"],
+                                capture_output=True, text=True, check=True, timeout=20,
+                                creationflags=CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise shared_claims.Unknown("the process list could not be read: {}".format(e)) from e
+    return "steam.exe" in result.stdout.casefold()
+
+
+def refuse_without_steam(root: Path) -> None:
+    """A Steam build started while Steam is closed waits for Steam to start (and log in, or update), and may come up
+    after this run has given its turn back, or restart without SKSE. Refuse before queueing instead."""
+    import shared_claims
+    if not (root / "steam_api64.dll").is_file():
+        return                                  # GOG / Epic builds do not need the Steam client
+    try:
+        running = steam_running()
+    except shared_claims.Unknown as e:
+        raise Refused("cannot tell whether Steam is running ({}); not launching".format(e))
+    if not running:
+        raise Refused("this is a Steam build and Steam is not running: ask the user to start Steam first")
+
+
+def game_still_running() -> bool:
+    """True while any Skyrim, SKSE loader or SteamVR process runs, or when that cannot be checked."""
+    import shared_claims
+    try:
+        return bool(shared_claims.running_games())
+    except shared_claims.Unknown:
+        return True
 
 
 def refuse_running_game() -> None:
@@ -230,6 +270,7 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
     root = game_dir()
     program = pick_program(root, vanilla)
     refuse_running_game()
+    refuse_without_steam(root)
     vr = vr or _vr()
     if queue:
         vr.refuse_foreign_claims(owner)
@@ -255,7 +296,7 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
     def touch():
         vr.touch_claim(owner)
 
-    started = False
+    started = appeared = kept = False
     try:
         vr.seal_test_files(owner)
         since = now()
@@ -265,29 +306,43 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
         print(json.dumps({"started": str(program), "devbench_port": devbench_port(root)}), flush=True)
         game = find_game(since, FIND_GAME_S, touch, sleep=sleep, clock=clock)
         if game is None:
-            print("WARNING: no {} appeared within {:.0f} s of starting {}; cleaning up".format(
-                GAME_EXE, FIND_GAME_S, program.name), file=sys.stderr)
+            print("WARNING: no {} appeared within {:.0f} s of starting {}".format(GAME_EXE, FIND_GAME_S, program.name),
+                  file=sys.stderr)
+        followed = []
         while game is not None:
+            appeared = True
+            followed.append(game)
             print(json.dumps({"game": {"pid": game[0], "start": game[1]}}), flush=True)
             record_session(owner, game[0], game[1])
+            began = clock()
             wait_for_exit(game[0], game[1], touch, sleep=sleep, clock=clock)
-            # Steam may close the first process and start the game again (DRM relaunch): follow the new one.
-            exited = now()
-            game = find_game(exited, RELAUNCH_S, touch, sleep=sleep, clock=clock)
+            if clock() - began >= RELAUNCH_IF_UNDER_S:
+                break                       # a session that ran ended; a game started now is someone else's
+            # A game process that closed within a minute is what Steam's DRM restart looks like: follow the new one
+            # (started since this launch, and not one already followed).
+            game = find_game(since, RELAUNCH_S, touch, sleep=sleep, clock=clock, exclude=followed)
         print(json.dumps({"exited": True}), flush=True)
     finally:
         clear_session()
-        vr.restore_test_files(owner)
-        if test_files_restored(owner):
-            vr.release_queued_claims(owner)
-            vr.release_live_test(claimed)
+        if started and game_still_running():
+            # A game that came up late or was not followed: never restore or give the turn back under a running game.
+            kept = True
+            print("WARNING: a Skyrim process is still running, so {0}'s turn is KEPT and nothing was restored. Once "
+                  "every game has closed: `python tools/shared_claims.py restore --owner {0}` (if files were listed), "
+                  "then release each slot".format(owner), file=sys.stderr)
         else:
-            print("WARNING: the listed files were not restored, so {}'s turn is KEPT: no other session may launch "
-                  "on a half-restored install. Once the game has closed: `python tools/shared_claims.py restore "
-                  "--owner {}`, then release each slot".format(owner, owner), file=sys.stderr)
-            if started:
-                return 3
-    return 0 if started else 2
+            vr.restore_test_files(owner)
+            if test_files_restored(owner):
+                vr.release_queued_claims(owner)
+                vr.release_live_test(claimed)
+            else:
+                kept = True
+                print("WARNING: the listed files were not restored, so {}'s turn is KEPT: no other session may launch "
+                      "on a half-restored install. Once the game has closed: `python tools/shared_claims.py restore "
+                      "--owner {}`, then release each slot".format(owner, owner), file=sys.stderr)
+    if kept:
+        return 3
+    return 0 if appeared else 4
 
 
 def test_files_restored(owner) -> bool:

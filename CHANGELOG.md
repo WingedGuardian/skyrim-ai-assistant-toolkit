@@ -12,9 +12,11 @@
   (`bind-play`) and frees as soon as that game closes.
 - **Flat Skyrim (SE/AE) launcher:** `python tools/skyrim-launch.py run --owner NAME --queue` starts SE or AE through
   the same launch queue as `vr-headless`, with the same `--test-file` / `--game-file` backup and restore and the same
-  `--hold`. It starts `skse64_loader.exe` (`SkyrimSE.exe` with `--vanilla` or without SKSE), follows a Steam relaunch,
-  waits for the game to exit, then restores the files and releases the turn. The game window opens on your desktop and
-  may take focus; DevBench answers on port 8920.
+  `--hold`. It starts `skse64_loader.exe` (`SkyrimSE.exe` with `--vanilla` or without SKSE), waits for the game to
+  exit (a game process that closes within a minute, as Steam's DRM restart does, is followed to the next one), then
+  restores the files and releases the turn; while any game still runs it keeps the turn instead. The game window opens
+  on your desktop and may take focus; DevBench answers on port 8920. Windows only; a Steam build needs the Steam client
+  running.
 - **A queued test lists the files it changes** (`--test-file`, or `files=[...]` from a script); a test without the
   list is refused. The files are backed up when the turn starts and put back after the game exits. Edits other
   sessions made to the same files meanwhile are kept: only the test's own lines are undone, and a clash on the same

@@ -698,6 +698,18 @@ def test_se_store_builds_get_their_own_folder(tmp_path, marker, folder):
     assert _loadorder_dir(game).endswith("/" + folder), _loadorder_dir(game)
 
 
+def test_a_steam_build_with_a_stray_store_file_keeps_the_steam_folder(tmp_path):
+    from conftest import make_game
+    game = make_game(tmp_path, exe="SkyrimSE.exe")
+    (game / "steam_api64.dll").write_bytes(b"")
+    (game / "Galaxy64.dll").write_bytes(b"")
+    local = tmp_path / "Local"
+    local.mkdir()
+    r = run_setup(game, env_overrides={"LOCALAPPDATA": str(local)})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _loadorder_dir(game).endswith("/Skyrim Special Edition"), _loadorder_dir(game)
+
+
 def test_an_existing_store_folder_decides_when_no_store_file_is_present(tmp_path):
     from conftest import make_game
     game = make_game(tmp_path, exe="SkyrimSE.exe")
