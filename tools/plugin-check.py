@@ -9,6 +9,10 @@ header, and reports what would stop the game loading them or make a patch built 
   master-inactive  a master on disk but not active
   master-order     a master that loads AFTER the plugin that needs it (in the engine's order: master-flagged
                    plugins load before the rest, whatever plugins.txt says)
+  over-limit       more active plugins than the engine has slots for: 254 full (ESM/ESP, not light) plugins,
+                   4096 light (ESL-flagged or .esl) plugins
+  light-unsupported  a light plugin on Skyrim VR without the Skyrim VR ESL Support plugin
+                   (SKSE/Plugins/skyrimvresl.dll): VR has no native ESL support (KNOWLEDGEBASE.md, ESL rules)
 It is a check for the agent, not a player warning: Wrye Bash and the mod manager already show these to the player.
 It changes nothing and never fixes anything.
 
@@ -29,6 +33,14 @@ from housecarl_integration import Refusal                       # noqa: E402
 from housecarl_integration.order import BASE, parse_plugins, plugin_header   # noqa: E402
 import skyrim_paths                                              # noqa: E402
 from skyguard import paths as sg_paths                           # noqa: E402
+
+FULL_SLOTS = 254          # load-order indexes 00-FD; FE holds the light plugins
+LIGHT_SLOTS = 4096        # FE:000-FE:FFF
+VR_ESL_SUPPORT = 'SKSE/Plugins/skyrimvresl.dll'   # Skyrim VR ESL Support; the House Carl reader checks the same file
+
+
+def is_vr(game: Path, data: Path):
+    return (game / 'SkyrimVR.exe').is_file() or (data / 'SkyrimVR.esm').is_file()
 
 
 def implicit_masters(game: Path, data: Path):
@@ -83,9 +95,11 @@ def check(plugins_txt: Path, data: Path, game: Path, folders):
     for name in implicit_masters(game, data) + listed_active:
         if name.casefold() not in {n.casefold() for n in order}:
             order.append(name)
-    findings, headers = [], {}
+    findings, headers, on_disk = [], {}, []
     for name in order:
         path = locate(name, data, folders)
+        if path is not None:
+            on_disk.append(name)
         if path is None:
             if name in BASE[2:] and name not in listed_active:
                 continue                                         # a DLC master the user does not own: not loaded
@@ -114,6 +128,23 @@ def check(plugins_txt: Path, data: Path, game: Path, folders):
                 findings.append({'kind': kind, 'plugin': name, 'master': master})
             elif j > i:
                 findings.append({'kind': 'master-order', 'plugin': name, 'master': master})
+    # Slots, over the plugins the game would load (a missing one is its own finding). A plugin with no readable
+    # header is counted by its extension.
+    def is_light(name):
+        h = headers.get(name)
+        return h['light'] if h is not None else name.lower().endswith('.esl')
+    light = [n for n in on_disk if is_light(n)]
+    full = len(on_disk) - len(light)
+    if full > FULL_SLOTS:
+        findings.append({'kind': 'over-limit', 'plugin': '(load order)',
+                         'detail': '%d full (ESM/ESP) plugins active; the engine has %d slots' % (full, FULL_SLOTS)})
+    if len(light) > LIGHT_SLOTS:
+        findings.append({'kind': 'over-limit', 'plugin': '(load order)',
+                         'detail': '%d light plugins active; the engine has %d slots' % (len(light), LIGHT_SLOTS)})
+    if light and is_vr(game, data) and locate(VR_ESL_SUPPORT, data, folders) is None:
+        for name in light:
+            findings.append({'kind': 'light-unsupported', 'plugin': name,
+                             'detail': 'Skyrim VR has no native ESL support and %s is not installed' % VR_ESL_SUPPORT})
     return {'plugins_txt': str(plugins_txt), 'data': str(data), 'active': len(order), 'findings': findings}
 
 
