@@ -46,8 +46,9 @@
   `tools/shared_claims.py` is now guard code, so an update that changes it asks for your guard approval.
 - **DevBench calls that only act on your own game.** `tools/devbench_own.py call ... --pid <your game>` checks,
   before each call, that the game answering DevBench is the one your session launched, so a helper that outlives its
-  run cannot drive another session's game. It does not check whether the game is safe to act on: run
-  `devbench-cli.sh safe` first. `devbench-cli.sh` and `game_snapshot.py` do not check whose game it is.
+  run cannot drive another session's game; on SE/AE it finds the game `skyrim-launch.py` started, and uses port
+  8920. It does not check whether the game is safe to act on: run `devbench-cli.sh safe` first. `devbench-cli.sh`
+  and `game_snapshot.py` do not check whose game it is.
 - **DevBench safety gate.** `devbench-cli.sh` exec/call/notify/tool refuse with exit 7 (wait and retry) while a load
   is in progress, frames are not advancing (paused, or a load or save holding the main thread), main-thread tasks
   are queued, any menu is open (Journal, inventory and quick menu included) or the player is in a kill move. Exit 1
@@ -69,9 +70,12 @@
   and snapshot tools.
 - **Agent instructions:** start the game only through the launch queue (Skyrim VR: `vr-headless --queue`; SE/AE:
   `skyrim-launch.py --queue`), with your approval for each launch.
+- **GOG and Epic copies of SE/AE:** setup now writes their own settings and load-order folders ("Skyrim Special
+  Edition GOG" / "... EPIC", the names SKSE64 uses) instead of the Steam folder, so the load-order tools find
+  `plugins.txt`. It tells them apart by the store's files in the game folder, or by which folder exists.
 - Housekeep: the "code changed" note names a review only when it was written for the current code. This release
   changes housekeep's code, so an install that approved the previous version plans only until you approve this one.
-- Shared preservation core pinned to 70a9f63 (adds the shared test journal, declared test files and the line merge).
+- Shared preservation core pinned to 931628c (adds the shared test journal, declared test files and the line merge).
 
 ## v4.4.4 — 2026-12-08
 
