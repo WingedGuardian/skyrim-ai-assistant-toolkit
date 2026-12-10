@@ -8,6 +8,9 @@ it refuses only a command whose text STARTS one of these programs, never one tha
 Refused:
   A. Steam asked to start Skyrim VR, Skyrim SE, Skyrim (LE) or SteamVR: `steam://rungameid|run|launch/<id>` or
      `-applaunch <id>` (ids 611670, 489830, 72850, 250820).
+  A2. GOG Galaxy or the Epic Games Launcher asked to start Skyrim SE/AE: `GalaxyClient.exe /command=runGame
+     /gameId=<id>` and `com.epicgames.launcher://apps/<app>?action=launch`, bound to Skyrim's own ids (below), so
+     another game started through either store is not caught. A direct start of the game exe is case B on any store.
   B. A shell segment whose command (after `if/then/do/!`, `env`, `nohup`, `time`, `timeout N`, `call`) is one of the
      programs below, or hands one to a runner: `start ["title"] [/d dir] X`, `cmd /c|/k X`, `Start-Process|saps
      [-FilePath] X`, `Invoke-Item|ii X`, `& X`.
@@ -27,6 +30,23 @@ import re
 PROGRAMS = frozenset(("skyrimvr", "sksevr_loader", "skyrimse", "skse64_loader", "skse_loader", "tesv",
                       "skyrimselauncher", "skyrimvrlauncher", "vrstartup", "vrmonitor", "vrserver", "vrcompositor"))
 STEAM_RE = re.compile(r"(?:-applaunch[\s'\",]+|steam://(?:rungameid|run|launch)/)(611670|489830|72850|250820)\b", re.I)
+# Skyrim SE/AE on GOG and Epic (checked 2026-12-10). GOG: 1711230643 is "The Elder Scrolls V: Skyrim Special Edition"
+# (gogdb.org/product/1711230643; Vortex game-skyrimse GOG_ID; MO2 game_skyrimse's registry key), 1162721350 the
+# "Skyrim Anniversary Upgrade" (gogdb.org; MO2 game_skyrimse's other registry key). Epic: ac82db5035584c7f8a2c548d98c86b2c
+# (Vortex game-skyrimse EPIC_ID; MO2 game_skyrimse) and 5d600e4f59974aeba0259c7734134e27 (MO2 game_skyrimse only).
+# Galaxy's shortcut form `/command=runGame /gameId=<id>` is community-documented (GOG forum, Playnite), not official.
+GOG_IDS = "1711230643|1162721350"
+GALAXY_RE = re.compile(r"/command=rungame\b.*?/gameid=[\"']?(?:%s)\b|/gameid=[\"']?(?:%s)\b.*?/command=rungame\b"
+                       % (GOG_IDS, GOG_IDS), re.I)
+# The app name may stand alone or end a `<namespace>%3A<item>%3A<app>` triple, as newer Epic shortcuts write it.
+EPIC_RE = re.compile(r"com\.epicgames\.launcher://apps/(?:[^\s'\"?]*?(?:%3a|:))?"
+                     r"(?:ac82db5035584c7f8a2c548d98c86b2c|5d600e4f59974aeba0259c7734134e27)\?[^\s'\"]*\baction=launch\b", re.I)
+STORE_LAUNCHERS = ("explorer", "galaxyclient", "epicgameslauncher")
+
+
+def _store_start(text):
+    """The GOG Galaxy / Epic start of Skyrim SE/AE in this text, or None."""
+    return GALAXY_RE.search(text) or EPIC_RE.search(text)
 PREFIX = frozenset(("if", "elif", "then", "else", "do", "while", "until", "!", "{", "(", "time", "env", "nohup",
                     "call", "exec"))
 RUNNERS = frozenset(("start", "cmd", "cmd.exe", "start-process", "saps", "invoke-item", "ii", "&", "."))
@@ -107,6 +127,9 @@ def _started(words):
     steam = STEAM_RE.search(" ".join(words[i:]))
     if steam and (STEAM_RE.match(head) or head in STEAM_RUNNERS or _name(words[i]) in ("steam", "explorer")):
         return steam.group(0)
+    store = _store_start(" ".join(words[i:]))
+    if store and (head in STEAM_RUNNERS or _name(words[i]) in STORE_LAUNCHERS):
+        return store.group(0)
     if _name(words[i]) in SHELLS:                           # bash -lc "...", pwsh -Command "...": judge the text
         rest = words[i + 1:]
         while rest and rest[0].startswith("-") and rest[0].lower() not in SHELL_TEXT_FLAGS:
@@ -159,7 +182,10 @@ def _start_process_target(rest):
     if _name(target) in PROGRAMS:
         return target.strip("\"'")
     steam = STEAM_RE.search(target)
-    return steam.group(0) if steam else ""
+    if steam:
+        return steam.group(0)
+    store = _store_start(target if _name(target) not in STORE_LAUNCHERS else " ".join(rest))
+    return store.group(0) if store else ""
 
 
 def finding(req):
@@ -261,7 +287,7 @@ def _segments(command, powershell=False):
 
 def _judge(command, powershell=False):
     lowered = command.lower()
-    if not any(name in lowered for name in PROGRAMS) and not STEAM_RE.search(command):
+    if not any(name in lowered for name in PROGRAMS) and not STEAM_RE.search(command) and not _store_start(command):
         return ""
     for segment in _segments(_without_bodies(command), powershell):
         hit = _started(_words(segment))
