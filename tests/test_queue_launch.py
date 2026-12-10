@@ -12,7 +12,7 @@ from skyguard import engine, paths, queue_launch  # noqa: E402
 from skyguard.adapters import codex  # noqa: E402
 from skyguard.audit import Audit  # noqa: E402
 
-GAME = r"C:\GOG Games\The Elder Scrolls V Skyrim VR"
+GAME = r"C:\Games\Skyrim Install VR"           # a synthetic folder, never the real install
 
 STARTS = {
     "braced-var-start": '"${GAME}/sksevr_loader.exe"',
