@@ -14,7 +14,9 @@ report says so. This tool NEVER writes the load order: it does not call libloot'
 plugins.txt, loadorder.txt or LOOT's own files. Wrye Bash / the mod manager stays the authority on order; on a save you
 are keeping, read KNOWLEDGEBASE.local.md `## My preferences` before reordering anything.
 
-Usage:  python tools/loot_advisor.py [--plugins-txt PATH] [--data DIR] [--json] [--offline]
+Usage:  python tools/loot_advisor.py [--plugins-txt PATH] [--data DIR] [--json] [--offline] [--game-type SkyrimSE|SkyrimVR]
+        The game type comes from the exe in the game folder (SkyrimSE.exe: SE and AE; SkyrimVR.exe: VR); a folder
+        holding both is refused unless --game-type names one.
 Exit:   0 no moves and nothing but notes · 1 moves or findings (listed) · 2 could not check (named), never "clean"
         --plugins-txt must name a file called plugins.txt (libloot reads that name in the folder it is given)
 """
@@ -53,12 +55,22 @@ def _plugin_check():
     return mod
 
 
-def game_type(game: Path) -> str:
-    if (game / "SkyrimVR.exe").is_file():
+def game_type(game: Path, override: str | None = None) -> str:
+    """libloot's game type: --game-type when given, else the one exe in the game folder (SkyrimSE.exe covers SE and
+    AE). A folder holding both exes is refused, not guessed: the wrong masterlist reads every plugin plausibly."""
+    if override:
+        if override not in REPOS:
+            raise ValueError("--game-type must be one of %s, not %s" % (", ".join(REPOS), override))
+        return override
+    vr, se = (game / "SkyrimVR.exe").is_file(), (game / "SkyrimSE.exe").is_file()
+    if vr and se:
+        raise ValueError("both SkyrimVR.exe and SkyrimSE.exe are in %s, so the game is ambiguous; "
+                         "pass --game-type SkyrimSE or --game-type SkyrimVR" % game)
+    if vr:
         return "SkyrimVR"
-    if (game / "SkyrimSE.exe").is_file():
+    if se:
         return "SkyrimSE"
-    raise ValueError("neither SkyrimVR.exe nor SkyrimSE.exe is in " + str(game))
+    raise ValueError("neither SkyrimVR.exe nor SkyrimSE.exe is in %s; pass --game-type SkyrimSE or SkyrimVR" % game)
 
 
 def _get(url: str, timeout: float = 20.0) -> bytes:
@@ -231,14 +243,14 @@ def issues(loot, db, active, present=None):
     return out
 
 
-def advise(plugins_txt: Path, data: Path, game: Path, folders, offline=False, loot=None, fetch=None):
+def advise(plugins_txt: Path, data: Path, game: Path, folders, offline=False, loot=None, fetch=None, kind=None):
     if (plugins_txt.name.casefold() != "plugins.txt" if os.name == "nt" else plugins_txt.name != "Plugins.txt"):
         # libloot reads the file named Plugins.txt in the folder it is given, whatever path was passed here; a report
         # naming another file would describe a file libloot never read.
         raise ValueError("libloot reads only a file named Plugins.txt (any case on Windows); %s is named otherwise "
                          "(copy it to a folder as Plugins.txt and pass that)" % plugins_txt)
     loot = loot or libloot_loader.load()
-    kind = game_type(game)
+    kind = game_type(game, kind)
     readable = (loot.LIBLOOT_VERSION_MAJOR, loot.LIBLOOT_VERSION_MINOR)
     g = loot.Game(getattr(loot.GameType, kind), game, plugins_txt.parent)
     ml, pre, source = masterlist(kind, readable, offline, fetch,
@@ -272,6 +284,8 @@ def main(argv=None):
     ap.add_argument("--data")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--offline", action="store_true", help="use the last fetched masterlist; no network")
+    ap.add_argument("--game-type", choices=sorted(REPOS),
+                    help="the game to advise for, when the game folder holds both SkyrimSE.exe and SkyrimVR.exe")
     args = ap.parse_args(argv)
     try:
         game, _ = skyrim_paths.game_root()
@@ -283,7 +297,7 @@ def main(argv=None):
         folders, problem = _plugin_check().mo2_folders(os.environ)
         if problem:
             raise ValueError(problem)
-        report = advise(plugins_txt, data, game, folders, args.offline)
+        report = advise(plugins_txt, data, game, folders, args.offline, kind=args.game_type)
     except (OSError, ValueError, libloot_loader.Unavailable) as exc:
         print("COULD NOT CHECK: " + str(exc) + " -- this is not a clean result.", file=sys.stderr)
         return 2
