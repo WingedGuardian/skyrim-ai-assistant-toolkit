@@ -140,8 +140,8 @@ def _codex(game, command):
 def test_the_engine_refuses_a_start_and_names_the_queue(game):
     v, fired = _codex(game, "./sksevr_loader.exe")
     assert v.decision == "deny" and "S-LAUNCH-OUTSIDE-QUEUE" in fired
-    assert "vr-headless.sh run" in v.reason and "--queue" in v.reason
-    assert "ask the user to start it" in v.reason        # SE/AE: a route that works (review A-H2)
+    assert "vr-headless.py run" in v.reason and "--queue" in v.reason
+    assert "skyrim-launch.py run --owner NAME --queue" in v.reason      # SE/AE: a route that works (user, 2026-12-09)
     assert v.code.endswith("S-LAUNCH-OUTSIDE-QUEUE")
 
 
