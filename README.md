@@ -158,7 +158,9 @@ DevBench is an optional SKSE mod installed through your mod manager. Its documen
 the newest release the docs were read against is **1.32.0** (2026-10-25, the recorded API/docs reference).
 It has been read against the upstream changelog and tool descriptions, not runtime-tested here. One behaviour
 changed in 1.25.0: a Papyrus `call` with an omitted optional argument is refused (400) unless the argument is passed or
-`fillNeutral:true` is sent. The VR Address Library metadata reference is
+`fillNeutral:true` is sent. The Address Library file depends on the runtime: SE 1.5.97 `version-1-5-97-0.bin`, AE 1.6+
+`versionlib-<game version>.bin` (both "Address Library for SKSE Plugins", Nexus 32444), VR
+`version-1-4-15-0.csv` ("VR Address Library for SKSEVR"). The VR Address Library metadata reference is
 **newest seen: 0.279.0**. These sightings do not change pins or recommend an upgrade;
 follow [installing-tools.md](docs/installing-tools.md) for verification and installation guidance.
 

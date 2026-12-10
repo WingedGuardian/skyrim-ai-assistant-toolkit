@@ -33,20 +33,22 @@ Verify it resolves: from the toolkit root, `node -e "require('xeditlib')"` shoul
 
 ## Critical Setup: Registry Key
 
-XEditLib reads your game path from the Windows registry. You need the **SSE registry key** (even for VR):
+XEditLib reads your game path from the Windows registry, from the **Skyrim Special Edition key** on every runtime (SE, AE and VR). That key must name the install you are scripting. On SE and AE the store normally sets it. On VR, point it at the VR folder:
 
 ```
 HKLM\SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition
-  Installed Path = C:\path\to\your\Skyrim VR\
+  Installed Path = C:\path\to\the\install\you\are\scripting\
 ```
 
-If this key doesn't exist, create it **from an elevated (Run as administrator) terminal** — writing
+The toolkit's helper scripts also call `xelib.setGamePath(...)` with the game root (see `tools/xelib/loader_diag.js`). If the key doesn't exist or names another install, create or fix it **from an elevated (Run as administrator) terminal** — writing
 under `HKLM` requires admin rights, and a normal shell fails with `ERROR: Access is denied.`:
 ```bash
-reg add "HKLM\SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition" /v "Installed Path" /t REG_SZ /d "C:\path\to\your\Skyrim VR\\" /f
+reg add "HKLM\SOFTWARE\WOW6432Node\Bethesda Softworks\Skyrim Special Edition" /v "Installed Path" /t REG_SZ /d "C:\path\to\your\Skyrim\\" /f
 ```
 
-> **Why SSE, not VR?** XEditLib uses game mode `gmSSE=4` for both SSE and VR. There is no VR-specific mode. The DLL looks up the game path using the SSE registry key regardless.
+> **Why one key?** XEditLib uses game mode `gmSSE=4` for SE, AE and VR. There is no AE- or VR-specific mode, so the DLL looks up the game path using the Skyrim Special Edition key on every runtime.
+>
+> **plugins.txt per runtime:** `%LOCALAPPDATA%\Skyrim Special Edition` (GOG: `Skyrim Special Edition GOG`, Epic: `Skyrim Special Edition EPIC`) for SE/AE, `%LOCALAPPDATA%\Skyrim VR` for VR. The toolkit picks the folder of the configured game's runtime.
 
 ## Delphi FFI Gotchas
 
@@ -56,7 +58,7 @@ XEditLib.dll is Delphi-compiled. These quirks caused hours of debugging and are 
 2. **`InitXEdit()` and `CloseXEdit()` are VOID** -- declaring them as bool corrupts the call stack
 3. **`WordBool` = `uint16`** (2 bytes), not bool/uint8
 4. **String return pattern**: Functions write a length to a `PInteger`, then you call `GetResultString(buffer, len)` to get the value
-5. **Game mode enum**: gmFNV=0, gmFO3=1, gmTES4=2, gmTES5=3, gmSSE=4 (use this for VR), gmFO4=5
+5. **Game mode enum**: gmFNV=0, gmFO3=1, gmTES4=2, gmTES5=3, gmSSE=4 (use this for SE, AE and VR), gmFO4=5
 
 ## Basic Usage Pattern
 
@@ -65,7 +67,7 @@ const xelib = require('xeditlib');
 
 // Initialize
 xelib.init();
-xelib.setGameMode(xelib.GM_SSE); // Always GM_SSE for VR
+xelib.setGameMode(xelib.GM_SSE); // GM_SSE for SE, AE and VR
 
 // Load plugins
 xelib.loadPlugins('Skyrim.esm', true, false);
