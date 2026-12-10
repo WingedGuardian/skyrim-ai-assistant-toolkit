@@ -135,13 +135,16 @@ def check(plugins_txt: Path, data: Path, game: Path, folders):
         return h['light'] if h is not None else name.lower().endswith('.esl')
     light = [n for n in on_disk if is_light(n)]
     full = len(on_disk) - len(light)
-    if full > FULL_SLOTS:
+    vr_without_esl = is_vr(game, data) and locate(VR_ESL_SUPPORT, data, folders) is None
+    # Without ESL support Skyrim VR reserves no FE slot for light plugins, so full plugins may use 00-FE.
+    full_slots = FULL_SLOTS + 1 if vr_without_esl else FULL_SLOTS
+    if full > full_slots:
         findings.append({'kind': 'over-limit', 'plugin': '(load order)',
-                         'detail': '%d full (ESM/ESP) plugins active; the engine has %d slots' % (full, FULL_SLOTS)})
+                         'detail': '%d full (ESM/ESP) plugins active; the engine has %d slots' % (full, full_slots)})
     if len(light) > LIGHT_SLOTS:
         findings.append({'kind': 'over-limit', 'plugin': '(load order)',
                          'detail': '%d light plugins active; the engine has %d slots' % (len(light), LIGHT_SLOTS)})
-    if light and is_vr(game, data) and locate(VR_ESL_SUPPORT, data, folders) is None:
+    if light and vr_without_esl:
         for name in light:
             findings.append({'kind': 'light-unsupported', 'plugin': name,
                              'detail': 'Skyrim VR has no native ESL support and %s is not installed' % VR_ESL_SUPPORT})

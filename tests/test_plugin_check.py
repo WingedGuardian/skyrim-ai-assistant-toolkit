@@ -111,6 +111,19 @@ def test_more_than_254_full_plugins_is_over_limit(game, extra, flagged):
     assert (("over-limit", "(load order)", None) in found) is flagged, found[:3]
 
 
+@pytest.mark.parametrize("esl_support, extra, flagged", [(False, 252, False), (False, 253, True), (True, 252, True)])
+def test_vr_without_esl_support_has_255_full_slots(game, esl_support, extra, flagged):
+    """Without ESL support VR reserves no FE slot, so 255 full plugins fit; with it, 254 as on SE/AE."""
+    root, data = game
+    (data / "SkyrimVR.esm").write_bytes(header(flags=1))
+    if esl_support:
+        dll = data / "SKSE" / "Plugins" / "skyrimvresl.dll"
+        dll.parent.mkdir(parents=True)
+        dll.write_bytes(b"MZ")
+    found = run(game, ["*SkyrimVR.esm"] + many(data, "F", extra))      # + Skyrim.esm, Update.esm: 255 at 252
+    assert (("over-limit", "(load order)", None) in found) is flagged, found[:3]
+
+
 @pytest.mark.parametrize("count, flagged", [(4096, False), (4097, True)])
 def test_more_than_4096_light_plugins_is_over_limit(game, count, flagged):
     found = run(game, many(game[1], "L", count, flags=0x200))
