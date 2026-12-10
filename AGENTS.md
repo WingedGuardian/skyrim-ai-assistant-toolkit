@@ -12,7 +12,7 @@ A modded Skyrim installation. Adapt paths and version-specific notes to your Sky
 ## Key Paths
 
 - **Game root**: `{{GAME_ROOT}}/`
-- **User INI configs**: `{{CONFIG_DIR}}/` (Skyrim.ini, SkyrimVR.ini, SkyrimPrefs.ini)
+- **User INI configs**: `{{CONFIG_DIR}}/` (Skyrim.ini, SkyrimPrefs.ini; VR adds SkyrimVR.ini)
 - **Load order**: `{{LOADORDER_DIR}}/loadorder.txt` and `plugins.txt`
 - **SKSE plugins**: `Data/SKSE/Plugins/`
 - **Mod data**: `Data/` (ESPs, BSAs, meshes, textures, scripts)
@@ -79,7 +79,7 @@ any agent can read one directly. Read the skill BEFORE the work:
 
 Settings load in this order (later overrides earlier):
 1. `Skyrim.ini` -- base settings
-2. `SkyrimVR.ini` -- VR-specific overrides
+2. `SkyrimVR.ini` -- VR only (SE/AE skip it)
 3. `SkyrimPrefs.ini` -- user preferences (loaded last)
 
 ## Nexus Mod Research (Standing Rule)
@@ -222,7 +222,7 @@ Each is judged on the **program that runs** and its target, not on words in a co
   a deletion and names a protected folder -- it refuses rather than shrugs
 
 ### ADVISED -- the call proceeds, I get a note, the user is never prompted
-- Skyrim INI files (Skyrim.ini, SkyrimVR.ini, SkyrimPrefs.ini) -- last file wins
+- Skyrim INI files (Skyrim.ini, SkyrimPrefs.ini, VR: SkyrimVR.ini) -- last file wins
 - SKSE plugin configs (`Data/SKSE/Plugins/*.ini`) -- not captured by any snapshot
 - Papyrus scripts (`.psc`, `.pex`) -- a `.pex` loads at game startup ONLY
 - Load order files -- the mod manager owns them and may overwrite a direct edit
