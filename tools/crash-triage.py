@@ -69,7 +69,11 @@ CRASH_PREFIX_RE = re.compile(r"^crash[-_]", re.I)
 # and the dev install holds 341. The COUNT is the finding; the names are a sample.
 LIST_CAP = 10
 
-VERSION_RE = re.compile(r"^(Skyrim ?VR|Skyrim Special Edition)\s+v?(?P<ver>[\d.]+)", re.I)
+# The game line. CrashLoggerSSE writes `Skyrim {VR|SSE} v{major}.{minor}.{patch}` for every runtime, so an SE or
+# AE dump says "Skyrim SSE v1.6.1170" (alandtse/CrashLoggerSSE src/Crash/CommonHeader.cpp, a_log.critical("Skyrim {}
+# v{}.{}.{}", REL::Module::IsVR() ? "VR" : "SSE", ...), read at commit 7380e4d on 2026-12-10). "Skyrim Special
+# Edition" is kept for older or other loggers.
+VERSION_RE = re.compile(r"^(Skyrim ?VR|Skyrim SSE|Skyrim Special Edition)\s+v?(?P<ver>[\d.]+)", re.I)
 
 # A C++ throw reports the THROW SITE on the exception line -- the same
 # KERNELBASE address for every C++ crash on the machine. What actually
@@ -80,7 +84,9 @@ CPP_FIELD_RE = re.compile(r"^\s*(?P<field>Type|Info|Throw Location)\s*:\s*(?P<va
 # from it: a crash marked ACCEPTED must not quietly read as a new finding.
 # Keyed by (module, offset), never the offset alone (review L5 F8): an offset means nothing outside its module,
 # so `SomeModPlugin.dll+0B84F05` must not be told "ACCEPTED - do not re-investigate". The module also fixes the
-# runtime here: SkyrimVR.exe has one build (1.4.15), and an SE/AE crash names SkyrimSE.exe.
+# runtime: every ruling below is for SkyrimVR.exe (one build, 1.4.15), so a crash in SkyrimSE.exe (SE or AE) is
+# never matched by a VR ruling and reads UNKNOWN. No SE/AE rulings are recorded yet; one added for SkyrimSE.exe
+# would also need the game version from the dump, because SE and AE builds differ in offsets.
 KNOWN = {
     ("skyrimvr.exe", "0B84F05"): ("ACCEPTED", "Havok contact solver on a dangling rigid body "
                             "(predator Havok CTD) -- KB: accepted, do not re-investigate"),

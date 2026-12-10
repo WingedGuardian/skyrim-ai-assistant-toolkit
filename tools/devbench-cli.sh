@@ -70,8 +70,11 @@ pretty() { if [ "$HAVE_JQ" -eq 1 ]; then jq . 2>/dev/null || cat; else cat; fi; 
 
 dead_port() {
     echo "ERROR: no response from DevBench on port $PORT." >&2
-    echo "  The game must be RUNNING with a save loaded (VR: with a headset, or headless" >&2
-    echo "  through tools/vr-headless.sh). If it IS running, check the bound port in" >&2
+    echo "  The game must be RUNNING with a save loaded. VR: with a headset, or headless" >&2
+    echo "  through tools/vr-headless.sh. SE/AE: with the user's approval, start it with" >&2
+    echo "  python tools/skyrim-launch.py run --owner NAME --queue, then check that skse64.log" >&2
+    echo "  shows the DevBench plugin loaded (python tools/skse-load-status.py devbench)." >&2
+    echo "  If it IS running, check the bound port in" >&2
     echo "  Data/SKSE/Plugins/devbench/runtime.json or set DEVBENCH_PORT." >&2
 }
 

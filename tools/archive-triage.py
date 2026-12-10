@@ -24,9 +24,16 @@ archive before overwriting it.
 FOMOD archives hold option folders. Files are grouped by the folder prefix in front of the Data root, so
 alternative options show as separate groups -- they are NOT all installed.
 
-DLLs are read (into memory, never to disk) for their SKSE exports. On Skyrim VR they are also searched for
-VR build markers -- a heuristic for VR only, because SKSE silently refuses a DLL built for another runtime.
-On SE/AE the VR check is skipped and the output says so.
+DLLs are read (into memory, never to disk) for their SKSE exports and for VR build markers, because SKSE
+silently refuses a DLL built for another runtime. The runtime is read from the game folder: SkyrimVR.exe is VR;
+SkyrimSE.exe is SE (1.5.x) or AE (1.6+) by its ProductVersion string, "SE/AE" when the version cannot be read. A folder
+holding both executables is reported as ambiguous, never guessed.
+  VR      no markers is UNPROVEN, not proof of an SE-only build.
+  SE/AE   VR markers flag a likely VR-only build, which SKSE64 will not load.
+  AE      an SKSE plugin (it exports SKSEPlugin_Load) without SKSEPlugin_Version will not load on AE 1.6+
+          (also shown when the runtime is SE/AE with an unread version, ambiguous or unknown).
+  SE      an SKSE plugin without SKSEPlugin_Query will not load on SE 1.5.97.
+Exports and markers are byte searches, a heuristic: a name in the bytes is not proof of an export table entry.
 
 Usage:
     python tools/archive-triage.py <archive|dir> [more ...] [--json OUT.json] [--data DIR] [--all]
@@ -197,7 +204,7 @@ def crc_of(p: Path) -> str:
 
 
 def dll_markers(sevenz, arc, inner, runtime):
-    """(size or None, VR markers or None when the VR check does not apply, exports)."""
+    """(size, VR markers found, exports); (None, None, []) when the DLL could not be read."""
     try:
         r = run_7z(sevenz, ["e", "-so", "-spd", arc, "--", inner])
     except (OSError, subprocess.TimeoutExpired):
@@ -206,16 +213,81 @@ def dll_markers(sevenz, arc, inner, runtime):
     if not b:
         return None, None, []
     exports = [e for e in SKSE_EXPORTS if e.encode() in b]
-    markers = None if runtime == "SE/AE" else [m.decode() for m in VR_MARKERS if m in b]
+    # Searched on every runtime: on VR a hit says the build targets VR; on SE/AE it says the DLL is likely VR-only.
+    markers = [m.decode() for m in VR_MARKERS if m in b]
     return len(b), markers, exports
 
 
+PRODUCT_VERSION_KEY = "ProductVersion".encode("utf-16-le") + b"\0\0"
+VERSION_TEXT = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+
+
+def exe_version(path: Path):
+    """(major, minor, build) from the exe's ProductVersion string, or None when it cannot be read.
+
+    The string, not VS_FIXEDFILEINFO: SkyrimVR.exe 1.4.15 carries 1.0.0.0 in its fixed info and "1.4.15.0" only in
+    the strings (measured on one install), and CommonLibSSE reads the ProductVersion string for the same reason."""
+    try:
+        b = path.read_bytes()
+    except OSError:
+        return None
+    at = b.find(PRODUCT_VERSION_KEY)
+    if at < 0:
+        return None
+    pos = at + len(PRODUCT_VERSION_KEY)
+    while pos + 1 < len(b) and b[pos:pos + 2] == b"\0\0" and (pos - at) < len(PRODUCT_VERSION_KEY) + 4:
+        pos += 2                                     # the value is padded to a 4-byte boundary
+    end = pos
+    while end + 1 < len(b) and b[end:end + 2] != b"\0\0" and end - pos < 64:
+        end += 2
+    m = VERSION_TEXT.match(b[pos:end].decode("utf-16-le", "replace"))
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
 def detect_runtime(game: Path) -> str:
-    if (game / "SkyrimVR.exe").is_file():
+    """VR, SE, AE, SE/AE (SkyrimSE.exe whose version could not be read), ambiguous (both executables), unknown."""
+    vr, se = (game / "SkyrimVR.exe").is_file(), (game / "SkyrimSE.exe").is_file()
+    if vr and se:
+        return "ambiguous"
+    if vr:
         return "VR"
-    if (game / "SkyrimSE.exe").is_file():
-        return "SE/AE"
+    if se:
+        v = exe_version(game / "SkyrimSE.exe")
+        if v is None:
+            return "SE/AE"
+        return "AE" if v[:2] >= (1, 6) else "SE"
     return "unknown"
+
+
+FLAT = ("SE", "AE", "SE/AE")
+
+
+def dll_verdict(d, runtime):
+    """The DLL line's runtime verdict: VR markers read for this runtime, plus a missing-export finding."""
+    m = d["vr_markers"]
+    if d["size"] is None:
+        return "could not be read from the archive: no runtime check"
+    if m and runtime in FLAT:
+        v = "VR markers: {} -> WRONG RUNTIME? likely a VR-only build, which SKSE64 will not load on SE/AE".format(
+            ", ".join(m))
+    elif m:
+        v = "VR markers: " + ", ".join(m)
+    elif runtime in FLAT:
+        v = "no VR markers"
+    else:
+        v = ("no VR markers -> UNPROVEN, not proof of an SE-only build (on the dev install 12 of 126 "
+             "working VR DLLs carried none)")
+    if runtime == "unknown":
+        v += " [the game runtime was not identified]"
+    elif runtime == "ambiguous":
+        v += " [runtime ambiguous: SkyrimVR.exe and SkyrimSE.exe are both in the game folder]"
+    ex = d["exports"]
+    if "SKSEPlugin_Load" in ex:
+        if runtime in ("AE", "SE/AE", "unknown", "ambiguous") and "SKSEPlugin_Version" not in ex:
+            v += "  !! no SKSEPlugin_Version -> will not load on AE 1.6+"
+        if runtime == "SE" and "SKSEPlugin_Query" not in ex:
+            v += "  !! no SKSEPlugin_Query -> will not load on SE 1.5.97"
+    return v
 
 
 def triage(sevenz, arc, data: Path, game: Path, runtime):
@@ -282,15 +354,7 @@ def show(t, runtime, show_all):
                 print("     {:7} {} file(s) -> {}".format(kind, len(xs), clean(folder)))
     for d in t["dlls"]:
         ex = ",".join(d["exports"]) or "none found"
-        if d["vr_markers"] is None:
-            v = "VR-marker check skipped: this install is SE/AE (the check is a VR-only heuristic)"
-        elif d["vr_markers"]:
-            v = "VR markers: " + ", ".join(d["vr_markers"])
-        else:
-            v = ("no VR markers -> UNPROVEN, not proof of an SE-only build (on the dev install 12 of 126 "
-                 "working VR DLLs carried none)")
-        if runtime == "unknown" and d["vr_markers"] is not None:
-            v += " [VR-only heuristic; the game runtime was not identified]"
+        v = dll_verdict(d, runtime)
         print("  DLL {} [{}]  {}  (SKSE exports: {})".format(clean(d["entry"]), clean(d["group"]), v, ex))
     if t["unmapped"]:
         # Not under a Data root and not known game-folder content: where it lands depends on the installer (a mod

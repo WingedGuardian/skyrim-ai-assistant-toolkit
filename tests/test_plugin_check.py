@@ -94,3 +94,72 @@ def test_master_order_is_judged_in_the_engines_order(game):
     (data / "NeedsEsp.esm").write_bytes(header(["Plain.esp"], flags=1))
     (data / "Plain.esp").write_bytes(header())
     assert ("master-order", "NeedsEsp.esm", "Plain.esp") in run(game, ["*Plain.esp", "*NeedsEsp.esm"])
+
+
+# --------------------------------------------------------------------------- slots and light plugins
+
+def many(data, prefix, count, flags=0, ext=".esp"):
+    names = ["%s%04d%s" % (prefix, i, ext) for i in range(count)]
+    for n in names:
+        (data / n).write_bytes(header(flags=flags))
+    return ["*" + n for n in names]
+
+
+@pytest.mark.parametrize("extra, flagged", [(252, False), (253, True)])   # + Skyrim.esm, Update.esm
+def test_more_than_254_full_plugins_is_over_limit(game, extra, flagged):
+    found = run(game, many(game[1], "F", extra))
+    assert (("over-limit", "(load order)", None) in found) is flagged, found[:3]
+
+
+@pytest.mark.parametrize("count, flagged", [(4096, False), (4097, True)])
+def test_more_than_4096_light_plugins_is_over_limit(game, count, flagged):
+    found = run(game, many(game[1], "L", count, flags=0x200))
+    assert (("over-limit", "(load order)", None) in found) is flagged, found[:3]
+    assert len(found) == int(flagged), found[:3]                            # SE/AE: lights alone are fine
+
+
+def test_light_plugins_by_flag_and_by_extension_are_not_full(game):
+    """300 light plugins with 2 full ones: no full-slot finding (a light plugin counted as full would be 302)."""
+    lines = many(game[1], "L", 150, flags=0x200) + many(game[1], "E", 150, flags=1, ext=".esl")
+    assert run(game, lines) == []
+
+
+def test_light_plugins_on_vr_need_esl_support(game):
+    root, data = game
+    (data / "SkyrimVR.esm").write_bytes(header(flags=1))
+    (data / "Light.esp").write_bytes(header(flags=0x200))
+    (data / "Full.esp").write_bytes(header())
+    assert run(game, ["*Full.esp"]) == []                                   # VR with no light plugin: nothing
+    assert run(game, ["*Full.esp", "*Light.esp"]) == [("light-unsupported", "Light.esp", None)]
+    dll = data / "SKSE" / "Plugins" / "skyrimvresl.dll"
+    dll.parent.mkdir(parents=True)
+    dll.write_bytes(b"MZ")
+    assert run(game, ["*Full.esp", "*Light.esp"]) == []
+
+
+def test_esl_support_in_an_mo2_folder_counts_on_vr(game, tmp_path):
+    root, data = game
+    (root / "SkyrimVR.exe").write_bytes(b"")
+    (data / "Light.esl").write_bytes(header(flags=1))
+    mod = tmp_path / "mods" / "VR ESL Support"
+    (mod / "SKSE" / "Plugins").mkdir(parents=True)
+    (mod / "SKSE" / "Plugins" / "skyrimvresl.dll").write_bytes(b"MZ")
+    assert run(game, ["*Light.esl"]) == [("light-unsupported", "Light.esl", None)]
+    assert run(game, ["*Light.esl"], [mod]) == []
+
+
+def test_light_plugins_on_se_ae_are_not_a_finding(game):
+    root, data = game
+    (root / "SkyrimSE.exe").write_bytes(b"")
+    (data / "Light.esp").write_bytes(header(flags=0x200))
+    assert run(game, ["*Light.esp"]) == []
+
+
+def test_over_limit_sets_exit_1(game, capsys, monkeypatch):
+    root, data = game
+    lines = many(data, "F", 253)
+    (root / "plugins.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    monkeypatch.setattr(pc, "mo2_folders", lambda environ: ([], None))
+    monkeypatch.setenv("SKYRIM_GAME_ROOT", str(root))
+    assert pc.main(["--plugins-txt", str(root / "plugins.txt"), "--data", str(data)]) == 1
+    assert "over-limit" in capsys.readouterr().out

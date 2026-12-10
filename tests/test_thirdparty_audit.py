@@ -632,6 +632,16 @@ def test_the_registry_covers_the_manual_audit_floor():
             assert check in ta.CHECKS
 
 
+def test_se_ae_runtime_prerequisites_are_registered_beside_the_vr_ones():
+    """SKSE and the Address Library exist per runtime; the registry names the SE/AE builds, not only the VR ones."""
+    by_name = {s["name"]: s for s in ta.REGISTRY}
+    for vr, flat, nexus_id in (("SKSE VR", "SKSE64", 30379),
+                               ("VR Address Library", "Address Library for SKSE Plugins", 32444)):
+        assert vr in by_name and flat in ta.AUDIT_FLOOR
+        assert by_name[flat]["upstream"] == ("nexus", "skyrimspecialedition", nexus_id)
+        assert by_name[flat].get("not_delivered") and not by_name[flat].get("pins")
+
+
 def test_the_registry_reads_pins_from_the_repo_never_from_itself():
     """No pinned version is written into the registry: a version literal there would go stale silently."""
     src = SCRIPT.read_text(encoding="utf-8")
