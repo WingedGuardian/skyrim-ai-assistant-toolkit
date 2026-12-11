@@ -483,6 +483,14 @@ def claim(slot, owner, reason, pid=None, session=None, path=None, also_free=(), 
         row = {"owner": owner, "kind": "process" if pid is not None else "session", "pid": pid, "pid_start": start,
                "session": session, "reason": reason,
                "claimed_at": previous["claimed_at"] if same else stamp(now), "last_activity": stamp(now)}
+        if same:
+            # A re-claim keeps the turn's obligations: its backed-up files and a pending restoration stay recorded, so
+            # release still refuses until they are restored, and a queued turn stays the queue's (4.5.0 review F2).
+            for field in ("context", "restore_pending"):
+                if previous.get(field):
+                    row[field] = previous[field]
+            if str(previous.get("reason") or "").startswith("queued launch: "):
+                row["reason"] = previous["reason"]
         ledger.value[slot] = owner
         ledger.table(DETAILS)[key(slot)] = row
         ledger.table(RELEASES).pop(key(slot), None)
@@ -800,6 +808,13 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
             # (4.5.0 review A-L1).
             raise Refused("{!r} holds {} by name only (an older claim with no details); release it with "
                           "`shared_claims.py release SLOT --owner {}` and queue again".format(owner, ", ".join(bare), owner))
+        for slot in SLOTS:
+            unfinished = _obligation(ledger.details(slot)) if ledger.value.get(slot) == owner else None
+            if unfinished:
+                # A new turn over an unrestored one would back up the test's edit as the "original" and orphan the
+                # real backup (4.5.0 review F1): the previous turn is restored first.
+                raise Refused("{!r} still has an unfinished earlier turn on {}: {}; restore it before queueing "
+                              "again".format(owner, slot, unfinished))
         if ticket.get("files") or ticket.get("game_files"):
             folder = _contexts_dir(ledger_file) / ticket["ticket"]
             try:
@@ -910,6 +925,17 @@ def _unrestored(details):
         return None
     return ("the test's files were backed up at its turn and are not restored yet ({}); after the game has closed run "
             "`shared_claims.py restore --owner {}`".format(folder, details.get("owner")))
+
+
+def _obligation(details):
+    """Why a held slot still owes cleanup (unrestored test files or an unfinished `off`), or None."""
+    unrestored = _unrestored(details)
+    if unrestored:
+        return unrestored
+    pending = (details or {}).get("restore_pending")
+    if pending and Path(str(pending)).exists():
+        return "the run's restoration has not finished ({} exists); finish it with `off`".format(pending)
+    return None
 
 
 def _owned_context(owner, path=None):

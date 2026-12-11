@@ -213,7 +213,8 @@ def dll_markers(sevenz, arc, inner, runtime):
     if not b:
         return None, None, []
     exports = [e for e in SKSE_EXPORTS if e.encode() in b]
-    # Searched on every runtime: on VR a hit says the build targets VR; on SE/AE it says the DLL is likely VR-only.
+    # Searched on every runtime: on VR a hit says the build targets VR; on SE/AE, with no SKSEPlugin_Version
+    # export, it says the DLL is likely VR-only (dll_verdict).
     markers = [m.decode() for m in VR_MARKERS if m in b]
     return len(b), markers, exports
 
@@ -267,9 +268,14 @@ def dll_verdict(d, runtime):
     m = d["vr_markers"]
     if d["size"] is None:
         return "could not be read from the archive: no runtime check"
-    if m and runtime in FLAT:
+    if m and runtime in FLAT and "SKSEPlugin_Version" not in d["exports"]:
         v = "VR markers: {} -> WRONG RUNTIME? likely a VR-only build, which SKSE64 will not load on SE/AE".format(
             ", ".join(m))
+    elif m and runtime in FLAT:
+        # A multi-runtime (CommonLibSSE-NG) build exports SKSEPlugin_Version and carries VR strings too: on one VR
+        # install 118 of 187 SKSE DLLs did, OAR and SkyPatcher among them (4.5.0 review B1).
+        v = ("VR markers: {} -> UNPROVEN: a multi-runtime build carries these too; check the mod page lists "
+             "SE/AE".format(", ".join(m)))
     elif m:
         v = "VR markers: " + ", ".join(m)
     elif runtime in FLAT:

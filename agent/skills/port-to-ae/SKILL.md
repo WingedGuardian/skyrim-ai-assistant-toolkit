@@ -24,14 +24,14 @@ For every DLL in `Data/SKSE/Plugins/`:
 
 ## Step 3: Plugins (ESP / ESM / ESL)
 
-- [ ] ESL range: `xx000800`-`xx000FFF` with a header-1.70 plugin works everywhere. From SE/AE 1.6.1130, light plugins at header 1.71 may use object IDs from `0x001`; an older game build or VR does not. Pick the range for the oldest runtime you claim.
-- [ ] Creation Club content is made of light plugins. A mod that masters a Creation Club plugin needs it on the user's install; check the plugin list instead of assuming it is there.
+- [ ] ESL range: `xx000800`-`xx000FFF` with a header-1.70 plugin works on every SE/AE build (VR needs the ESL support plugin). From SE/AE 1.6.1130, light plugins at header 1.71 may use object IDs from `0x001`; an older game build or VR does not, and the KB records a measured caveat with that range (search it for 1.71). Pick the range for the oldest runtime you claim.
+- [ ] Creation Club content is mostly light (ESL-flagged) plugins, some of them `.esm`. A mod that masters a Creation Club plugin needs it on the user's install; check the plugin list instead of assuming it is there.
 - [ ] Masters and ONAM rules are the same as on SE.
 
 ## Step 4: Scripts, meshes, textures
 
-- [ ] `.pex` files compiled for SE load on AE unchanged. SKSE function availability depends on the SKSE build for the user's game version; check the SKSE version, not the script.
-- [ ] Meshes and textures are format-compatible (both use BSTriShape / SSE format).
+- [ ] `.pex` files compiled for SE need no conversion for AE (the same Papyrus VM). SKSE function availability depends on the SKSE build for the user's game version; check the SKSE version, not the script.
+- [ ] Meshes and textures need no conversion (both use the SSE formats, BSTriShape meshes).
 
 ## Step 5: Test
 

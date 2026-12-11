@@ -4,6 +4,7 @@
 #
 #   bash tools/vr-headless.sh status
 #   bash tools/vr-headless.sh run --desktop background|current [--park] [--emu] [--force]   # managed session
+#   bash tools/vr-headless.sh run --desktop <choice> --owner NAME --queue [--hold] [--test-file PATH]...   # queued
 #   bash tools/vr-headless.sh on --owner NAME [--park]
 #   bash tools/vr-headless.sh launch --desktop background|current --owner NAME
 #   bash tools/vr-headless.sh stop             # orderly exit of the owned game, then off

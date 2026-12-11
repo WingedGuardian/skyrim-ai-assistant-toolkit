@@ -37,7 +37,7 @@ function runtimeOf(gameRoot) {
 }
 
 function gameFolders(runtime) {
-    return runtime === 'se' ? SE_FOLDERS.concat(GAME_FOLDERS.filter(g => !SE_FOLDERS.includes(g))) : GAME_FOLDERS;
+    return runtime === 'se' ? SE_FOLDERS : GAME_FOLDERS;   // SE never falls back to VR's folder (4.5.0 review S2)
 }
 
 // The game folder whose runtime orders the probe: $SKYRIM_GAME_ROOT > the paths file > the toolkit folder.

@@ -16,7 +16,7 @@ The answer is almost always one of four things, and each needs different evidenc
 
 ## 1. Identify the quest
 
-Get its FormID from the user, the console (`help "<name>" 4` lists QUST matches), or House Carl. Use the
+Get its FormID from the user, the console (`help "<name>" 4` lists every matching form; the QUST rows are the quests), or House Carl. Use the
 plugin-qualified identity (`XXXXXX:Plugin.esp`) from here on.
 
 ## 2. What the plugins define (offline, no game needed)

@@ -36,14 +36,26 @@ VOLATILE = {"frame", "lastTaskFrame", "pendingTasks", "time", "timestamp", "game
 ID_KEYS = ("formId", "formID", "id", "editorId", "editorID", "name")
 
 
+def game_root() -> Path:
+    """The game folder ($SKYRIM_GAME_ROOT, skyrim-paths.env, else the toolkit's folder), as devbench_own reads it:
+    a toolkit installed outside the game folder must still find the game's port (4.5.0 review S3)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import skyrim_paths
+        return Path(skyrim_paths.game_root(toolkit=ROOT)[0])
+    except (ImportError, ValueError, OSError):
+        return ROOT
+
+
 def port() -> int:
     if os.environ.get("DEVBENCH_PORT"):
         return int(os.environ["DEVBENCH_PORT"])
-    runtime = ROOT / "Data" / "SKSE" / "Plugins" / "devbench" / "runtime.json"
+    game = game_root()
+    runtime = game / "Data" / "SKSE" / "Plugins" / "devbench" / "runtime.json"
     try:
         return int(json.loads(runtime.read_text(encoding="utf-8"))["port"])
     except (OSError, ValueError, KeyError, TypeError):
-        return 8921 if (ROOT / "SkyrimVR.exe").exists() else 8920
+        return 8921 if (game / "SkyrimVR.exe").exists() else 8920
 
 
 def inspect(kind: str, base: str, timeout: float = 15.0):

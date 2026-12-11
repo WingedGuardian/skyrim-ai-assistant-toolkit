@@ -3,6 +3,7 @@
 
     bash tools/vr-headless.sh status
     bash tools/vr-headless.sh run --desktop background|current [--park] [--emu] [--owner NAME]
+    bash tools/vr-headless.sh run --desktop <choice> --owner NAME --queue [--hold] [--test-file PATH]... [--game-file PATH]...
                                                # the managed session: prepare, launch, wait for the game to
                                                # exit, then restore when ownership and runtime checks permit
     bash tools/vr-headless.sh on --owner NAME [--park]   # stage with an existing queue turn
@@ -1599,21 +1600,34 @@ def seal_test_files(owner) -> None:
     import shared_claims
     held = shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path()))
     if held and not held["sealed"]:
-        shared_claims.seal(owner, path=str(shared_claims.write_ledger_path()))
+        path = str(shared_claims.write_ledger_path())
+        rows = shared_claims.seal(owner, path=path)
         print(json.dumps({"test_files_sealed": held["folder"]}), flush=True)
+        # Only what the test writes between its turn and this seal is undone afterwards: an edit made before queueing
+        # was backed up as the original, and one made while the game runs is kept as another session's (4.5.0 review
+        # F3). Say so when the window held no change.
+        original = {row["path"]: row.get("original") for row in shared_claims._owned_context(owner, path)
+                    .manifest()["files"] if not row.get("game")}
+        same = [row["path"] for row in rows if row["path"] in original and row["published"] == original[row["path"]]]
+        if same:
+            print("WARNING: these listed test files are unchanged since the turn began, so the run will undo nothing "
+                  "in them: {}. Change a listed file after the turn is taken (`--queue --hold`, or a script's "
+                  "wait_for_turn), never before queueing or during the game.".format(", ".join(same)),
+                  file=sys.stderr, flush=True)
 
 
-def restore_test_files(owner) -> None:
+def restore_test_files(owner) -> bool:
     """After the game exited: undo the test's changes to the files its queue turn backed up. A refusal (a game
-    still running, an unreadable journal) leaves the turn held: the queue will not release it unrestored."""
+    still running, an unreadable journal) leaves the turn held: the queue will not release it unrestored.
+    True when nothing was listed or the restore finished (4.5.0 review F4: the caller's exit code says so)."""
     if not owner:
-        return
+        return True
     import shared_claims
     try:
         path = str(shared_claims.write_ledger_path())
         held = shared_claims.test_files(owner, path=path)
         if not held or held["restored"]:
-            return
+            return True
         report = shared_claims.restore(owner, path=path)
         # First, not buried in the JSON: an edit anyone made to a game file during the run was undone with it.
         after_run = report.get("after_run") or {}
@@ -1625,9 +1639,11 @@ def restore_test_files(owner) -> None:
         for name, why in report["kept"].items():
             print("WARNING: kept as it is now, not restored: {} ({}); its original is in {}".format(
                 name, why, held["folder"]), file=sys.stderr)
+        return True                    # a returned restore recorded its finish; a retryable one raised (ValueError)
     except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
         print("WARNING: the test's listed files were not restored ({}); the turn stays held. After the game has "
               "closed: `python tools/shared_claims.py restore --owner {}`".format(e, owner), file=sys.stderr)
+        return False
 
 
 def release_queued_claims(owner) -> None:
@@ -2154,12 +2170,16 @@ def main(argv) -> int:
                                           "if_declined": ("python tools/shared_claims.py restore --owner {}, then "
                                                           .format(CLAIM_OWNER) if listed else "") + release}))
                         return 10
+                restored = True
                 try:
-                    return cmd_run(desktop, park="--park" in flags, emu="--emu" in flags, force="--force" in flags)
+                    code = cmd_run(desktop, park="--park" in flags, emu="--emu" in flags, force="--force" in flags)
                 finally:                  # also covers the reconfirmed run after `--queue --hold`
                     if not RESTORE_UNFINISHED:    # an unfinished restore keeps the turn (cmd_run said so)
-                        restore_test_files(CLAIM_OWNER)
+                        restored = restore_test_files(CLAIM_OWNER)
                         release_queued_claims(CLAIM_OWNER)
+                # A run whose listed files were not restored is not a success, whatever the game did (4.5.0 review
+                # F4; skyrim-launch.py returns 3 the same way).
+                return 3 if code == 0 and not restored else code
     except Refused as e:
         print("ERROR: {}".format(e), file=sys.stderr)
         return 2
@@ -2168,6 +2188,11 @@ def main(argv) -> int:
         return 2
     except (ValueError, RuntimeError, OSError) as e:   # skyrim-paths.env unreadable, a vrsettings that is not
         print("ERROR: {}".format(e), file=sys.stderr)  # JSON, a desktop/process call the OS refused
+        return 2
+    except Exception as e:     # silent-ok: printed and exit 2. shared_claims.Refused (a seal or restore-pending refusal,
+        if type(e).__name__ != "Refused":     # 4.5.0 review nit) is its own class; anything else propagates as before
+            raise
+        print("ERROR: {}".format(e), file=sys.stderr)
         return 2
     print(USAGE, file=sys.stderr)
     return 2

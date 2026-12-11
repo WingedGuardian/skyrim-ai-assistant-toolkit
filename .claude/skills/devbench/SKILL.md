@@ -62,9 +62,11 @@ an X4 session on one machine, never start a game over each other: `bash tools/vr
 tools/skyrim-launch.py run --owner <your session name> --queue [--test-file PATH]... [--game-file PATH]...` on SE/AE
 (it starts skse64_loader.exe, or SkyrimSE.exe with `--vanilla`; the game window opens on the user's desktop and may
 take focus, so say so when asking; DevBench answers on 8920). It waits its turn, claims both
-shared slots for that owner, runs, and releases them afterwards (kept if restoration fails, until `off` succeeds).
+shared slots for that owner, runs, and releases them afterwards (kept if restoration fails: until `off` succeeds on
+VR, until `shared_claims.py restore --owner NAME` on SE/AE; the run then exits 3).
 To reconfirm a delayed launch, add `--hold`: it stops at the turn with exit 10 and prints the exact next command.
-After the user confirms, run `run --desktop <same> --owner <same>` (plus `--park`/`--emu` if used) within 30 minutes,
+After the user confirms, run the printed command (VR: `run --desktop <same> --owner <same>` plus `--park`/`--emu` if
+used; SE/AE: `run --owner <same>`) within 30 minutes,
 leaving out `--queue`, `--hold`, `--approved-at`, `--reason`, `--queue-timeout`, `--test-file` and `--game-file`: the
 held turn already carries them. If the user declines, run the `if_declined` commands it printed (restore, then
 release). A slot held by another owner is a live claim:
@@ -77,6 +79,9 @@ files=[absolute paths])`, or `files=[]` when it changes none or keeps its own jo
 refuses a test without the list, backs the files up when it grants the turn, and keeps the turn's slots until
 `python tools/shared_claims.py restore --owner NAME` has run after the game closed: it puts the originals back and
 keeps other sessions' edits to the same files. Run `seal --owner NAME` just before starting the game, after staging.
+**Only what the test writes between its turn and the seal is undone:** an edit made before queueing is backed up as
+the original, and one made while the game runs is kept as another session's. From the command line, stage after the
+turn with `--queue --hold`; the seal warns about any listed file still unchanged.
 Files the game itself rewrites during the run that must go back (SkyrimNet settings; never saves) are listed with
 `game_files=[...]` / `--game-file PATH`: they are reset after exit, and the version the run left stays in the journal.
 List only files the game rewrites: until the restore, agents' edits to them are refused (W-/S-GAME-FILE-HELD).

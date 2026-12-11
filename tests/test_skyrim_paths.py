@@ -73,7 +73,7 @@ def test_an_se_game_folder_puts_the_se_folders_first(tmp_path, monkeypatch):
     base = make_games(tmp_path, "Skyrim VR", "Skyrim Special Edition GOG")
     chosen, others = skyrim_paths.find_game_dir("Logs/Script", base=base)
     assert chosen == base / "Skyrim Special Edition GOG" / "Logs" / "Script"
-    assert others == [base / "Skyrim VR" / "Logs" / "Script"]
+    assert others == []                                    # VR's folder is another game's (4.5.0 review S2)
 
 
 def test_a_vr_game_folder_puts_the_vr_folder_first(tmp_path, monkeypatch):

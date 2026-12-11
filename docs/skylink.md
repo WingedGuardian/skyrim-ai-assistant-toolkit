@@ -38,6 +38,10 @@ mod's own folder, because the agent runs outside MO2's virtual Data folder).
   startup_timeout_sec = 30
   tool_timeout_sec = 120
   ```
+- **OpenCode, Antigravity:** register the same executable as a local (stdio) MCP server in that agent's own MCP
+  settings, under the name `skylink_vr`. This page does not give their exact config yet.
+
+The name `skylink_vr` is used for the SE/AE build too: the deny names below are built from it, so keep it.
 
 Restart the agent after registering, launch the game, load a save, then ask it to run `check_connection`.
 
@@ -57,6 +61,8 @@ check the names your version lists before relying on the list.
 - Codex: in its `[mcp_servers.skylink_vr]` table,
   `disabled_tools = ["save_game", "load_save", "load_most_recent_save", "take_snapshot"]`
   (`codex mcp get skylink_vr` lists them).
+- OpenCode, Antigravity: not covered here yet; use that agent's own setting for disabling a single MCP tool, if it
+  has one, and confirm the four tools no longer appear in its tool list.
 
 ## Using it with the toolkit
 

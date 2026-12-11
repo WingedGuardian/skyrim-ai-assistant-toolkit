@@ -103,3 +103,17 @@ def test_a_repeated_id_keeps_the_rest_of_the_list_matched_by_id():
     a = snap(inventory=[{"formId": "0x1", "count": 1}, {"formId": "0x1", "count": 2}, {"formId": "0x2", "count": 5}])
     b = snap(inventory=[{"formId": "0x2", "count": 5}, {"formId": "0x1", "count": 1}, {"formId": "0x1", "count": 2}])
     assert gs.diff(a, b) == []
+
+
+def test_the_port_comes_from_the_configured_game_folder(tmp_path, monkeypatch):
+    """4.5.0 review S3: a toolkit outside the game folder reads the game's runtime.json, not its own folder's."""
+    game = tmp_path / "game"
+    runtime = game / "Data" / "SKSE" / "Plugins" / "devbench" / "runtime.json"
+    runtime.parent.mkdir(parents=True)
+    runtime.write_text('{"port": 8931}', encoding="utf-8")
+    monkeypatch.delenv("DEVBENCH_PORT", raising=False)
+    monkeypatch.setenv("SKYRIM_GAME_ROOT", str(game))
+    assert gs.port() == 8931
+    runtime.unlink()
+    (game / "SkyrimVR.exe").write_bytes(b"")
+    assert gs.port() == 8921

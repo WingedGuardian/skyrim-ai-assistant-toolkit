@@ -124,6 +124,18 @@ def test_vr_without_esl_support_has_255_full_slots(game, esl_support, extra, fla
     assert (("over-limit", "(load order)", None) in found) is flagged, found[:3]
 
 
+def test_light_plugins_take_full_slots_on_vr_without_esl_support(game):
+    """4.5.0 review S1: VR without ESL support ignores the light flag, so 250 full + 10 light is 263 in 255 slots."""
+    root, data = game
+    (data / "SkyrimVR.esm").write_bytes(header(flags=1))
+    lines = ["*SkyrimVR.esm"] + many(data, "F", 250) + many(data, "L", 10, flags=0x200)
+    assert ("over-limit", "(load order)", None) in run(game, lines)
+    dll = data / "SKSE" / "Plugins" / "skyrimvresl.dll"
+    dll.parent.mkdir(parents=True)
+    dll.write_bytes(b"MZ")
+    assert ("over-limit", "(load order)", None) not in run(game, lines)     # with support: 253 full + 10 light
+
+
 @pytest.mark.parametrize("count, flagged", [(4096, False), (4097, True)])
 def test_more_than_4096_light_plugins_is_over_limit(game, count, flagged):
     found = run(game, many(game[1], "L", count, flags=0x200))

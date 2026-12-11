@@ -669,3 +669,100 @@ def test_release_defaults_to_the_pinned_queue_ledger(L, tmp_path, monkeypatch):
     sc.check(sc.SLOTS[0], "q")
     sc.release(sc.SLOTS[0], "q")
     assert json.loads(real.read_text()).get(sc.SLOTS[0]) is None
+
+
+def test_a_second_turn_over_an_unrestored_one_is_refused(L, tmp_path):
+    """4.5.0 review F1: a new turn for the same owner while the previous turn's files are unrestored would back up the
+    test's edit as the original and orphan the real backup."""
+    config = tmp_path / "test.ini"
+    config.write_bytes(b"a=1\n")
+    sc.enqueue("t", "test", ME, "first", alive=live, files=[str(config)])
+    sc.take_turn("t", alive=live, games=none)
+    config.write_bytes(b"a=TEST\n")                                          # the test's edit; restore never ran
+    sc.enqueue("t", "test", ME, "second", alive=live, files=[str(config)])
+    with pytest.raises(sc.Refused, match="unfinished earlier turn"):
+        sc.take_turn("t", alive=live, games=none)
+    report = sc.restore("t", games=none)                                     # the first turn's backup still works
+    assert config.read_bytes() == b"a=1\n", report
+
+
+def test_a_turn_with_an_unfinished_off_is_not_retaken(L, tmp_path):
+    sc.enqueue("t", "test", ME, "first", alive=live, files=[])
+    sc.take_turn("t", alive=live, games=none)
+    state = tmp_path / "state.json"
+    state.write_text("{}", encoding="utf-8")
+    sc.mark_restore_pending("t", state)
+    sc.enqueue("t", "test", ME, "second", alive=live, files=[])
+    with pytest.raises(sc.Refused, match="restoration has not finished"):
+        sc.take_turn("t", alive=live, games=none)
+    state.unlink()
+    assert sc.take_turn("t", alive=live, games=none)["turn"]
+
+
+def test_a_reclaim_keeps_the_turns_restore_obligation(L, tmp_path):
+    """4.5.0 review F2: claiming a slot you already hold must not erase its backed-up files or the queued reason."""
+    config = tmp_path / "test.ini"
+    config.write_bytes(b"a=1\n")
+    sc.enqueue("t", "test", ME, "first", alive=live, files=[str(config)])
+    sc.take_turn("t", alive=live, games=none)
+    before = sc.Ledger(L).details(sc.SLOTS[0])
+    sc.claim(sc.SLOTS[0], "t", "still working")
+    after = sc.Ledger(L).details(sc.SLOTS[0])
+    assert after["context"] == before["context"] and after["reason"] == before["reason"]
+    with pytest.raises(sc.Refused, match="not restored yet"):
+        sc.release(sc.SLOTS[0], "t")
+
+
+def test_a_run_whose_listed_files_were_not_restored_exits_3(L, monkeypatch):
+    """4.5.0 review F4: a failed restore of the listed files keeps the turn and is not exit 0."""
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "wait_for_turn", lambda *a, **k: {"turn": True})
+    monkeypatch.setattr(vrh, "release_queued_claims", lambda owner: None)
+    monkeypatch.setattr(vrh, "cmd_run", lambda desktop, **_: 0)
+    vrh.RESTORE_UNFINISHED = False
+    monkeypatch.setattr(vrh, "restore_test_files", lambda owner: False)
+    assert vrh.main(["run", "--owner", "a", "--queue", "--desktop", "background"]) == 3
+    monkeypatch.setattr(vrh, "restore_test_files", lambda owner: True)
+    assert vrh.main(["run", "--owner", "a", "--queue", "--desktop", "background"]) == 0
+
+
+def test_restore_test_files_says_whether_it_finished(L, tmp_path, monkeypatch):
+    vrh = _vrh()
+    config = tmp_path / "c.yaml"
+    config.write_bytes(b"a: 1\n")
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    vrh.wait_for_turn("h", "background", "r", None, 1, sleep=lambda s: None, files=[str(config)])
+    vrh.seal_test_files("h")
+    monkeypatch.setattr(sc, "running_games", lambda: ["skyrimvr.exe"])
+    assert vrh.restore_test_files("h") is False
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    assert vrh.restore_test_files("h") is True
+    assert vrh.restore_test_files("nobody") is True
+
+
+def test_seal_warns_when_a_listed_test_file_is_unchanged_since_the_turn(L, tmp_path, monkeypatch, capsys):
+    """4.5.0 review F3: only edits made between the turn and the seal are undone; an untouched listed file says so."""
+    vrh = _vrh()
+    edited, untouched = tmp_path / "a.ini", tmp_path / "b.ini"
+    edited.write_bytes(b"a=1\n")
+    untouched.write_bytes(b"b=1\n")
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    vrh.wait_for_turn("w", "background", "r", None, 1, sleep=lambda s: None, files=[str(edited), str(untouched)])
+    edited.write_bytes(b"a=TEST\n")
+    vrh.seal_test_files("w")
+    err = capsys.readouterr().err
+    assert "unchanged since the turn began" in err and str(untouched.resolve()) in err
+    assert str(edited.resolve()) not in err
+
+
+def test_a_shared_claims_refusal_in_a_queued_run_is_exit_2_not_a_traceback(L, monkeypatch, capsys):
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "wait_for_turn", lambda *a, **k: {"turn": True})
+
+    def refuse(desktop, **_):
+        raise sc.Refused("sealed twice")
+    monkeypatch.setattr(vrh, "cmd_run", refuse)
+    monkeypatch.setattr(vrh, "restore_test_files", lambda owner: True)
+    monkeypatch.setattr(vrh, "release_queued_claims", lambda owner: None)
+    assert vrh.main(["run", "--owner", "a", "--queue", "--desktop", "background"]) == 2
+    assert "ERROR: sealed twice" in capsys.readouterr().err

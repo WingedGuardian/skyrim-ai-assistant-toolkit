@@ -2,7 +2,7 @@
 
 ## v4.5.0 — unreleased
 
-- **Launch queue and shared claims.** `vr-headless run --owner NAME --queue` waits for its turn in a shared queue
+- **Launch queue and shared claims.** `vr-headless run --desktop <choice> --owner NAME --queue` waits for its turn in a shared queue
   (`tools/shared_claims.py`), claims both shared slots (shared configuration and live test) for that owner, and
   releases them after the run. Launches refuse while another owner holds a slot. Claims record their holder process
   and last activity, so only a claim whose holder is gone and has been quiet for 30 minutes can be released by
@@ -23,8 +23,13 @@
   or neighbouring lines keeps the live file and reports it. Files the game itself rewrites during the run (for
   example SkyrimNet's settings) are listed with `--game-file`: they go back to their original afterwards, and the
   report names where the run's version was kept (`RESET: ... kept at ...`). Saves are refused as test or game files.
+- **Only what a test writes between its turn and the launch is undone:** an edit made before queueing is backed up as
+  the original, and one made while the game runs is kept as another session's. Stage after the turn (`--queue
+  --hold`, or a script's `wait_for_turn`); the launch warns about a listed file still unchanged. A queued
+  `vr-headless run` whose listed files were not restored exits 3, as `skyrim-launch.py` does.
 - **A test's turn is kept until its cleanup has run.** A failed or unfinished restore keeps the claims and the turn
-  until it is retried; they cannot be released by age. A test file that keeps failing to restore (in use, access
+  until it is retried; they cannot be released by age, re-claiming a slot keeps that obligation, and the same owner
+  cannot take a new turn over it. A test file that keeps failing to restore (in use, access
   denied) can be given up on the user's word with `shared_claims.py restore --owner NAME --give-up`; it is left as it
   is and reported. While the test runs it shows as live (restore pending), and
   other sessions cannot restore it mid-test. `shared_claims.py` claim, check, release, release-stale, touch, status, seal
@@ -84,17 +89,18 @@
   changes housekeep's code, so an install that approved the previous version plans only until you approve this one.
 - **Load-order tools follow the game's runtime.** The settings and `plugins.txt` folders are chosen by the exe in
   the game folder (`SkyrimSE.exe`: Steam, GOG, then Epic SE folders first; `SkyrimVR.exe`: the VR folder). VR comes
-  first only when the folder holds neither exe or both. When two `plugins.txt` files exist the tools say which one
+  first only when the folder holds neither exe or both, and an SE/AE install never reads VR's folder. When two `plugins.txt` files exist the tools say which one
   they used and how to choose (`SKYRIM_GAME_ROOT`). The same applies to `generate-baseline.sh`, which also takes a
   `LOADORDER_DIR` override.
 - **LOOT advice** refuses a game folder holding both exes and names the new `--game-type SkyrimSE|SkyrimVR` override.
 - **Launches outside the queue are caught from GOG Galaxy and the Epic launcher too** (Skyrim SE/AE ids), not only
   from Steam.
-- **archive-triage checks SE/AE DLLs:** it reads SE vs AE from the game exe's version, reports a VR-only build found
-  on SE/AE, a plugin without `SKSEPlugin_Version` on AE (it will not load) and one without `SKSEPlugin_Query` on SE
-  1.5.97. A folder holding both exes is reported as ambiguous.
-- **plugin-check: slot limits.** New `over-limit` finding for more than 254 full plugins (255 on Skyrim VR without
-  ESL support) or 4096 light plugins, and `light-unsupported` for each light plugin on Skyrim VR without the VR ESL
+- **archive-triage checks SE/AE DLLs:** it reads SE vs AE from the game exe's version, reports a likely VR-only build
+  on SE/AE (VR markers and no `SKSEPlugin_Version`; a multi-runtime build that carries VR strings is reported as
+  unproven, not VR-only), a plugin without `SKSEPlugin_Version` on AE (it will not load) and one without
+  `SKSEPlugin_Query` on SE 1.5.97. A folder holding both exes is reported as ambiguous.
+- **plugin-check: slot limits.** New `over-limit` finding for more than 254 full plugins or 4096 light plugins (on
+  Skyrim VR without ESL support every plugin takes a full slot, of 255), and `light-unsupported` for each light plugin on Skyrim VR without the VR ESL
   Support plugin.
 - **crash-triage reads the game version of SE/AE dumps** (CrashLoggerSSE writes "Skyrim SSE v..."); before, SE/AE
   dumps showed none. Its known-crash rulings are VR-only and say so.

@@ -330,6 +330,16 @@ def test_a_clean_se_ae_build_is_not_flagged(tmp_path, sevenz, version):
     assert "no VR markers" in dll and "UNPROVEN" not in dll and "!!" not in dll, r.stdout
 
 
+@pytest.mark.parametrize("version", [(1, 5, 97), (1, 6, 1170), None])
+def test_a_multi_runtime_build_with_vr_strings_is_not_called_vr_only(tmp_path, sevenz, version):
+    """4.5.0 review B1: CommonLibSSE-NG builds export SKSEPlugin_Version and carry VR strings (OAR, SkyPatcher)."""
+    entries = [{"path": "Data/SKSE/Plugins/Multi.dll",
+                "data": "MZ SKSEPlugin_Version SKSEPlugin_Query SKSEPlugin_Load VR Address Library openvr"}]
+    r = run(make_archive(tmp_path, "m.7z", entries), sevenz=sevenz, game=game_with_se_exe(tmp_path, version))
+    dll = row(r.stdout, "DLL Data/SKSE/Plugins/Multi.dll")
+    assert "UNPROVEN: a multi-runtime build" in dll and "WRONG RUNTIME" not in dll, r.stdout
+
+
 @pytest.mark.parametrize("version, flagged", [((1, 6, 1170), True), (None, True), ((1, 5, 97), False)])
 def test_an_skse_plugin_without_skseplugin_version_will_not_load_on_ae(tmp_path, sevenz, version, flagged):
     entries = [{"path": "Data/SKSE/Plugins/Old.dll", "data": "MZ SKSEPlugin_Query SKSEPlugin_Load"}]

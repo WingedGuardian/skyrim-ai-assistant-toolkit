@@ -57,12 +57,21 @@ def test_python_lookup(case, tmp_path):
 
 
 def test_a_choice_between_two_plugins_txt_warns_naming_both(tmp_path, capsys):
-    case = next(c for c in CASES if c["id"] == "se-runtime-prefers-se-over-vr")
+    case = next(c for c in CASES if c["id"] == "both-exes-is-unknown-and-falls-back-to-vr")
     env, want = build(case, tmp_path)
     assert same(paths.plugins_txt(env), want)
     err = capsys.readouterr().err
     assert "Skyrim Special Edition" in err and "ignoring:" in err and "Skyrim VR" in err
     assert "PLUGINS_TXT" in err, "the warning must say how to override the choice"
+
+
+def test_a_known_se_runtime_never_names_vrs_load_order(tmp_path, capsys):
+    """4.5.0 review S2: VR's folder is another game's, not a candidate for an SE/AE install."""
+    case = next(c for c in CASES if c["id"] == "se-runtime-prefers-se-over-vr")
+    env, want = build(case, tmp_path)
+    assert same(paths.plugins_txt(env), want)
+    assert capsys.readouterr().err == ""
+    assert "Skyrim VR" not in paths.game_folders("se")
 
 
 def test_a_single_plugins_txt_stays_silent(tmp_path, capsys):

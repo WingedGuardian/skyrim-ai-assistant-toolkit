@@ -527,10 +527,11 @@ def runtime_of(game_root) -> str:
 
 
 def game_folders(runtime: str = "") -> Tuple[str, ...]:
-    """GAME_FOLDERS in the order a lookup should try them: the SE/AE folders first for "se", GAME_FOLDERS as listed
-    (VR first) for "vr" and for an unknown runtime."""
+    """GAME_FOLDERS in the order a lookup should try them: only the SE/AE folders for "se" (an SE install that has
+    not written its own folder yet must never read VR's load order; 4.5.0 review S2), GAME_FOLDERS as listed (VR
+    first) for "vr" and for an unknown runtime."""
     if runtime == "se":
-        return _SE_FOLDERS + tuple(g for g in GAME_FOLDERS if g not in _SE_FOLDERS)
+        return _SE_FOLDERS
     return GAME_FOLDERS
 
 

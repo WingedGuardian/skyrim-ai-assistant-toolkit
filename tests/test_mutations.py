@@ -1448,7 +1448,7 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
     pytest.param(
         # Never report a VR build found on SE/AE (it will not load there).
         "tools/archive-triage.py",
-        '    if m and runtime in FLAT:',
+        '    if m and runtime in FLAT and "SKSEPlugin_Version" not in d["exports"]:',
         "    if False:",
         "tests/test_archive_triage.py::test_a_vr_build_on_se_ae_is_flagged_as_wrong_runtime",
         id="archive-triage-vr-heuristic-on-se",
@@ -13750,9 +13750,9 @@ _R450_PARITY = [
      'tests/test_archive_triage.py::test_a_dll_that_is_not_an_skse_plugin_gets_no_export_finding', 'triage-skse-only'),
     ('tools/plugin-check.py', '    if full > full_slots:', '    if full > full_slots + 1:',
      'tests/test_plugin_check.py::test_more_than_254_full_plugins_is_over_limit', 'pc-full-limit'),
-    ('tools/plugin-check.py', '    full = len(on_disk) - len(light)', '    full = len(order) - len(light)',
+    ('tools/plugin-check.py', 'else len(on_disk) - len(light)', 'else len(order) - len(light)',
      'tests/test_plugin_check.py::test_more_than_254_full_plugins_is_over_limit', 'pc-on-disk'),
-    ('tools/plugin-check.py', '    full = len(on_disk) - len(light)', '    full = len(on_disk)',
+    ('tools/plugin-check.py', 'else len(on_disk) - len(light)', 'else len(on_disk)',
      'tests/test_plugin_check.py::test_light_plugins_by_flag_and_by_extension_are_not_full', 'pc-light-not-full'),
     ('tools/plugin-check.py', '    if len(light) > LIGHT_SLOTS:', '    if len(light) > LIGHT_SLOTS + 1:',
      'tests/test_plugin_check.py::test_more_than_4096_light_plugins_is_over_limit', 'pc-light-limit'),
@@ -13816,3 +13816,36 @@ _R450_PARITY = [
      'tests/test_queue_launch.py::test_a_command_that_starts_the_game_is_found[epic-url-triple]', 'ql-epic-triple'),
 ]
 MUTATIONS += [pytest.param(*m[:4], id="r450-parity-" + m[4]) for m in _R450_PARITY]
+
+# ---- 4.5.0 release review fixes (F1-F4, B1, S1-S3) ----
+_R450_REVIEW = [
+    ('tools/shared_claims.py', '            unfinished = _obligation(ledger.details(slot)) if ledger.value.get(slot) == owner else None', '            unfinished = None',
+     'tests/test_launch_queue.py::test_a_second_turn_over_an_unrestored_one_is_refused', 'turn-over-unrestored'),
+    ('tools/shared_claims.py', '    if pending and Path(str(pending)).exists():\n        return "the run\'s restoration has not finished ({} exists); finish it with `off`".format(pending)\n    return None', '    if False:\n        return None\n    return None',
+     'tests/test_launch_queue.py::test_a_turn_with_an_unfinished_off_is_not_retaken', 'turn-over-pending-off'),
+    ('tools/shared_claims.py', '            for field in ("context", "restore_pending"):', '            for field in ():',
+     'tests/test_launch_queue.py::test_a_reclaim_keeps_the_turns_restore_obligation', 'reclaim-keeps-context'),
+    ('tools/shared_claims.py', '            if str(previous.get("reason") or "").startswith("queued launch: "):', '            if False:',
+     'tests/test_launch_queue.py::test_a_reclaim_keeps_the_turns_restore_obligation', 'reclaim-keeps-queued-reason'),
+    ('tools/vr-headless.py', '                return 3 if code == 0 and not restored else code', '                return code',
+     'tests/test_launch_queue.py::test_a_run_whose_listed_files_were_not_restored_exits_3', 'unrestored-exit-3'),
+    ('tools/vr-headless.py', '.format(e, owner), file=sys.stderr)\n        return False\n', '.format(e, owner), file=sys.stderr)\n        return True\n',
+     'tests/test_launch_queue.py::test_restore_test_files_says_whether_it_finished', 'restore-says-unfinished'),
+    ('tools/vr-headless.py', '        if same:\n            print("WARNING: these listed', '        if False:\n            print("WARNING: these listed',
+     'tests/test_launch_queue.py::test_seal_warns_when_a_listed_test_file_is_unchanged_since_the_turn', 'seal-warns-unchanged'),
+    ('tools/vr-headless.py', '        if type(e).__name__ != "Refused":', '        if True:',
+     'tests/test_launch_queue.py::test_a_shared_claims_refusal_in_a_queued_run_is_exit_2_not_a_traceback', 'shared-refused-exit-2'),
+    ('tools/archive-triage.py', '    elif m and runtime in FLAT:\n', '    elif False:\n',
+     'tests/test_archive_triage.py::test_a_multi_runtime_build_with_vr_strings_is_not_called_vr_only', 'triage-multi-runtime-unproven'),
+    ('tools/archive-triage.py', '    if m and runtime in FLAT and "SKSEPlugin_Version" not in d["exports"]:', '    if m and runtime in FLAT:',
+     'tests/test_archive_triage.py::test_a_multi_runtime_build_with_vr_strings_is_not_called_vr_only', 'triage-version-means-not-vr-only'),
+    ('tools/plugin-check.py', '    full = len(on_disk) if vr_without_esl else', '    full = len(on_disk) - len(light) if vr_without_esl else',
+     'tests/test_plugin_check.py::test_light_plugins_take_full_slots_on_vr_without_esl_support', 'pc-vr-light-is-full'),
+    ('tools/skyguard/paths.py', '        return _SE_FOLDERS\n', '        return _SE_FOLDERS + ("Skyrim VR",)\n',
+     'tests/test_paths_precedence.py::test_a_known_se_runtime_never_names_vrs_load_order', 'paths-se-never-vr'),
+    ('tools/xelib/active-plugins.js', "    return runtime === 'se' ? SE_FOLDERS : GAME_FOLDERS;", "    return runtime === 'se' ? SE_FOLDERS.concat(['Skyrim VR']) : GAME_FOLDERS;",
+     'tests/test_paths_precedence.py::test_node_agrees_with_python[se-runtime-never-reads-vrs-load-order]', 'js-se-never-vr'),
+    ('tools/game_snapshot.py', '    game = game_root()', '    game = ROOT',
+     'tests/test_game_snapshot.py::test_the_port_comes_from_the_configured_game_folder', 'snapshot-game-root'),
+]
+MUTATIONS += [pytest.param(*m[:4], id="r450-review-" + m[4]) for m in _R450_REVIEW]

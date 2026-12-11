@@ -10,7 +10,8 @@ header, and reports what would stop the game loading them or make a patch built 
   master-order     a master that loads AFTER the plugin that needs it (in the engine's order: master-flagged
                    plugins load before the rest, whatever plugins.txt says)
   over-limit       more active plugins than the engine has slots for: 254 full (ESM/ESP, not light) plugins,
-                   4096 light (ESL-flagged or .esl) plugins
+                   4096 light (ESL-flagged or .esl) plugins; on Skyrim VR without ESL support every plugin is
+                   full and there are 255 slots
   light-unsupported  a light plugin on Skyrim VR without the Skyrim VR ESL Support plugin
                    (SKSE/Plugins/skyrimvresl.dll): VR has no native ESL support (KNOWLEDGEBASE.md, ESL rules)
 It is a check for the agent, not a player warning: Wrye Bash and the mod manager already show these to the player.
@@ -134,9 +135,10 @@ def check(plugins_txt: Path, data: Path, game: Path, folders):
         h = headers.get(name)
         return h['light'] if h is not None else name.lower().endswith('.esl')
     light = [n for n in on_disk if is_light(n)]
-    full = len(on_disk) - len(light)
     vr_without_esl = is_vr(game, data) and locate(VR_ESL_SUPPORT, data, folders) is None
-    # Without ESL support Skyrim VR reserves no FE slot for light plugins, so full plugins may use 00-FE.
+    # Without ESL support Skyrim VR ignores the light flag: every plugin takes a full slot, and with no FE slot
+    # reserved for light plugins, full plugins may use 00-FE (4.5.0 review S1).
+    full = len(on_disk) if vr_without_esl else len(on_disk) - len(light)
     full_slots = FULL_SLOTS + 1 if vr_without_esl else FULL_SLOTS
     if full > full_slots:
         findings.append({'kind': 'over-limit', 'plugin': '(load order)',
