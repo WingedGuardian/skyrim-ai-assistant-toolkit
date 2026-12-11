@@ -44,8 +44,8 @@ def game_root() -> Path:
         import skyrim_paths
         return Path(skyrim_paths.game_root(toolkit=ROOT)[0])
     except (ImportError, ValueError, OSError) as error:
-        print("note: the game folder could not be read from the paths file ({}); using the toolkit folder"
-              .format(error), file=sys.stderr)
+        print("note: the configured game folder could not be read ({}); using the toolkit folder".format(error),
+              file=sys.stderr)
         return ROOT
 
 

@@ -925,8 +925,8 @@ def _unrestored(details):
         return None
     if not Path(folder).is_dir():
         return ("the test's backup folder {} is gone, so its files cannot be restored; check the listed files by hand, "
-                "then ask the user to release the slots (`shared_claims.py release SLOT --owner {}` refuses until "
-                "then)".format(folder, details.get("owner")))
+                "then, on the user's word only: `shared_claims.py restore --owner {} --give-up`".format(
+                    folder, details.get("owner")))
     return ("the test's files were backed up at its turn and are not restored yet ({}); after the game has closed run "
             "`shared_claims.py restore --owner {}`".format(folder, details.get("owner")))
 
@@ -1032,7 +1032,29 @@ def restore(owner, path=None, games=None, alive=process_alive, caller=None, give
     if holder is not None:
         raise Refused("{!r}'s test is still running (process {}); it restores its own files when it finishes"
                       .format(owner, holder))
-    return _owned_context(owner, path).restore(give_up=give_up)
+    context = _owned_context(owner, path)
+    module = _declared_module()
+    try:
+        return context.restore(give_up=give_up)
+    except module.DeclaredConflict as error:
+        if not give_up or isinstance(error, module.DeclaredRetry) or context.restored() is not None:
+            raise
+        try:
+            context.manifest()
+            readable = True
+        except module.DeclaredConflict:
+            readable = False
+        if readable:
+            raise                                   # the backup is readable: the refusal stands
+        # The backup itself is gone or unreadable, so nothing can be restored and nothing else could ever free the
+        # turn (4.5.0 nit review): on the user's word the turn is closed with the loss recorded, never silently.
+        context.folder.mkdir(parents=True, exist_ok=True)
+        report = {"owner": owner, "run": None, "sealed": False, "unchanged": [], "restored": [], "merged": [],
+                  "removed": [], "reset": [], "after_run": {}, "before_restore": {}, "left_directories": [],
+                  "kept": {str(context.folder): "the backup was lost ({}); the listed files were not restored, given "
+                                                "up by the user".format(error)}}
+        context._record("restored", report)
+        return report
 
 
 # --------------------------------------------------------------------------- CLI

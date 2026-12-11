@@ -797,3 +797,37 @@ def test_the_unchanged_warning_never_stops_a_launch(L, tmp_path, monkeypatch, ca
     monkeypatch.setattr(sc, "seal", seal_then_lose_the_manifest)
     vrh.seal_test_files("u")
     assert "test_files_sealed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("loss", ["folder", "manifest"])
+def test_give_up_closes_a_turn_whose_backup_is_lost(L, tmp_path, loss):
+    """4.5.0 nit review: with the backup gone, only the user's give-up frees the turn, and the loss is recorded."""
+    import shutil
+    config = tmp_path / "c.ini"
+    config.write_bytes(b"a=1\n")
+    sc.enqueue("t", "test", ME, "r", alive=live, files=[str(config)])
+    folder = Path(sc.take_turn("t", alive=live, games=none)["context"])
+    if loss == "folder":
+        shutil.rmtree(folder)
+    else:
+        (folder / "manifest.json").unlink()
+    with pytest.raises(ValueError):
+        sc.restore("t", games=none)                                          # without the user's word: refused
+    report = sc.restore("t", games=none, give_up=True)
+    assert "backup was lost" in report["kept"][str(folder)]
+    for slot in sc.SLOTS:
+        sc.release(slot, "t")
+    assert all(sc.Ledger(L).value.get(s) is None for s in sc.SLOTS)
+
+
+def test_give_up_never_skips_a_readable_backup(L, tmp_path, monkeypatch):
+    config = tmp_path / "c.ini"
+    config.write_bytes(b"a=1\n")
+    sc.enqueue("t", "test", ME, "r", alive=live, files=[str(config)])
+    sc.take_turn("t", alive=live, games=none)
+    module = sc._declared_module()
+    monkeypatch.setattr(module.DeclaredFiles, "restore",
+                        lambda self, give_up=False: (_ for _ in ()).throw(module.DeclaredConflict("refused")))
+    with pytest.raises(module.DeclaredConflict, match="refused"):
+        sc.restore("t", games=none, give_up=True)
+    assert sc.test_files("t")["restored"] is None or not sc.test_files("t")["restored"]

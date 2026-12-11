@@ -1,6 +1,6 @@
 # Changelog
 
-## v4.5.0 — unreleased
+## v4.5.0 — 2026-12-11
 
 - **Launch queue and shared claims.** `vr-headless run --desktop <choice> --owner NAME --queue` waits for its turn in a shared queue
   (`tools/shared_claims.py`), claims both shared slots (shared configuration and live test) for that owner, and
@@ -31,7 +31,7 @@
   until it is retried; they cannot be released by age, re-claiming a slot keeps that obligation, and the same owner
   cannot take a new turn over it. A test file that keeps failing to restore (in use, access
   denied) can be given up on the user's word with `shared_claims.py restore --owner NAME --give-up`; it is left as it
-  is and reported. While the test runs it shows as live (restore pending), and
+  is and reported. The same closes a turn whose backup folder was lost, recording that its files were not restored. While the test runs it shows as live (restore pending), and
   other sessions cannot restore it mid-test. `shared_claims.py` claim, check, release, release-stale, touch, status, seal
   and restore read the machine's queue ledger by default. `--hold` (exit 10, for a launch the user
   reconfirms) prints the next command to run (the preparation steps first when the emulator driver still needs
