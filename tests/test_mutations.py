@@ -13860,5 +13860,8 @@ _R450_REVIEW += [
     ('tools/shared_claims.py', '        if not give_up or isinstance(error, module.DeclaredRetry) or context.restored() is not None:',
      '        if isinstance(error, module.DeclaredRetry) or context.restored() is not None:',
      'tests/test_launch_queue.py::test_give_up_closes_a_turn_whose_backup_is_lost', 'lost-backup-needs-give-up'),
+    ('tools/shared_claims.py', '        except ValueError:                          # never OSError',
+     '        except module.DeclaredConflict:                          # never OSError',
+     'tests/test_launch_queue.py::test_give_up_closes_a_turn_whose_backup_is_lost', 'garbled-manifest-is-lost'),
 ]
 MUTATIONS += [pytest.param(*m[:4], id="r450-review-" + m[4]) for m in _R450_REVIEW]

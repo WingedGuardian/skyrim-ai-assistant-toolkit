@@ -799,7 +799,7 @@ def test_the_unchanged_warning_never_stops_a_launch(L, tmp_path, monkeypatch, ca
     assert "test_files_sealed" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("loss", ["folder", "manifest"])
+@pytest.mark.parametrize("loss", ["folder", "manifest", "garbled"])
 def test_give_up_closes_a_turn_whose_backup_is_lost(L, tmp_path, loss):
     """4.5.0 nit review: with the backup gone, only the user's give-up frees the turn, and the loss is recorded."""
     import shutil
@@ -809,12 +809,15 @@ def test_give_up_closes_a_turn_whose_backup_is_lost(L, tmp_path, loss):
     folder = Path(sc.take_turn("t", alive=live, games=none)["context"])
     if loss == "folder":
         shutil.rmtree(folder)
-    else:
+    elif loss == "manifest":
         (folder / "manifest.json").unlink()
+    else:
+        (folder / "manifest.json").write_bytes(b"{bad")
     with pytest.raises(ValueError):
         sc.restore("t", games=none)                                          # without the user's word: refused
     report = sc.restore("t", games=none, give_up=True)
     assert "backup was lost" in report["kept"][str(folder)]
+    assert "backup was lost" in json.loads((folder / "restored.json").read_text())["kept"][str(folder)]
     for slot in sc.SLOTS:
         sc.release(slot, "t")
     assert all(sc.Ledger(L).value.get(s) is None for s in sc.SLOTS)
@@ -830,4 +833,4 @@ def test_give_up_never_skips_a_readable_backup(L, tmp_path, monkeypatch):
                         lambda self, give_up=False: (_ for _ in ()).throw(module.DeclaredConflict("refused")))
     with pytest.raises(module.DeclaredConflict, match="refused"):
         sc.restore("t", games=none, give_up=True)
-    assert sc.test_files("t")["restored"] is None or not sc.test_files("t")["restored"]
+    assert sc.test_files("t")["restored"] is False

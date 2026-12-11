@@ -1036,13 +1036,15 @@ def restore(owner, path=None, games=None, alive=process_alive, caller=None, give
     module = _declared_module()
     try:
         return context.restore(give_up=give_up)
-    except module.DeclaredConflict as error:
+    except ValueError as error:                     # DeclaredConflict, or a manifest that is not JSON / not ASCII
+        # The last two clauses are defensive: with give_up a file error is recorded, not retried, and a restored turn
+        # returns early; neither can be reached today.
         if not give_up or isinstance(error, module.DeclaredRetry) or context.restored() is not None:
             raise
         try:
             context.manifest()
             readable = True
-        except module.DeclaredConflict:
+        except ValueError:                          # never OSError: a file in use is temporary, not lost
             readable = False
         if readable:
             raise                                   # the backup is readable: the refusal stands
