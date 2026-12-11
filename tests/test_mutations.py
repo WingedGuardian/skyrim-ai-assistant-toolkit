@@ -13848,4 +13848,12 @@ _R450_REVIEW = [
     ('tools/game_snapshot.py', '    game = game_root()', '    game = ROOT',
      'tests/test_game_snapshot.py::test_the_port_comes_from_the_configured_game_folder', 'snapshot-game-root'),
 ]
+_R450_REVIEW += [
+    ('tools/vr-headless.py', '        except (OSError, ValueError, shared_claims.Refused):     # silent-ok: only the advisory warning is skipped;',
+     '        except ZeroDivisionError:     # silent-ok: only the advisory warning is skipped;',
+     'tests/test_launch_queue.py::test_the_unchanged_warning_never_stops_a_launch', 'warning-never-stops-launch'),
+    ('tools/shared_claims.py', '    if not Path(folder).is_dir():\n        return ("the test\'s backup folder',
+     '    if False:\n        return ("the test\'s backup folder',
+     'tests/test_launch_queue.py::test_a_missing_backup_folder_is_named_not_reported_as_restorable', 'missing-backup-named'),
+]
 MUTATIONS += [pytest.param(*m[:4], id="r450-review-" + m[4]) for m in _R450_REVIEW]

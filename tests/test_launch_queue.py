@@ -682,6 +682,7 @@ def test_a_second_turn_over_an_unrestored_one_is_refused(L, tmp_path):
     sc.enqueue("t", "test", ME, "second", alive=live, files=[str(config)])
     with pytest.raises(sc.Refused, match="unfinished earlier turn"):
         sc.take_turn("t", alive=live, games=none)
+    assert len(list(sc._contexts_dir(L).iterdir())) == 1                    # refused before any second backup
     report = sc.restore("t", games=none)                                     # the first turn's backup still works
     assert config.read_bytes() == b"a=1\n", report
 
@@ -766,3 +767,33 @@ def test_a_shared_claims_refusal_in_a_queued_run_is_exit_2_not_a_traceback(L, mo
     monkeypatch.setattr(vrh, "release_queued_claims", lambda owner: None)
     assert vrh.main(["run", "--owner", "a", "--queue", "--desktop", "background"]) == 2
     assert "ERROR: sealed twice" in capsys.readouterr().err
+
+
+def test_a_missing_backup_folder_is_named_not_reported_as_restorable(L, tmp_path):
+    """4.5.0 fix-review nit 3: a deleted backup folder says so instead of pointing at a restore that cannot run."""
+    import shutil
+    config = tmp_path / "c.ini"
+    config.write_bytes(b"a=1\n")
+    sc.enqueue("t", "test", ME, "r", alive=live, files=[str(config)])
+    turn = sc.take_turn("t", alive=live, games=none)
+    shutil.rmtree(turn["context"])
+    with pytest.raises(sc.Refused, match="backup folder .* is gone"):
+        sc.release(sc.SLOTS[0], "t")
+
+
+def test_the_unchanged_warning_never_stops_a_launch(L, tmp_path, monkeypatch, capsys):
+    """4.5.0 fix-review nit 1: an unreadable manifest after the seal skips the advisory warning only."""
+    vrh = _vrh()
+    config = tmp_path / "c.ini"
+    config.write_bytes(b"a=1\n")
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    vrh.wait_for_turn("u", "background", "r", None, 1, sleep=lambda s: None, files=[str(config)])
+    real_seal = sc.seal
+
+    def seal_then_lose_the_manifest(*a, **k):
+        rows = real_seal(*a, **k)
+        monkeypatch.setattr(sc, "_owned_context", lambda *a, **k: (_ for _ in ()).throw(OSError("gone")))
+        return rows
+    monkeypatch.setattr(sc, "seal", seal_then_lose_the_manifest)
+    vrh.seal_test_files("u")
+    assert "test_files_sealed" in capsys.readouterr().out

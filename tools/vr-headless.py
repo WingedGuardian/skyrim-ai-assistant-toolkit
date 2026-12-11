@@ -1606,8 +1606,11 @@ def seal_test_files(owner) -> None:
         # Only what the test writes between its turn and this seal is undone afterwards: an edit made before queueing
         # was backed up as the original, and one made while the game runs is kept as another session's (4.5.0 review
         # F3). Say so when the window held no change.
-        original = {row["path"]: row.get("original") for row in shared_claims._owned_context(owner, path)
-                    .manifest()["files"] if not row.get("game")}
+        try:
+            original = {row["path"]: row.get("original") for row in shared_claims._owned_context(owner, path)
+                        .manifest()["files"] if not row.get("game")}
+        except (OSError, ValueError, shared_claims.Refused):     # silent-ok: only the advisory warning is skipped;
+            original = {}                                        # the seal above already succeeded
         same = [row["path"] for row in rows if row["path"] in original and row["published"] == original[row["path"]]]
         if same:
             print("WARNING: these listed test files are unchanged since the turn began, so the run will undo nothing "

@@ -923,6 +923,10 @@ def _unrestored(details):
         return None
     if (Path(folder) / "restored.json").is_file():
         return None
+    if not Path(folder).is_dir():
+        return ("the test's backup folder {} is gone, so its files cannot be restored; check the listed files by hand, "
+                "then ask the user to release the slots (`shared_claims.py release SLOT --owner {}` refuses until "
+                "then)".format(folder, details.get("owner")))
     return ("the test's files were backed up at its turn and are not restored yet ({}); after the game has closed run "
             "`shared_claims.py restore --owner {}`".format(folder, details.get("owner")))
 
