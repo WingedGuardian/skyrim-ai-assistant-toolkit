@@ -15,6 +15,11 @@
 - cosave-info reports each SKSE plugin block and its chunks while retaining aggregate opcode counts. Named header
   fields replace `headerFields`. Structural damage returns partial JSON with exit 1, even at high byte coverage.
 - Mod-release reviewers reproduce findings on scratch copies and keep installers and deployment tools outside the review.
+- **`port-to-ae` covers GOG, old CommonLib and installers.** GOG's AE is game version 1.6.1179 with its own SKSE build
+  (SKSE does not support Epic); moving a plugin from an old CommonLib to CommonLibSSE-NG is its own checked stage; and a
+  FOMOD that picks a DLL by game version must match exact versions, because its version condition means "or newer".
+  One version-independent DLL stays a valid choice. `mod-release-review` checks the same points. Based on Every Runtime
+  by Illrigger (MIT).
 - The Nexus pack builder checks changelog and description text for CRLF line endings, HTML breaks and HTML entities
   before marking a pack ready to paste.
 - The toolchain check verifies optional tools with startup and binding probes. It reports an unknown Spriggit pin

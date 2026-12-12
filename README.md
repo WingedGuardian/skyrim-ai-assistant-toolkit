@@ -733,6 +733,7 @@ notice (`tools/vendor/codehair/LICENSE`). Two exceptions:
 - [libloot](https://github.com/loot/libloot) by the LOOT Team (GPL-3.0-or-later) -- the library behind LOOT; `tools/loot_advisor.py` asks it for LOOT's order and masterlist messages, read-only
 - [SkyLink AI](https://www.nexusmods.com/skyrimspecialedition/mods/175682) and its [VR port](https://www.nexusmods.com/skyrimspecialedition/mods/195413) -- the live MCP help desk `docs/skylink.md` registers
 - [DevBench](https://www.nexusmods.com/skyrimspecialedition/mods/181326) by alandtse ([source](https://github.com/alandtse/devbench)) -- the live in-game REST/MCP channel the `devbench-cli.sh` wrapper drives
+- [Every Runtime](https://www.nexusmods.com/skyrimspecialedition/mods/202809) by Illrigger ([source](https://github.com/jturnley/skyrim-multi-runtime-port), MIT) -- the GOG target, CommonLib migration stage and exact-version FOMOD pattern in the `port-to-ae` and `mod-release-review` skills
 - [@aaronputty](https://github.com/aaronputty) ([fork](https://github.com/aaronputty/putty-skyrim-claude-toolkit)) -- the MO2 path-detection insight that shaped v3.4, and the devcontainer + `docs/container-vs-windows.md` foundation for v3.5
 - [CodeHair](https://github.com/CageTV/codehair) by CageTV (MIT) -- the mod package checker behind `tools/mod-verify.py`, vendored with its Papyrus engine (the former mod-issue-finder); offered to the toolkit by its author
 - [Claude Code](https://claude.ai/code) by Anthropic
