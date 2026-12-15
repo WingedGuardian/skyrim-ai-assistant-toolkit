@@ -182,7 +182,7 @@ def test_verify_and_scan_need_out(tmp_path, cmd):
 def test_verify_needs_the_target_runtime(tmp_path):
     r = _run(MV, "verify", _pkg(tmp_path), "--out", tmp_path / "out")
     assert r.returncode == 2, r.stdout + r.stderr
-    assert all(t in r.stderr for t in ("se", "ae", "vr", "--target")), r.stderr
+    assert "say which runtime" in r.stderr and all(t in r.stderr for t in ("se", "ae", "vr", "--target")), r.stderr
     assert not (tmp_path / "out").exists(), "a refused run leaves nothing behind"
 
 

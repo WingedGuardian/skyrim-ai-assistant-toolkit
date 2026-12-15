@@ -53,13 +53,12 @@ class PapyrusSubcommand(unittest.TestCase):
 
     def run_papyrus(self, console):
         from codehair import cli
-        with mock.patch.object(cli, "_has_console", return_value=console), \
-                mock.patch("subprocess.run") as run, mock.patch.object(sys, "stdout", open(os.devnull, "w")):
+        # a real file, not os.devnull: Windows reports NUL as a terminal, which would hide the redirect
+        import tempfile
+        with tempfile.TemporaryFile("w") as redirected, mock.patch.object(cli, "_has_console", return_value=console), \
+                mock.patch("subprocess.run") as run, mock.patch.object(sys, "stdout", redirected):
             run.return_value.returncode = 0
-            try:
-                cli._papyrus(["--mod", ROOT])
-            finally:
-                sys.stdout.close()
+            cli._papyrus(["--mod", ROOT])
         return run.call_args.kwargs
 
     def test_inside_a_console_with_redirected_output_the_child_shares_the_console(self):

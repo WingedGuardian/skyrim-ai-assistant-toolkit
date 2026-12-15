@@ -47,7 +47,7 @@
     "tools/vendor/codehair/tests/test_papyrus.py": "bd2d3d25d72807bfcbcce18e0438a9cac8f3a3cfdd7faaaf5a56f051b2479a50",
     "tools/vendor/codehair/tests/test_secrets.py": "2b7b3748f5af8d1123382e03d9d3b8cf90fcacb10b99c6c7ddf7274d1ae64d0a",
     "tools/vendor/codehair/tests/test_tier0.py": "09ac3d26e5659d478357606f168ceb1f6d714b96d8de976f9e88ddd80db95b8a",
-    "tools/vendor/codehair/tests/test_windows.py": "29ffb6c82e117d0cc9735c8597d694b9339787da39ba598b44ec4fb8924a9d72"
+    "tools/vendor/codehair/tests/test_windows.py": "b5bdd85e846fb3b1aa175d52c1a76b667e10150fcce131a3286c9ff004307c89"
   },
   "patched": [
     {
@@ -113,8 +113,8 @@
     {
       "path": "tools/vendor/codehair/tests/test_windows.py",
       "upstream_sha256": "added",
-      "sha256": "29ffb6c82e117d0cc9735c8597d694b9339787da39ba598b44ec4fb8924a9d72",
-      "why": "added: tests for fix 1"
+      "sha256": "b5bdd85e846fb3b1aa175d52c1a76b667e10150fcce131a3286c9ff004307c89",
+      "why": "added: tests for fix 1 (a real redirect file: Windows reports NUL as a terminal)"
     }
   ]
 }
