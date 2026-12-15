@@ -29,6 +29,7 @@ import os
 import re
 import shutil
 import subprocess
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)   # no console window for child processes on Windows
 import tempfile
 from functools import lru_cache
 
@@ -53,7 +54,8 @@ def version(exe):
     """The CLI version, which is also the serialization package version it resolves (cached: one
     process per run, not one per plugin)."""
     try:
-        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=60)
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=60,
+                             creationflags=NO_WINDOW)
     except (OSError, subprocess.SubprocessError) as exc:
         return None, str(exc)
     match = _VERSION_RE.search(out.stdout or "")
@@ -105,7 +107,8 @@ def serialize(package, plugin_path, cfg, workdir):
                "-g", RELEASES.get(cfg.get("target") or "se", "SkyrimSE"),
                "-p", PACKAGE, "-v", pkg_version]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=600)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=600,
+                                creationflags=NO_WINDOW)
     except (OSError, subprocess.SubprocessError) as exc:
         return None, str(exc)
     if result.returncode != 0 or not os.path.isdir(target):

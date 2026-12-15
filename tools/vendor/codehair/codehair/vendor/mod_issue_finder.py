@@ -74,6 +74,7 @@ import shutil
 import struct
 import zlib
 import subprocess
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)   # no console window for child processes on Windows
 import sys
 import tempfile
 import time
@@ -1713,7 +1714,8 @@ def _decompile_one(exe: Path, pex: Path, staging: Path, limit: float = 30.0):
         out.unlink()
     try:
         subprocess.run([str(exe), "-p", str(staging), str(pex)], stdin=subprocess.DEVNULL,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=limit, check=False)
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=limit, check=False,
+                       creationflags=NO_WINDOW)
     except subprocess.TimeoutExpired:
         return None, f"Champollion hung for {limit:.0f}s on this script and produced no usable source"
     except OSError as exc:

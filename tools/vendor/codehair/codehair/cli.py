@@ -257,6 +257,7 @@ def _papyrus(argv):
     Every option is the engine's own; this adds Champollion discovery and a default report folder.
     """
     import subprocess
+    NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)   # no console window for child processes on Windows
     import tempfile
     import time
 
@@ -278,7 +279,22 @@ def _papyrus(argv):
     asking = {"--self-test", "-h", "--help"} & set(args)
     if not asking and not any(a == "--out" or a.startswith("--out=") for a in args):
         args += ["--out", os.path.join("codehair-papyrus-reports", time.strftime("%Y%m%d-%H%M%S"))]
-    return subprocess.run([sys.executable, "-B", pap.VENDOR] + args, env=env).returncode
+    # The child prints its report to this terminal: it shares our console, which never opens a window. Only with no
+    # console at all (pythonw, a scheduled task) would Windows open one, so then it runs with none.
+    # With no window the child gets a console of its own, so it is handed our output handles explicitly (a pipe or
+    # file we write to keeps receiving its report).
+    def handle(stream):
+        try:
+            return stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            return None
+    has_console = sys.stdout is not None and hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
+    out, err = (None, None) if has_console else (handle(sys.stdout), handle(sys.stderr))
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.flush()
+    return subprocess.run([sys.executable, "-B", pap.VENDOR] + args, env=env, stdout=out, stderr=err,
+                          creationflags=0 if has_console else NO_WINDOW).returncode
 
 
 def main(argv=None):

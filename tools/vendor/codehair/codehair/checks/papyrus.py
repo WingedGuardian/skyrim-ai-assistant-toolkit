@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import subprocess
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)   # no console window for child processes on Windows
 import sys
 import tempfile
 import time
@@ -136,7 +137,8 @@ def _finder(ctx):
         if ctx.cfg.get("papyrus_suppress"):
             cmd += ["--suppress", ctx.cfg["papyrus_suppress"]]
         try:
-            run = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=FINDER_TIMEOUT)
+            run = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=FINDER_TIMEOUT,
+                                 creationflags=NO_WINDOW)
         except subprocess.TimeoutExpired:
             return None, "the Papyrus review timed out after {} s".format(FINDER_TIMEOUT)
         except OSError as exc:
@@ -250,7 +252,7 @@ def _decompile(exe, pex_path, out_dir):
     out = os.path.join(out_dir, os.path.splitext(os.path.basename(pex_path))[0] + ".psc")
     try:
         subprocess.run([exe, "-p", out_dir, pex_path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=DECOMPILE_TIMEOUT, check=False)
+                       stderr=subprocess.DEVNULL, timeout=DECOMPILE_TIMEOUT, check=False, creationflags=NO_WINDOW)
     except (subprocess.TimeoutExpired, OSError):
         return None
     for _ in range(30):                                   # Champollion can return before the file is complete
