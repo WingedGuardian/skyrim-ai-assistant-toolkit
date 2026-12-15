@@ -1102,11 +1102,20 @@ def check_loops(mod: str, scripts: dict, findings: list, counts: Counter):
             has_wait = bool(re.search(r"(?<![\w.])(Utility\s*\.\s*)?Wait\s*\(", body_text, re.I)
                             or re.search(r"RegisterForSingle\w+\s*\(", body_text, re.I))
             counter = None
-            for m in re.finditer(r"(?<![\w.])([A-Za-z_]\w*)\s*(<|<=|>|>=)\s*[A-Za-z_0-9.]+", loop.cond):
+            bounds = set()
+            for m in re.finditer(r"(?<![\w.])([A-Za-z_]\w*)\s*(<|<=|>|>=)\s*([A-Za-z_][\w.]*|[0-9.]+)", loop.cond):
                 counter = m.group(1).casefold()
+                if re.match(r"[A-Za-z_]", m.group(3)):
+                    bounds.add(m.group(3).casefold())
             idents = loop.cond_idents - {"utility", "self", "true", "false", "none", "new"}
             if counter:
                 idents.discard(counter)
+            # The other side of a counter comparison (`stp < nGrow`) is a bound, not something the loop waits for,
+            # as long as the body never writes it: a loop that only counts to it (an animation in steps) waits on
+            # nothing. A flag beside it (`!done && i < limit`) stays a waited-on condition.
+            for bound in bounds:
+                if not re.search(r"(?<![\w.])%s\s*(\+=|-=|\*=|/=|\+\+|--|=(?!=))" % re.escape(bound), body_text, re.I):
+                    idents.discard(bound)
             progresses = False
             for ident in (idents | {counter} if counter else idents):
                 if re.search(r"(?<![\w.])%s\s*(\+=|-=|\*=|/=|\+\+|--|=)" % re.escape(ident), body_text, re.I):
