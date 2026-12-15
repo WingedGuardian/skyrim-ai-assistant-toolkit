@@ -1,0 +1,104 @@
+{
+  "v": 1,
+  "project": "codehair",
+  "upstream": "https://github.com/CageTV/codehair",
+  "license": "MIT",
+  "revision": "4b47a97440b0502c7a02dd157fab75095a1ea741",
+  "version": "0.10.1",
+  "files": {
+    "tools/vendor/codehair/bench/__init__.py": "d2239291d74f5a02a55a6c9935625df6c9d0b327237a2ee48c6413419086662c",
+    "tools/vendor/codehair/bench/fixtures.py": "f85bf6f42ebbec73b23922b02f787e3d5e8cca62c435a5b4cf76a3b71ec15506",
+    "tools/vendor/codehair/bench/mutation.py": "473aee5f3b54f63f807aa00e325d1e13fd7e957e40a13f64a7415b32ba0c0e5a",
+    "tools/vendor/codehair/bench/README.md": "c8afb86607c7d181f73ee13759346303936476ebfd6d2d702a361622ce8a852c",
+    "tools/vendor/codehair/CHANGELOG.md": "377fdbf1227dd670d5183f77cbc5ef2b40e4e30be4f42eebb3ffcab534dd0627",
+    "tools/vendor/codehair/codehair/__init__.py": "0fb364d85f06b996c8bb1543797caa9acd905338e5f900120c003c861e82fa08",
+    "tools/vendor/codehair/codehair/__main__.py": "e0930aeba5a3e2e2d94ca6c5fac4f72c0c4eb2be9bba283becf98e909091471c",
+    "tools/vendor/codehair/codehair/checks/__init__.py": "64d17c6c67151874e01b24131e060e6e3aeea34b9adec433b7bc5c21ed27fe8e",
+    "tools/vendor/codehair/codehair/checks/baseline.py": "46be1289c3b11f8894d17802bfd19b24eda1efffbbc781fa12491aae561e3d0e",
+    "tools/vendor/codehair/codehair/checks/content.py": "979c758d48ae771f17b147d1545c5b88de1fd8019ca0754116a7d1cef670030e",
+    "tools/vendor/codehair/codehair/checks/fomod.py": "5ee08f5cf8833581b9bd47de95bb0666fcc7ea533fef05420cc80b40110f1337",
+    "tools/vendor/codehair/codehair/checks/packaging.py": "0dce8679bbcea1ed9294865532d5caaeae5003eaba4f4371ae0df89be710e1fb",
+    "tools/vendor/codehair/codehair/checks/papyrus.py": "df4cb7b1d44c3d6445d920cab34832e2eba801d7add573e4ee436f92776b27bd",
+    "tools/vendor/codehair/codehair/checks/plugins.py": "734ee35caf21438147ed971377cc49a07e209dac4833c881602edf591bf78d08",
+    "tools/vendor/codehair/codehair/checks/secrets.py": "5436bd39ad31145dd3d0821231a0bb6b58fe0ba86d77b38be15ce21f2725d400",
+    "tools/vendor/codehair/codehair/cli.py": "bb6c66f6104e6b7d7f43df5e7042c82df7e904186fe18f2790b6b8000b4cf78e",
+    "tools/vendor/codehair/codehair/config.py": "d965d05f9f5699d52392196715257a0d0b0cefe043dcf6c67c4c186a6b0324e6",
+    "tools/vendor/codehair/codehair/esp.py": "dde0bb71e2771c73194951912f449c41b14f5c0199ff0d55b95d0da97cd6a57c",
+    "tools/vendor/codehair/codehair/inventory.py": "fb040db3050e9ee60a126b750ecdde8da8e3c9cf88657d7f938e375a530122cf",
+    "tools/vendor/codehair/codehair/model.py": "27f57a708fd07b91224d90d408acf47c085663611842f1893e6b82864f0d99f8",
+    "tools/vendor/codehair/codehair/report.py": "a0923a5c567d4c25dc26bc91b5025fcb3d734bfccdab065aefe754bc0dbfee42",
+    "tools/vendor/codehair/codehair/rules.py": "2ca91a2330225be7fdc0bc93065bae219ce371cec4c137bc15432968adfccdb5",
+    "tools/vendor/codehair/codehair/scope.py": "7e7647b1c3024a28b12489658a5616f2b1cb4079a844935bb637b67aa15f37dc",
+    "tools/vendor/codehair/codehair/spriggit.py": "e921849c89bc8cb9bc85e6c13e369814e42f29b0ff698e74467cc0568dd5cfc6",
+    "tools/vendor/codehair/codehair/vendor/__init__.py": "4df2a5bb1ffe57ba1a071268e4f8bba6e68da69dffa6189d8b0b7b2c242fcb1e",
+    "tools/vendor/codehair/codehair/vendor/mod_issue_finder.py": "66218db8510ae1f3182132bf930c29802c25f635dade8e5ea235b14583695e0d",
+    "tools/vendor/codehair/docs/ACCURACY.md": "2486455854aadcabefd3e9da5fcfa693de7510fd2184a0057b941e0c4477cffc",
+    "tools/vendor/codehair/docs/PAPYRUS-FIELD-NOTES.md": "b3ce4515c502569a62b97fa0e118fa56e86cf9fb9eb2c519cb62cf9f331e6cf7",
+    "tools/vendor/codehair/docs/PAPYRUS-LESSONS.md": "c469ca003004a2aad32af8aadfd12d0d14425287524335ca9ab9a90389511473",
+    "tools/vendor/codehair/docs/PAPYRUS-REVIEW.md": "6a7eccb423cef46282c2e0e74fc105007df32279a335da528e9bb03aacd72e96",
+    "tools/vendor/codehair/docs/RULES.md": "a201ed6cb790c1a2b96f2eb0f8aff5ccbace57a1e807061e1344a25639150f2e",
+    "tools/vendor/codehair/LICENSE": "0435afb59265802b033fc77e5b178598c8bd0e726cd4969cd2648b5c5b785a42",
+    "tools/vendor/codehair/README.md": "16fffcf7298b41e43e5b513938f2c1b214c1bb19f710cb62dca0a8ae86e84aaf",
+    "tools/vendor/codehair/SKILL.md": "ca2b2573d777be6dffb4d2b924ed958eda215bc497bf51442a621032959e41ab",
+    "tools/vendor/codehair/tests/test_bsa_paths.py": "3caee8899ad8db9031145dcedb2d12744edc7f056f7a0adf3a449a1a8c764445",
+    "tools/vendor/codehair/tests/test_counted_loops.py": "d897c2ca443ef563a2c2a12527347e06f5fc62106c37ecddfca6295a1b27d30a",
+    "tools/vendor/codehair/tests/test_hard_master.py": "32c0e26126131ffed6c4116312fd1dd88b32641244ce10b44a946b1246e7b6d9",
+    "tools/vendor/codehair/tests/test_hash_manifests.py": "1b37c3e7aa0281ecf75b586c9edd3c03c9482053cf13395b96201c33c86055e5",
+    "tools/vendor/codehair/tests/test_papyrus.py": "b9f65fb3030d1c883da3fbe2bc366cd7aa15e3589c80991917d6e4ab1e2021af",
+    "tools/vendor/codehair/tests/test_secrets.py": "2b7b3748f5af8d1123382e03d9d3b8cf90fcacb10b99c6c7ddf7274d1ae64d0a",
+    "tools/vendor/codehair/tests/test_tier0.py": "09ac3d26e5659d478357606f168ceb1f6d714b96d8de976f9e88ddd80db95b8a",
+    "tools/vendor/codehair/tests/test_windows.py": "647efe82b9be2ba544dc144c620c037dd09e6c3f00011f2006d3ffcbcd5e515c"
+  },
+  "patched": [
+    {
+      "path": "tools/vendor/codehair/codehair/checks/papyrus.py",
+      "upstream_sha256": "2e8b2daa99956882b14d1aa6f4bacd2cdd94e5430accf2cbb7f3473cef7f99de",
+      "why": "fix 1: CREATE_NO_WINDOW on the review engine and Champollion child processes"
+    },
+    {
+      "path": "tools/vendor/codehair/codehair/checks/secrets.py",
+      "upstream_sha256": "074f948b1a0c1f2a8c32a9c95117a15886195fb29952391f06f59096788f1f99",
+      "why": "fix 5: a hash manifest keyed by file paths is not a credential"
+    },
+    {
+      "path": "tools/vendor/codehair/codehair/cli.py",
+      "upstream_sha256": "b50b9431bc1f3c3098fbc0ca5962e8aedf1eefcd05701db0fb7565545861d310",
+      "why": "fix 1: 'codehair papyrus' runs windowless when there is no console, handing over the caller's output handles"
+    },
+    {
+      "path": "tools/vendor/codehair/codehair/spriggit.py",
+      "upstream_sha256": "f8d4979165ac45333187905995e3fcb33fc0683f6fc183eb2470351a0c4e4c76",
+      "why": "fix 1: CREATE_NO_WINDOW on both Spriggit calls"
+    },
+    {
+      "path": "tools/vendor/codehair/codehair/vendor/mod_issue_finder.py",
+      "upstream_sha256": "e60e8b8019e3704d912abfc3c08dd2647a05c8aeb54f6c7ed5a365921d58f09b",
+      "why": "fix 1 (CREATE_NO_WINDOW on Champollion), fix 2 (BSA extraction stays inside its folder), fix 3 (A5 skips hard masters), fix 4 (B7 drops an unwritten loop bound)"
+    },
+    {
+      "path": "tools/vendor/codehair/tests/test_bsa_paths.py",
+      "upstream_sha256": "added",
+      "why": "added: tests for fix 2"
+    },
+    {
+      "path": "tools/vendor/codehair/tests/test_counted_loops.py",
+      "upstream_sha256": "added",
+      "why": "added: tests for fix 4"
+    },
+    {
+      "path": "tools/vendor/codehair/tests/test_hard_master.py",
+      "upstream_sha256": "added",
+      "why": "added: tests for fix 3"
+    },
+    {
+      "path": "tools/vendor/codehair/tests/test_hash_manifests.py",
+      "upstream_sha256": "added",
+      "why": "added: tests for fix 5"
+    },
+    {
+      "path": "tools/vendor/codehair/tests/test_windows.py",
+      "upstream_sha256": "added",
+      "why": "added: tests for fix 1"
+    }
+  ]
+}

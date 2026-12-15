@@ -57,6 +57,8 @@ EXCLUDE = ("tests", ".github", "scripts/layer2-spike", "tools/resaver-cli/tests"
 EXCLUDE += ("docs/superpowers",)
 # docs/REVIEW-SCOPE.md is the maintainer's release-review scope note (final sweep 2026-10-25): same ruling, never shipped.
 EXCLUDE += ("docs/REVIEW-SCOPE.md",)
+# scripts/codehair-lock.py regenerates tools/codehair.lock.json from an upstream checkout: maintainer-only.
+EXCLUDE += ("scripts/codehair-lock.py",)
 
 
 def is_excluded(path: str) -> bool:
