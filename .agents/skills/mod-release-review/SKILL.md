@@ -54,7 +54,8 @@ Scope = **the difference between what was last published and what will be publis
 the whole mod.
 
 Baseline, in order of preference:
-1. The release record of the previous version (Phase 6 writes it).
+1. The release record of the previous version (Phase 6 writes it). Its `SHIPPED-MANIFEST.json` is also the
+   `--baseline` for the automated pass in Phase 3.
 2. **The archive players actually downloaded** (the Nexus file). The published bytes are the
    baseline, not the development files or a memory of them.
 3. A git tag, if the mod lives in a repo and the tag is known to match what was published.
@@ -89,6 +90,22 @@ this release makes players REACH — through a new feature, a new default or a n
 description — is treated as in-diff.
 
 ## Phase 3 — Skyrim checklist (check the rows the diff touches)
+
+**Start with the automated pass** over the built package (the zip players will download, or a staged copy;
+never a folder inside `Data/`):
+
+```
+python tools/mod-verify.py verify <package.zip> --out <scratch folder> --target se|ae|vr|le \
+    [--baseline <previous SHIPPED-MANIFEST.json>] [--expect-version X.Y.Z]
+```
+
+It runs the vendored CodeHair (55 rules: masters, `.pex` against `.psc`, plugin header and FormIDs, Papyrus
+review, package layout, credentials left in the package and more), changes nothing and writes `report.md` and
+`report.json` to the scratch folder. `--target` is the runtime the release claims; for a mod that claims several,
+run it once per runtime. With `--baseline` the findings are scoped to this release's change. Each CodeHair finding
+is a **candidate**: sort it into DEFINITE or SUSPECTED like any other, keep its evidence tier, and bring it to the
+author (rule 2). Nothing is fixed because the tool flagged it, and a clean run does not replace the rows below;
+`python tools/mod-verify.py explain <RULE-ID>` says what a rule reads and what makes it go red.
 
 | Check | How |
 |---|---|
@@ -153,7 +170,9 @@ the final go. Then:
 1. Build the package and hash its actual contents. Those hashes must match the reviewed files.
 2. Write the release record in a folder **outside `Data/` and outside the package**, the same place
    every release (ask the author once). It holds:
-   - `SHIPPED-MANIFEST.json`: every packaged file with sha256 and size, status `shipped`. Once the
+   - `SHIPPED-MANIFEST.json`: every packaged file with sha256 and size, status `shipped`
+     (`python tools/mod-verify.py manifest <package.zip> -o SHIPPED-MANIFEST.json --version X.Y.Z` writes the
+     file and plugin hashes; it records the package's local path, so keep it out of anything published). Once the
      package is handed over, **treat it as published**: record it as the current version and the next
      baseline without waiting for the author to confirm the upload. The next Phase 0 checks it
    - the reviewable sources: `.psc`, Spriggit YAML per plugin, INI/JSON, FOMOD XML

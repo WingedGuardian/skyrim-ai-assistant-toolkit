@@ -130,6 +130,7 @@ None of these are bundled; setup walks you through any you pick.
 - **papyrus-triage / crash-triage** -- Papyrus log and CrashLogger dump triage. No install beyond Python 3; bundled (`tools/papyrus-triage.py`, `tools/crash-triage.py`).
 - **logging-registry** -- Read-only discovery of logging/debug controls, configured values and explicit coverage gaps. Search and compare saved inventories; [guide](docs/logging-registry.md), skill `logging-registry`.
 - **skse-load-status** -- what SKSE did with each plugin DLL at the last launch (loaded, incompatible, not an SKSE plugin) and the version each reports about itself, from `sksevr.log` / `skse64.log`. No install beyond Python 3; bundled (`tools/skse-load-status.py`).
+- **mod-verify** -- checks a built mod package before you publish it: missing masters, shipped `.pex` that does not match its `.psc`, plugin header and FormID problems, a Papyrus review, package layout and credentials left in the package (55 rules), with JSON and Markdown reports and `--baseline` to scope it to one release's change. Read-only. It runs [CodeHair](https://github.com/CageTV/codehair) by CageTV, vendored at a reviewed commit in `tools/vendor/codehair/` (`tools/codehair.lock.json`; the toolkit's changes to it are listed there with their reasons); the `mod-release-review` skill starts with it. No install beyond Python 3.10; Champollion is used when present. Bundled (`tools/mod-verify.py`).
 - **archive-triage** -- what a mod archive would change before you install it: each file NEW / SAME / CHANGED against what is installed, every destination shown and any outside `Data/` flagged; read-only. Bundled (`tools/archive-triage.py`); needs **7-Zip 26.00** (pinned in docs/installing-tools.md).
 - **mirror-launch-logs** -- one-shot, append-only copy of the SKSE, crash and Papyrus logs into `.claude/backups/log-mirror/`, so the next launch cannot rotate the evidence away; a replaced log keeps its previous copy. No install beyond Python 3; bundled (`tools/mirror-launch-logs.py`).
 - **housekeep** -- disk retention for agent output (`docs/RETENTION.md`): report, plan, then apply exactly the plan. Copies of live game files go to the Recycle Bin, duplicates become read-only hard links, launch logs are compressed, and finished task folders are zipped and verified. Build intermediates and old logs go only with an explicit, content-bound obsolete decision; saves, backup folders, git-tracked files, doc-linked evidence and active task folders are never touched. Session start also sweeps the toolkit's own stale temp dirs and the guard's settled `.claude/retired/` batches to the Recycle Bin in the background (never pytest's shared folder; `SKYGUARD_HOUSEKEEP_SWEEP=off` turns it off) and says when disk needs your attention. No install beyond Python 3; bundled (`tools/housekeep.py`).
@@ -710,7 +711,8 @@ caught two of its own guards asserting nothing.
 
 ## License
 
-MIT -- see [LICENSE](LICENSE). Two exceptions:
+MIT -- see [LICENSE](LICENSE). `tools/vendor/codehair/` is CageTV's CodeHair, also MIT, under its own copyright
+notice (`tools/vendor/codehair/LICENSE`). Two exceptions:
 - `tools/libloot/` carries libloot, the LOOT Team's library, as compiled wheels plus its complete source, under its own
   GPL-3.0-or-later license (`tools/libloot/NOTICE.md`, `tools/libloot/COPYING`). Only `tools/loot_advisor.py` uses it.
 - `tools/housecarl_integration/validator/` is the House Carl reader, built against House Carl's GPL-3.0-only
@@ -732,6 +734,7 @@ MIT -- see [LICENSE](LICENSE). Two exceptions:
 - [SkyLink AI](https://www.nexusmods.com/skyrimspecialedition/mods/175682) and its [VR port](https://www.nexusmods.com/skyrimspecialedition/mods/195413) -- the live MCP help desk `docs/skylink.md` registers
 - [DevBench](https://www.nexusmods.com/skyrimspecialedition/mods/181326) by alandtse ([source](https://github.com/alandtse/devbench)) -- the live in-game REST/MCP channel the `devbench-cli.sh` wrapper drives
 - [@aaronputty](https://github.com/aaronputty) ([fork](https://github.com/aaronputty/putty-skyrim-claude-toolkit)) -- the MO2 path-detection insight that shaped v3.4, and the devcontainer + `docs/container-vs-windows.md` foundation for v3.5
+- [CodeHair](https://github.com/CageTV/codehair) by CageTV (MIT) -- the mod package checker behind `tools/mod-verify.py`, vendored with its Papyrus engine (the former mod-issue-finder); offered to the toolkit by its author
 - [Claude Code](https://claude.ai/code) by Anthropic
 
 ## Development CI

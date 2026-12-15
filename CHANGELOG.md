@@ -1,5 +1,19 @@
 # Changelog
 
+## v4.5.1 — unreleased
+
+- **mod-verify: check a mod package before you publish it.** `python tools/mod-verify.py verify <package.zip> --out
+  DIR --target se|ae|vr|le` runs CodeHair (CageTV, MIT; 55 rules) on the built package and writes `report.md` and
+  `report.json`: missing masters, shipped `.pex` against its `.psc`, plugin header and FormIDs, a Papyrus review,
+  package layout, credentials left in the package. `--baseline` scopes it to one release's change; `manifest` writes
+  the `SHIPPED-MANIFEST.json` the next release compares against. It changes nothing, refuses a package or report
+  folder inside `Data/`, keeps every cache and temp file in `--out`, opens no console window, and runs only the
+  vendored copy `tools/codehair.lock.json` describes. The `mod-release-review` skill starts its checklist with it.
+- **CodeHair changes, each offered upstream:** no console window for its child processes (Champollion, the Papyrus
+  finder, Spriggit) on Windows; a BSA entry whose name leaves the extraction folder is refused; `GetFormFromFile` on a plugin's own
+  hard master is not reported as an optional dependency; a counted loop is not reported as a wait that carries on
+  after a timeout; a file of hashes (a manifest or checksum list) is not reported as a credential.
+
 ## v4.5.0 — 2026-12-11
 
 - **Launch queue and shared claims.** `vr-headless run --desktop <choice> --owner NAME --queue` waits for its turn in a shared queue

@@ -85,6 +85,7 @@ CORE_REQUIRED = (
     # Bundled diagnostics README lists as "no install beyond Python 3", and the path discovery they import.
     "tools/skyrim_paths.py",
     "tools/skse-load-status.py",
+    "tools/mod-verify.py",            # runs the vendored CodeHair (tools/vendor/codehair, tools/codehair.lock.json)
     "tools/plugin-check.py",          # v4.1.0: load-order check for the agent
     "tools/postmortem.py",            # v4.1.0: last-session report (crash, Papyrus, SKSE)
     "tools/crash-triage.py",          # postmortem.py imports both triage tools when it starts
