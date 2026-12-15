@@ -4,13 +4,16 @@
 
 The lock records the sha256 of every SHIPPED file under tools/vendor/codehair/ (what check-release-payload.py
 verifies), and for each file that differs from upstream: the upstream sha256 (or "added") and why, so a later update
-knows exactly which local fixes to carry. The reasons are kept from the previous lock; a new difference without one
-makes this refuse, so no patch is ever unexplained.
+knows exactly which local fixes to carry. A reason is kept from the previous lock only while the patched file still
+has the sha256 the reason was written for; a new difference, or a patched file edited again, makes this refuse until
+its reason is written (edit "why" and delete "sha256" in the lock), so no patch is ever explained by an older reason.
+The upstream checkout must be at REVISION with no local changes.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -28,8 +31,19 @@ def main(argv):
         print(__doc__)
         return 2
     upstream, revision, version = Path(argv[0]), argv[1], argv[2]
+    quiet = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
+    git = lambda *a: subprocess.run(["git", "-C", str(upstream), *a], capture_output=True, text=True, **quiet)
+    head = git("rev-parse", "HEAD").stdout.strip()
+    if head != revision:
+        print("refused: the upstream checkout is at revision {}, not {}".format(head or "(none)", revision))
+        return 1
+    dirty = git("status", "--porcelain").stdout.strip()
+    if dirty:
+        print("refused: the upstream checkout has local changes:\n" + dirty)
+        return 1
     old = json.loads(LOCK.read_text(encoding="ascii")) if LOCK.exists() else {}
-    reasons = {p["path"]: p["why"] for p in old.get("patched", [])}
+    # A reason written for this version of the file: no "sha256" yet (just written) or the same sha256 as now.
+    reasons = {p["path"]: (p["why"], p.get("sha256")) for p in old.get("patched", [])}
     files, patched, missing = {}, [], []
     for p in sorted(VENDOR.rglob("*")):
         if not p.is_file() or "__pycache__" in p.parts:
@@ -40,11 +54,14 @@ def main(argv):
         up_sha = sha(up) if up.is_file() else "added"
         if up_sha != files["tools/vendor/codehair/" + rel]:
             key = "tools/vendor/codehair/" + rel
-            if key not in reasons:
+            why, written_for = reasons.get(key, ("", None))
+            if not why.strip() or written_for not in (None, files[key]):
                 missing.append(key)
-            patched.append({"path": key, "upstream_sha256": up_sha, "why": reasons.get(key, "")})
+            patched.append({"path": key, "upstream_sha256": up_sha, "sha256": files[key], "why": why})
     if missing:
-        print("refused: these differ from upstream and have no reason in the lock yet:\n  " + "\n  ".join(missing))
+        print("refused: these differ from upstream with no reason written for their current bytes (a new patch, or a "
+              "patched file edited again: write its \"why\" in the lock and delete its \"sha256\"):\n  "
+              + "\n  ".join(missing))
         return 1
     lock = {"v": 1, "project": "codehair", "upstream": "https://github.com/CageTV/codehair", "license": "MIT",
             "revision": revision, "version": version, "files": files, "patched": patched}

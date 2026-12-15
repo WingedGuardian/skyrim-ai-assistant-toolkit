@@ -6,9 +6,12 @@
   DIR --target se|ae|vr|le` runs CodeHair (CageTV, MIT; 55 rules) on the built package and writes `report.md` and
   `report.json`: missing masters, shipped `.pex` against its `.psc`, plugin header and FormIDs, a Papyrus review,
   package layout, credentials left in the package. `--baseline` scopes it to one release's change; `manifest` writes
-  the `SHIPPED-MANIFEST.json` the next release compares against. It changes nothing, refuses a package or report
-  folder inside `Data/`, keeps every cache and temp file in `--out`, opens no console window, and runs only the
-  vendored copy `tools/codehair.lock.json` describes. The `mod-release-review` skill starts its checklist with it.
+  the `SHIPPED-MANIFEST.json` the next release compares against. It changes nothing; refuses a game install, and a
+  package, report or `--out` folder inside `Data/` (or an `--out` inside the package); keeps every cache and temp
+  file in `--out`; opens no console window and stops CodeHair if it is interrupted; and runs only the vendored copy
+  `tools/codehair.lock.json` describes. Options you give (or set in a `codehair.json`) are never overridden. Exit 4
+  means CodeHair stopped without writing its report, so there is no result. The `mod-release-review` skill starts
+  its checklist with it.
 - **CodeHair changes, each offered upstream:** no console window for its child processes (Champollion, the Papyrus
   finder, Spriggit) on Windows; a BSA entry whose name leaves the extraction folder is refused; `GetFormFromFile` on a plugin's own
   hard master is not reported as an optional dependency; a counted loop is not reported as a wait that carries on

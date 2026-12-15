@@ -38,6 +38,11 @@ class CountedLoops(unittest.TestCase):
         self.assertTrue(b7("    bool done = false\n    int i = 0\n    while !done && i < limit\n"
                            "        Utility.Wait(0.1)\n        i += 1\n    endWhile\n    Debug.Trace(\"go\")\n"))
 
+    def test_a_loop_whose_counter_the_body_never_writes_is_not_a_counted_loop(self):
+        # `loaded` moves only in an event handler: the loop waits on the comparison, so the bound is not dropped
+        self.assertTrue(b7("    int expected = 5\n    while loaded < expected\n        Utility.Wait(0.5)\n"
+                           "    endWhile\n    Debug.Trace(\"all loaded\")\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

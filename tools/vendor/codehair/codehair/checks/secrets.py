@@ -49,6 +49,9 @@ GENERIC = re.compile(
     ["']?\s*[:=]\s*["']?
     (?P<value>[A-Za-z0-9+/=_\-.~]{20,})
     """)
+# `steam.apikey`, `github.token`: a dotted name whose last part is itself a credential word is a setting, not a file.
+CREDENTIAL_SUFFIXES = {"apikey", "api_key", "key", "token", "secret", "password", "passwd", "pwd", "pass", "auth",
+                       "credential", "credentials", "bearer"}
 DIGEST = re.compile(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64}|[0-9a-fA-F]{128}")   # md5/sha1/sha256/sha512
 PLACEHOLDER = re.compile(r"(?i)your|example|sample|placeholder|changeme|dummy|test|fake|insert|xxxx|\*\*\*|redact|todo|none|null|<|\$\{|%\(|\{\{")
 
@@ -129,8 +132,9 @@ def _scan_entries(ctx):
                             and re.search(r"[A-Za-z]{3,}\.[A-Za-z]{2,}\.", value):
                         continue          # a dotted identifier or a file name, not a secret
                     name_start = m.start("name")
+                    ext = re.search(r"\.([A-Za-z][A-Za-z0-9]{0,9})$", m.group("name"))
                     path_like = line[name_start - 1:name_start] in ("/", "\\") \
-                        or re.search(r"\.[A-Za-z][A-Za-z0-9]{0,9}$", m.group("name"))
+                        or (ext and ext.group(1).lower() not in CREDENTIAL_SUFFIXES)
                     if path_like and DIGEST.fullmatch(value):
                         continue          # a manifest entry: a file path (that happens to say token/secret) -> its hash
                     if (m.group("name"), value) in seen:

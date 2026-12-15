@@ -61,6 +61,33 @@ class BsaPaths(unittest.TestCase):
         self.assertEqual([p for p in self.written() if not p.startswith("a/b/dest/")], [])
         self.assertEqual(n, 0)
 
+    def test_a_unc_name_is_refused_before_the_file_system_sees_it(self):
+        # resolving, creating or writing \\\\host\\share\\x.pex would make Windows contact that host: refuse on the
+        # text. Every file-system call on such a path is intercepted here, so even a failing run contacts nothing,
+        # and the host name is under the reserved .invalid domain besides.
+        seen = []
+        real = {name: getattr(Path, name) for name in ("resolve", "mkdir", "write_bytes")}
+
+        def guard(name):
+            def call(path, *a, **k):
+                if str(path).startswith("\\\\") or "trap.invalid" in str(path):
+                    seen.append((name, str(path)))
+                    raise AssertionError("{} on a path outside the destination: {}".format(name, path))
+                return real[name](path, *a, **k)
+            return call
+        make_bsa(self.tmp / "trap4.bsa", "scripts", "\\\\trap.invalid\\share\\x.pex", b"PEX")
+        for name in real:
+            setattr(Path, name, guard(name))
+        try:
+            n, problems = mif.bsa_extract_scripts(self.tmp / "trap4.bsa", self.dest)
+        except AssertionError:
+            n, problems = None, []
+        finally:
+            for name, fn in real.items():
+                setattr(Path, name, fn)
+        self.assertEqual(seen, [])
+        self.assertEqual(n, 0)
+        self.assertTrue(problems, "a refused entry must be reported")
 
 if __name__ == "__main__":
     unittest.main()

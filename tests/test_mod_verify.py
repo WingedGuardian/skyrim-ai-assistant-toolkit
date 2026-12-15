@@ -69,20 +69,28 @@ class _FakePopen:
     calls = []
     rc = 0
 
+    write_report = True
+
     def __init__(self, cmd, **kw):
         type(self).calls.append((cmd, kw))
         self.stdout = io.BytesIO(b"RESULT: fake\n")
         self.returncode = None
+        if type(self).write_report and "--json" in cmd:
+            Path(cmd[cmd.index("--json") + 1]).parent.mkdir(parents=True, exist_ok=True)
+            Path(cmd[cmd.index("--json") + 1]).write_text("{}", encoding="utf-8")
 
     def wait(self, timeout=None):
         self.returncode = type(self).rc
+        return self.returncode
+
+    def poll(self):
         return self.returncode
 
 
 @pytest.fixture()
 def fake(monkeypatch):
     mod = _load(MV)
-    _FakePopen.calls, _FakePopen.rc = [], 0
+    _FakePopen.calls, _FakePopen.rc, _FakePopen.write_report = [], 0, True
     monkeypatch.setattr(mod.subprocess, "Popen", _FakePopen)
     return mod
 
@@ -100,11 +108,23 @@ def test_a_package_verifies_and_the_exit_code_is_codehairs(tmp_path, fail_on, rc
     assert (out / "report.md").is_file()
 
 
+def _scripted_pkg(tmp_path):
+    """CodeHair's own clean fixture: a plugin, a .pex and its .psc, so the Papyrus finder and CH-SCR-004 both run."""
+    sys.path.insert(0, str(REPO / "tools" / "vendor" / "codehair"))
+    try:
+        from bench import fixtures
+    finally:
+        sys.path.pop(0)
+    return Path(fixtures.build_clean(str(tmp_path / "scripted")))
+
+
 def test_nothing_is_written_beside_the_vendored_checker(tmp_path):
     kit = _kit(tmp_path)
     before = _files(kit / "tools" / "vendor")
-    r = _run(kit / "tools" / "mod-verify.py", "verify", _pkg(tmp_path), "--out", tmp_path / "out", "--target", "vr")
-    assert r.returncode == 0, r.stdout + r.stderr
+    r = _run(kit / "tools" / "mod-verify.py", "verify", _scripted_pkg(tmp_path), "--out", tmp_path / "out",
+             "--target", "vr")
+    assert r.returncode in (0, 3), r.stdout + r.stderr         # 3: --strict, no Champollion here
+    assert (tmp_path / "out" / "report.json").is_file()
     assert _files(kit / "tools" / "vendor") == before
 
 
@@ -118,15 +138,20 @@ def test_manifest_and_scan_pass_through(tmp_path):
     assert (tmp_path / "sc" / "report.json").is_file()
 
 
-def test_a_codehair_planted_on_pythonpath_is_not_run(tmp_path):
-    evil = tmp_path / "evil" / "codehair"
-    evil.mkdir(parents=True)
+def test_modules_planted_in_the_current_folder_or_on_pythonpath_are_not_run_by_the_child(tmp_path):
+    """The child CodeHair runs in, started from a hostile folder with a hostile PYTHONPATH put back into its
+    environment: -I keeps both off its path. (The wrapper's own interpreter is the caller's: no script can protect
+    the process that is starting it.)"""
+    evil = tmp_path / "evil"
+    evil.mkdir()
     marker = tmp_path / "planted-ran"
-    (evil / "__init__.py").write_text("", encoding="utf-8")
-    (evil / "__main__.py").write_text("open({!r}, 'w').close()\n".format(str(marker)), encoding="utf-8")
-    env = dict(os.environ, PYTHONPATH=str(tmp_path / "evil"))
-    r = _run(MV, "verify", _pkg(tmp_path), "--out", tmp_path / "out", "--target", "se", env=env,
-             cwd=str(tmp_path / "evil"))
+    for name in ("runpy.py", "json.py"):
+        (evil / name).write_text("open({!r}, 'w').close()\nraise SystemExit(9)\n".format(str(marker)),
+                                 encoding="utf-8")
+    mod = _load(MV)
+    cmd, env = mod.build(["verify", str(_pkg(tmp_path)), "--out", str(tmp_path / "out"), "--target", "se"])
+    r = subprocess.run(cmd, env=dict(env, PYTHONPATH=str(evil)), cwd=str(evil), capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=180)
     assert r.returncode == 0, r.stdout + r.stderr
     assert not marker.exists()
     assert (tmp_path / "out" / "report.json").is_file()
@@ -150,7 +175,7 @@ def test_an_out_folder_in_data_is_refused(tmp_path):
 
 @pytest.mark.parametrize("cmd", ["verify", "scan"])
 def test_verify_and_scan_need_out(tmp_path, cmd):
-    r = _run(MV, cmd, _pkg(tmp_path), "--target", "se")
+    r = _run(MV, cmd, _pkg(tmp_path), *(["--target", "se"] if cmd == "verify" else []))
     assert r.returncode == 2 and "--out" in r.stderr, r.stdout + r.stderr
 
 
@@ -158,7 +183,65 @@ def test_verify_needs_the_target_runtime(tmp_path):
     r = _run(MV, "verify", _pkg(tmp_path), "--out", tmp_path / "out")
     assert r.returncode == 2, r.stdout + r.stderr
     assert all(t in r.stderr for t in ("se", "ae", "vr", "--target")), r.stderr
-    assert not (tmp_path / "out" / "report.json").exists()
+    assert not (tmp_path / "out").exists(), "a refused run leaves nothing behind"
+
+
+@pytest.mark.parametrize("cfg", ['{}', '{"fail_on": "major"}', '{"target": "xbox"}'])
+def test_a_config_that_does_not_name_a_valid_target_is_refused(tmp_path, cfg):
+    (tmp_path / "codehair.json").write_text(cfg, encoding="utf-8")
+    r = _run(MV, "verify", _pkg(tmp_path), "--out", tmp_path / "out", "--config", tmp_path / "codehair.json")
+    assert r.returncode == 2 and "target" in r.stderr and "mod-verify" in r.stderr, r.stdout + r.stderr
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_package_name_outside_the_ansi_code_page_still_gets_its_report(tmp_path):
+    pkg = _pkg(tmp_path, "pakiet-\u0141\u00f3d\u017a-\u041c\u043e\u0434")      # Polish + Cyrillic: not in cp1252
+    r = _run(MV, "verify", pkg, "--out", tmp_path / "out", "--target", "se")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (tmp_path / "out" / "report.json").is_file()
+
+
+@pytest.mark.parametrize("flag", ["--json", "--markdown"])
+def test_a_report_path_in_data_is_refused(tmp_path, flag):
+    r = _run(MV, "verify", _pkg(tmp_path), "--out", tmp_path / "out", "--target", "se", flag,
+             tmp_path / "Data" / "r.txt")
+    assert r.returncode == 2 and "folder named Data" in r.stderr, r.stdout + r.stderr
+    assert not (tmp_path / "Data").exists()
+
+
+def test_a_manifest_into_data_is_refused(tmp_path):
+    r = _run(MV, "manifest", _pkg(tmp_path), "-o", tmp_path / "data" / "m.json")
+    assert r.returncode == 2 and "folder named Data" in r.stderr, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("inside", ["", "reports"])
+def test_an_out_folder_inside_the_package_is_refused(tmp_path, inside):
+    pkg = _pkg(tmp_path)
+    r = _run(MV, "verify", pkg, "--out", pkg / inside if inside else pkg, "--target", "se")
+    assert r.returncode == 2 and "package" in r.stderr, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("layout", [("SkyrimSE.exe",), ("SkyrimVR.exe",), ("Data/Skyrim.esm",), ("Skyrim.esm",)])
+def test_a_game_install_is_refused(tmp_path, layout):
+    game = tmp_path / "Skyrim Special Edition"
+    for rel in layout:
+        (game / rel).parent.mkdir(parents=True, exist_ok=True)
+        (game / rel).write_bytes(b"x")
+    r = _run(MV, "verify", game, "--out", tmp_path / "out", "--target", "se")
+    assert r.returncode == 2 and "game" in r.stderr, r.stdout + r.stderr
+
+
+def test_a_relative_package_inside_a_data_folder_is_refused(tmp_path):
+    data = tmp_path / "Data"
+    _pkg(data)
+    r = _run(MV, "verify", "pkg", "--out", tmp_path / "out", "--target", "se", cwd=str(data))
+    assert r.returncode == 2 and "folder named Data" in r.stderr, r.stdout + r.stderr
+
+
+@pytest.mark.skipif(os.name != "nt", reason="UNC paths are Windows paths")
+def test_a_network_share_named_data_counts_as_a_data_folder(fake):
+    assert fake.under_data(Path(r"\\pc\Data\mods\x.zip")) is not None
+    assert fake.under_data(Path(r"\\pc\Mods\x.zip")) is None
 
 
 def test_a_missing_package_is_refused(tmp_path):
@@ -213,7 +296,7 @@ def test_temp_and_the_finder_cache_stay_inside_out(fake, tmp_path):
     assert fake.main(["verify", str(_pkg(tmp_path)), "--out", str(out), "--target", "se"]) == 0
     (_cmd, kw), = _FakePopen.calls
     env = kw["env"]
-    for key in ("TEMP", "TMP", "MOD_ISSUE_FINDER_CACHE"):
+    for key in ("TEMP", "TMP", "TMPDIR"):
         assert Path(env[key]).resolve().is_relative_to(out.resolve()), (key, env[key])
     assert "PYTHONPATH" not in env and "PYTHONHOME" not in env
 
@@ -223,6 +306,10 @@ def test_the_child_is_isolated_and_has_no_console_window(fake, tmp_path, monkeyp
     fake.main(["scan", str(_pkg(tmp_path)), "--out", str(tmp_path / "out")])
     (cmd, kw), = _FakePopen.calls
     assert cmd[0] == sys.executable and "-I" in cmd[1:3] and "-B" in cmd[1:3], cmd
+    xopts = [cmd[i + 1] for i, a in enumerate(cmd[:cmd.index("-c")]) if a == "-X"]
+    assert "utf8" in xopts, "-I ignores PYTHONIOENCODING; only -X utf8 keeps a non-ASCII report from crashing"
+    prefix = next(o.split("=", 1)[1] for o in xopts if o.startswith("pycache_prefix="))
+    assert not Path(prefix).resolve().is_relative_to((REPO / "tools" / "vendor").resolve()), prefix
     assert "PYTHONPATH" not in kw["env"], "a grandchild (the Papyrus finder) would still read it"
     assert kw["stdin"] == subprocess.DEVNULL and kw["stdout"] == subprocess.PIPE
     assert kw.get("creationflags", 0) == (0x08000000 if os.name == "nt" else 0)
@@ -259,6 +346,64 @@ def test_a_config_may_carry_the_target(fake, tmp_path):
     assert fake.main(["verify", str(_pkg(tmp_path)), "--out", str(tmp_path / "out"), "--config", str(cfg)]) == 0
     (cmd, _kw), = _FakePopen.calls
     assert "--target" not in cmd and cmd[cmd.index("--config") + 1] == str(cfg)
+
+
+def test_the_configs_own_gate_and_champollion_are_kept(fake, tmp_path, monkeypatch):
+    toolkit_champ = tmp_path / "Champollion.exe"
+    toolkit_champ.write_bytes(b"MZ")                     # the toolkit has one, and the config still wins
+    monkeypatch.setattr(fake, "CHAMPOLLION", toolkit_champ)
+    cfg = tmp_path / "codehair.json"
+    cfg.write_text('{"target": "vr", "fail_on": "major", "champollion": "C:/tools/Champollion.exe"}',
+                   encoding="utf-8")
+    fake.main(["verify", str(_pkg(tmp_path)), "--out", str(tmp_path / "out"), "--config", str(cfg)])
+    (cmd, _kw), = _FakePopen.calls
+    assert "--fail-on" not in cmd and "--champollion" not in cmd, cmd
+
+
+@pytest.mark.parametrize("given,key,value", [
+    (["--fail-on=major"], "--fail-on", "major"), (["--fail", "major"], "--fail-on", "major"),
+    (["--json=mine.json"], "--json", "mine.json"), (["--target=ae"], "--target", "ae"),
+])
+def test_equals_and_abbreviated_options_are_the_callers(fake, tmp_path, given, key, value):
+    argv = ["verify", str(_pkg(tmp_path)), "--out", str(tmp_path / "out")] + given
+    if key != "--target":
+        argv += ["--target", "se"]
+    assert fake.main(argv) in (0, 4)
+    (cmd, _kw), = _FakePopen.calls
+    assert key not in cmd[cmd.index("verify"):] or cmd[cmd.index(key) + 1] == value, cmd
+    assert any(a in (key + "=" + value, value) for a in cmd), cmd
+
+
+def test_an_interrupted_run_stops_codehair(fake, tmp_path, monkeypatch):
+    killed = []
+    monkeypatch.setattr(fake, "_stop_tree", lambda proc: killed.append(proc))
+
+    class Interrupted(_FakePopen):
+        def __init__(self, cmd, **kw):
+            super().__init__(cmd, **kw)
+            self.stdout = mock_stdout = io.BytesIO()
+            mock_stdout.readline = lambda: (_ for _ in ()).throw(KeyboardInterrupt())
+    monkeypatch.setattr(fake.subprocess, "Popen", Interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        fake.main(["verify", str(_pkg(tmp_path)), "--out", str(tmp_path / "out"), "--target", "se"])
+    assert len(killed) == 1
+
+
+def test_a_crash_before_the_report_is_not_reported_as_findings(fake, tmp_path, capsys):
+    _FakePopen.rc, _FakePopen.write_report = 1, False
+    assert fake.main(["verify", str(_pkg(tmp_path)), "--out", str(tmp_path / "out"), "--target", "se"]) == 4
+    assert "without writing its report" in capsys.readouterr().err
+
+
+def test_an_unreadable_vendored_file_is_a_refusal_not_a_crash(fake, monkeypatch):
+    real = Path.read_bytes
+
+    def flaky(path):
+        if path.name == "rules.py":
+            raise PermissionError("locked")
+        return real(path)
+    monkeypatch.setattr(Path, "read_bytes", flaky)
+    assert any("rules.py" in p for p in fake.vendor_problems())
 
 
 @pytest.mark.parametrize("present", [True, False])

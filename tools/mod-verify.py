@@ -24,7 +24,8 @@ Usage:
   python tools/mod-verify.py rules | explain RULE-ID
 
 Exit code is CodeHair's: 0 nothing at --fail-on, 1 findings at --fail-on, 2 could not read the package or bad
-usage (also every refusal above), 3 a rule could not run (with --strict).
+usage (also every refusal above), 3 a rule could not run (with --strict); and the wrapper's own 4: CodeHair stopped
+without writing its report (a crash: its output says why), so there is no result.
 """
 
 from __future__ import annotations
@@ -34,6 +35,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -42,6 +44,9 @@ LOCK = HERE / "codehair.lock.json"
 LOCK_BASE = "tools/vendor/codehair/"
 CHAMPOLLION = HERE / "Champollion" / "Champollion.exe"
 COMMANDS = ("verify", "scan", "manifest", "rules", "explain")
+TARGETS = ("se", "ae", "vr", "le")
+# A folder holding one of these is a game install, not a mod package (checked in it and in its Data folder).
+GAME_FILES = ("skyrimse.exe", "skyrimvr.exe", "skyrim.exe", "tesv.exe", "skyrim.esm")
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0      # CREATE_NO_WINDOW
 # -I drops the script folder, the current folder, PYTHON* variables and user site-packages from the child's path,
 # so the vendored package is the only `codehair` it can import.
@@ -69,27 +74,69 @@ def vendor_problems() -> list:
     for rel in sorted(actual - set(files)):
         problems.append("not in the lock: " + rel[len(LOCK_BASE):])
     for rel in sorted(set(files) & actual):
-        if hashlib.sha256((VENDOR / rel[len(LOCK_BASE):]).read_bytes()).hexdigest() != files[rel]:
+        try:
+            data = (VENDOR / rel[len(LOCK_BASE):]).read_bytes()
+        except OSError as exc:
+            problems.append("unreadable: {} ({})".format(rel[len(LOCK_BASE):], exc))
+            continue
+        if hashlib.sha256(data).hexdigest() != files[rel]:
             problems.append("changed: " + rel[len(LOCK_BASE):])
     return problems
 
 
 def under_data(path: Path):
-    """The folder named Data that `path` is, or lies under (case-insensitive), else None."""
+    """The folder named Data that `path` is, or lies under (case-insensitive), else None. A network share named Data
+    counts too (\\\\pc\\Data\\...: the share is part of the drive, so it has no folder name of its own)."""
     rp = path.resolve()
-    return next((p for p in (rp, *rp.parents) if p.name.lower() == "data"), None)
+    found = next((p for p in (rp, *rp.parents) if p.name.lower() == "data"), None)
+    if found is None and rp.drive.startswith(("\\\\", "//")):
+        share = rp.drive.replace("/", "\\").rstrip("\\").rsplit("\\", 1)[-1]
+        if share.lower() == "data":
+            found = Path(rp.drive + "\\")
+    return found
 
 
-def _take(args: list, flag: str):
-    """Remove `flag VALUE` from args and return VALUE (None when absent)."""
-    if flag not in args:
+def game_install(path: Path):
+    """A game file found in `path` or in its Data folder, else None: the game root is no mod package."""
+    if not path.is_dir():
         return None
-    at = args.index(flag)
-    if at + 1 >= len(args):
-        raise Refused("{} needs a value".format(flag))
-    value = args[at + 1]
-    del args[at:at + 2]
-    return value
+    for folder in (path, path / "Data", path / "data"):
+        try:
+            names = {c.name.lower(): c for c in folder.iterdir()} if folder.is_dir() else {}
+        except OSError:
+            continue
+        hit = next((names[n] for n in GAME_FILES if n in names), None)
+        if hit is not None:
+            return hit
+    return None
+
+
+def _refuse_data(path, what):
+    if path is not None and under_data(Path(path)) is not None:
+        raise Refused("{} {} is in a folder named Data ({}). Run it on the built zip or a staged copy, and write "
+                      "reports elsewhere.".format(what, path, under_data(Path(path))))
+
+
+def _codehair_args(cmd, rest):
+    """CodeHair's own parse of the arguments (its argparse, so `--fail-on=major` and `--fail major` read the same as
+    they will in the child). A usage error is CodeHair's own message and exit 2."""
+    sys.path.insert(0, str(VENDOR))
+    try:
+        from codehair import cli
+    finally:
+        sys.path.remove(str(VENDOR))
+    try:
+        return cli.build_parser().parse_args([cmd, *rest])
+    except SystemExit as exc:
+        raise Refused("CodeHair cannot read these arguments (its message is above)") from exc
+
+
+def _config(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def build(argv: list):
@@ -101,41 +148,95 @@ def build(argv: list):
     if problems:
         raise Refused("the vendored CodeHair at {} is not the reviewed copy in {}:\n  {}".format(
             VENDOR, LOCK.name, "\n  ".join(problems)))
-    env = {k: v for k, v in os.environ.items() if k.upper() not in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP")}
-    env["PYTHONIOENCODING"] = "utf-8"      # a report naming a non-ASCII file must not crash on a cp1252 pipe
-    if cmd in ("verify", "scan", "manifest"):
-        if not rest or rest[0].startswith("-"):
-            raise Refused("{} needs a package (a zip or a folder)".format(cmd))
-        package = Path(rest.pop(0))
-        if under_data(package) is not None:
-            raise Refused("{} is in a folder named Data ({}). Run it on the built zip or a staged copy.".format(
-                package, under_data(package)))
+    out = None
+    for i, a in enumerate(rest):
+        if a == "--out" and i + 1 < len(rest):
+            out = rest[i + 1]
+            del rest[i:i + 2]
+            break
+        if a.startswith("--out="):
+            out = a.split("=", 1)[1]
+            del rest[i]
+            break
+    ns = _codehair_args(cmd, rest)
+    package = Path(ns.package) if getattr(ns, "package", None) else None
+    if package is not None:
+        _refuse_data(package, "the package")
         if not package.exists():
             raise Refused("{} does not exist".format(package))
-        rest.insert(0, str(package.resolve()))
+        hit = game_install(package)
+        if hit is not None:
+            raise Refused("{} is a game install ({} is there), not a mod package. Run it on the built zip or a staged "
+                          "copy.".format(package, hit.name))
+        rest[rest.index(ns.package)] = str(package.resolve())
+    if cmd == "manifest" and ns.output not in (None, "-"):
+        _refuse_data(ns.output, "the manifest")
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP")}
+    pyc = Path(tempfile.gettempdir()) / "mod-verify-no-bytecode"
     if cmd in ("verify", "scan"):
-        out = _take(rest, "--out")
         if out is None:
             raise Refused("--out DIR is required: the reports, caches and temp files all go there")
         out = Path(out).resolve()
-        if under_data(out) is not None:
-            raise Refused("--out {} is in a folder named Data ({})".format(out, under_data(out)))
-        (out / "tmp").mkdir(parents=True, exist_ok=True)
-        env.update(TEMP=str(out / "tmp"), TMP=str(out / "tmp"), TMPDIR=str(out / "tmp"),
-                   MOD_ISSUE_FINDER_CACHE=str(out / "mif-cache"))
-        defaults = {"--fail-on": "none", "--json": str(out / "report.json"), "--markdown": str(out / "report.md")}
+        _refuse_data(out, "--out")
+        root = package.resolve()
+        if root.is_dir() and (out == root or root in out.parents):
+            raise Refused("--out {} is inside the package {}: reports and caches there would be read back as package "
+                          "files on the next run, and could ship".format(out, root))
+        _refuse_data(ns.json, "--json")
+        _refuse_data(ns.markdown, "--markdown")
+        cfg = _config(ns.config) if ns.config else {}
+        defaults = []
         if cmd == "verify":
-            if "--target" not in rest and "--config" not in rest:
-                raise Refused("say which runtime the mod is built for: --target se|ae|vr|le "
-                              "(or a --config codehair.json that names it)")
-            if CHAMPOLLION.is_file():
-                defaults["--champollion"] = str(CHAMPOLLION)
-        for flag, value in defaults.items():
-            if flag not in rest:
-                rest += [flag, value]
-        if "--strict" not in rest:
-            rest.append("--strict")
-    return [sys.executable, "-I", "-B", "-c", BOOT, str(VENDOR), cmd, *rest], env
+            if ns.target is None:
+                if not ns.config:
+                    raise Refused("say which runtime the mod is built for: --target se|ae|vr|le "
+                                  "(or a --config codehair.json that names it)")
+                if cfg.get("target") not in TARGETS:
+                    raise Refused("{} does not name a target ({}): add \"target\" to it or pass --target".format(
+                        ns.config, "|".join(TARGETS)))
+            if ns.champollion is None and not cfg.get("champollion") and CHAMPOLLION.is_file():
+                defaults += ["--champollion", str(CHAMPOLLION)]
+        if ns.fail_on is None and not cfg.get("fail_on"):
+            defaults += ["--fail-on", "none"]
+        if ns.json is None:
+            defaults += ["--json", str(out / "report.json")]
+        if ns.markdown is None:
+            defaults += ["--markdown", str(out / "report.md")]
+        if not ns.strict:
+            defaults.append("--strict")
+        rest += defaults
+        (out / "tmp").mkdir(parents=True, exist_ok=True)
+        env.update(TEMP=str(out / "tmp"), TMP=str(out / "tmp"), TMPDIR=str(out / "tmp"))
+        pyc = out / "no-bytecode"
+    # -X utf8: -I ignores PYTHONIOENCODING, and a report naming a file outside the ANSI code page must not crash on a
+    # pipe. -X pycache_prefix: with -B nothing is written there, and no .pyc beside the verified sources is ever read.
+    return [sys.executable, "-I", "-B", "-X", "utf8", "-X", "pycache_prefix=" + str(pyc), "-c", BOOT, str(VENDOR),
+            cmd, *rest], env
+
+
+def _stop_tree(proc):
+    """Stop CodeHair and its children (the Papyrus finder, Champollion): they would otherwise run on, hidden."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW, check=False)
+    else:
+        proc.kill()
+
+
+def _report_of(cmd):
+    """The JSON report a verify or scan child was told to write (the last --json wins, as in argparse), else None."""
+    args = cmd[cmd.index("-c") + 3:]                     # [command, package, options...]
+    if args[0] not in ("verify", "scan"):
+        return None
+    report = None
+    for i, a in enumerate(args):
+        if a == "--json" and i + 1 < len(args):
+            report = args[i + 1]
+        elif a.startswith("--json="):
+            report = a.split("=", 1)[1]
+    return Path(report) if report else None
 
 
 def main(argv=None) -> int:
@@ -148,13 +249,22 @@ def main(argv=None) -> int:
     proc = subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
     out = getattr(sys.stdout, "buffer", None)
-    for line in iter(proc.stdout.readline, b""):
-        if out is not None:
-            out.write(line)
-            out.flush()
-        else:
-            sys.stdout.write(line.decode("utf-8", "replace"))
-    return proc.wait()
+    try:
+        for line in iter(proc.stdout.readline, b""):
+            if out is not None:
+                out.write(line)
+                out.flush()
+            else:
+                sys.stdout.write(line.decode("utf-8", "replace"))
+        rc = proc.wait()
+    finally:
+        _stop_tree(proc)
+    report = _report_of(cmd)
+    if report is not None and rc in (0, 1) and not report.is_file():
+        print("mod-verify: CodeHair ended (exit {}) without writing its report {}: it stopped early, so this is not "
+              "a result. Its output is above.".format(rc, report), file=sys.stderr)
+        return 4
+    return rc
 
 
 if __name__ == "__main__":

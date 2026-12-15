@@ -63,3 +63,15 @@ def test_bytecode_beside_the_vendored_code_is_not_an_extra_file(payload):
     cache.mkdir()
     (cache / "cli.cpython-310.pyc").write_bytes(b"\0")
     assert not check(payload)
+
+
+@pytest.mark.parametrize("damage", ["stale", "absent"])
+def test_a_patch_reason_not_written_for_the_shipped_bytes_refuses(payload, damage):
+    lock = payload / "tools/codehair.lock.json"
+    data = json.loads(lock.read_text(encoding="ascii"))
+    if damage == "stale":
+        data["patched"][0]["sha256"] = "0" * 64
+    else:
+        del data["patched"][0]["sha256"]
+    lock.write_text(json.dumps(data), encoding="ascii")
+    assert check(payload)

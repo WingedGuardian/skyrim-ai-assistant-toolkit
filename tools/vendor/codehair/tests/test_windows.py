@@ -46,5 +46,32 @@ class NoConsoleWindow(unittest.TestCase):
         self.assertEqual(flags & NO_WINDOW, NO_WINDOW if os.name == "nt" else 0)
 
 
+class PapyrusSubcommand(unittest.TestCase):
+    """`codehair papyrus` runs the review engine as a child. Inside a console it shares that console (no window opens
+    and Ctrl+C reaches it), even when its output is redirected to a file; with no console at all it runs windowless
+    and gets the caller's output handles."""
+
+    def run_papyrus(self, console):
+        from codehair import cli
+        with mock.patch.object(cli, "_has_console", return_value=console), \
+                mock.patch("subprocess.run") as run, mock.patch.object(sys, "stdout", open(os.devnull, "w")):
+            run.return_value.returncode = 0
+            try:
+                cli._papyrus(["--mod", ROOT])
+            finally:
+                sys.stdout.close()
+        return run.call_args.kwargs
+
+    def test_inside_a_console_with_redirected_output_the_child_shares_the_console(self):
+        kw = self.run_papyrus(console=True)
+        self.assertEqual(kw.get("creationflags", 0), 0)
+        self.assertIsNone(kw.get("stdout"))
+
+    def test_without_a_console_the_child_is_windowless_and_gets_the_output_handles(self):
+        kw = self.run_papyrus(console=False)
+        self.assertEqual(kw.get("creationflags", 0) & NO_WINDOW, NO_WINDOW if os.name == "nt" else 0)
+        self.assertIsNotNone(kw.get("stdout"))
+
+
 if __name__ == "__main__":
     unittest.main()

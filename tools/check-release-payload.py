@@ -529,6 +529,8 @@ def check_codehair(root: Path):
             if (not isinstance(entry, dict) or entry.get("path") not in files
                     or not str(entry.get("why", "")).strip()):
                 raise ValueError("codehair lock has an unexplained or unknown patch entry")
+            if entry.get("sha256") != files[entry["path"]]:
+                raise ValueError("codehair patch reason was not written for the shipped bytes: " + entry["path"])
         vendor = root / "tools/vendor/codehair"
         if not vendor.resolve().is_relative_to(root.resolve()):
             raise ValueError("codehair resolves outside payload")

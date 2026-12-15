@@ -50,6 +50,14 @@ class HashManifests(unittest.TestCase):
     def test_a_file_named_key_with_a_non_hex_value_is_still_reported(self):
         self.assertEqual(self.sec("cfg.json", {"secret.json": "Zq8Xv2Lm9Rt4Wb7Nc3Hd6Ks1Pj5Fg0YaE"}), ["CH-SEC-001"])
 
+    def test_a_dotted_credential_name_is_not_a_file_path(self):
+        # a Steam Web API key is 32 hex characters, an old GitHub token 40: `.apikey` / `.token` is no file extension
+        # (values chosen to pass the rule's own entropy floor, so only the path-or-not decision is tested)
+        self.assertEqual(self.sec("cfg.json", {"steam.apikey": "0f1e2d3c4b5a69788796a5b4c3d2e1f0"}), ["CH-SEC-001"])
+
+    def test_a_dotted_token_name_is_not_a_file_path(self):
+        self.assertEqual(self.sec("cfg.json", {"github.token": digest("g", 40)}), ["CH-SEC-001"])
+
 
 if __name__ == "__main__":
     unittest.main()

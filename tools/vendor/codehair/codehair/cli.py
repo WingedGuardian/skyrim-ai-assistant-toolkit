@@ -248,6 +248,15 @@ def _rule_prefixes(text):
     return [part.strip() for part in text.split(",") if part.strip()]
 
 
+def _has_console():
+    """True when this process has a console: a child then shares it (no window opens, Ctrl+C reaches it), even with
+    output redirected to a file. Outside Windows there are no console windows, so always True."""
+    if os.name != "nt":
+        return True
+    import ctypes
+    return bool(ctypes.windll.kernel32.GetConsoleWindow())
+
+
 def _papyrus(argv):
     """`codehair papyrus ...`: the vendored Papyrus review, run on its own.
 
@@ -288,7 +297,7 @@ def _papyrus(argv):
             return stream.fileno()
         except (AttributeError, OSError, ValueError):
             return None
-    has_console = sys.stdout is not None and hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
+    has_console = _has_console()
     out, err = (None, None) if has_console else (handle(sys.stdout), handle(sys.stderr))
     for stream in (sys.stdout, sys.stderr):
         if stream is not None:

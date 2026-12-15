@@ -1004,7 +1004,7 @@ def check_bindings(mod: str, scripts: dict, attachments: dict, findings: list, c
 
 def check_soft_dependencies(mod: str, scripts: dict, own_plugins: set, findings: list, counts: Counter,
                             active: set | None = None, soft_calls: dict | None = None,
-                            attachments: dict | None = None, hard_masters: set | None = None):
+                            attachments: dict | None = None, hard_masters: dict | None = None):
     """A5: GetFormFromFile against another plugin. The toolkit's 'own your records' rule, made mechanical.
 
     An OPTIONAL integration checks for the plugin first (`Game.GetModByName("X.esp")`, or the mod's own
@@ -1024,9 +1024,12 @@ def check_soft_dependencies(mod: str, scripts: dict, own_plugins: set, findings:
             if plugin.casefold() in own_plugins or plugin.casefold() in BASE_MASTERS:
                 counts["getformfromfile_own"] += 1
                 continue
-            if hard_masters and plugin.casefold() in hard_masters:
-                # A master of the mod's own plugin: the game does not load the mod without it, so the call cannot
-                # return None for the reason A5 exists (the other mod is absent).
+            if hard_masters is not None and plugin.casefold() in hard_masters[src.name.casefold()]:
+                # A master of every plugin that runs this script: the game does not load the script without it, so
+                # the call cannot return None for the reason A5 exists (the other mod is absent). The call site is
+                # still recorded, so a log that shows the plugin missing keeps its evidence.
+                if soft_calls is not None:
+                    soft_calls.setdefault(plugin.casefold(), []).append((src.name, s.line, False))
                 counts["getformfromfile_hard_master"] += 1
                 continue
             stem = plugin.rsplit(".", 1)[0]
@@ -1111,9 +1114,12 @@ def check_loops(mod: str, scripts: dict, findings: list, counts: Counter):
             if counter:
                 idents.discard(counter)
             # The other side of a counter comparison (`stp < nGrow`) is a bound, not something the loop waits for,
-            # as long as the body never writes it: a loop that only counts to it (an animation in steps) waits on
-            # nothing. A flag beside it (`!done && i < limit`) stays a waited-on condition.
-            for bound in bounds:
+            # as long as the body writes the counter and never the bound: a loop that only counts to it (an animation
+            # in steps) waits on nothing. A flag beside it (`!done && i < limit`) stays a waited-on condition, and so
+            # does a comparison whose left side only an event moves (`loaded < expected`).
+            counts_itself = bool(counter) and bool(re.search(
+                r"(?<![\w.])%s\s*(\+=|-=|\*=|/=|\+\+|--|=(?!=))" % re.escape(counter), body_text, re.I))
+            for bound in (bounds if counts_itself else ()):
                 if not re.search(r"(?<![\w.])%s\s*(\+=|-=|\*=|/=|\+\+|--|=(?!=))" % re.escape(bound), body_text, re.I):
                     idents.discard(bound)
             progresses = False
@@ -1639,10 +1645,14 @@ def bsa_extract_scripts(path: Path, dest: Path):
                 if not raw:
                     problems.append(f"{path.name}: {folder}\\{name} came out empty")
                     continue
-                target = (dest / folder.replace("\\", os.sep) / name.replace("\\", os.sep)).resolve()
-                root = dest.resolve()
-                if root not in target.parents:
-                    # a name with .., a drive or a leading separator would write outside the scratch folder
+                # Judged on the TEXT first: a name with .., a drive, a colon, a leading separator or a UNC prefix would
+                # write outside the scratch folder, and resolving \\host\share\x would make Windows contact that host.
+                parts = re.split(r"[\\\\/]", folder + "\\" + name)
+                if any(part in ("", ".", "..") or ":" in part for part in parts):
+                    problems.append(f"{path.name}: {folder}\\{name}: refused, the name leaves the extraction folder")
+                    continue
+                target = dest.joinpath(*parts).resolve()
+                if dest.resolve() not in target.parents:     # second guard: a link inside the scratch folder
                     problems.append(f"{path.name}: {folder}\\{name}: refused, the name leaves the extraction folder")
                     continue
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -2529,7 +2539,7 @@ def main(argv=None) -> int:
     plugin_paths = list(dict.fromkeys(p for p in plugin_paths if p.is_file()))
     want = set(all_scripts) if all_scripts else None
     attachments: dict[str, list] = defaultdict(list)
-    hard_masters: set = set()
+    masters_by_plugin: dict[str, set] = {}
     for plugin in plugin_paths:
         try:
             masters, atts, stats = read_plugin(plugin, want)
@@ -2537,7 +2547,7 @@ def main(argv=None) -> int:
             gaps.append(f"could not read {plugin.name}: {exc}")
             continue
         counts["plugins"] += 1
-        hard_masters.update(m.casefold() for m in masters)
+        masters_by_plugin[plugin.name.casefold()] = {m.casefold() for m in masters}
         counts["records"] += stats["records"]
         counts["vmad_records"] += stats["vmad"]
         counts["vmad_partial"] += stats["vmad_partial"]
@@ -2571,6 +2581,22 @@ def main(argv=None) -> int:
         child = all_scripts.get(key)
         if child is not None:
             running_scripts.update(a.name.casefold() for a in ancestor_chain(child, all_scripts)[0])
+    # Hard masters per script: those of EVERY plugin that runs it (attached to its records, or to a child that extends
+    # it). A script no plugin attaches gets the masters every plugin shares. A master of an optional second plugin
+    # only is not one: the main plugin, and the scripts it runs, load without it.
+    runners: dict[str, set] = defaultdict(set)
+    for key, atts in attachments.items():
+        plugins = {a.plugin.casefold() for a in atts}
+        runners[key] |= plugins
+        child = all_scripts.get(key)
+        if child is not None:
+            for anc in ancestor_chain(child, all_scripts)[0]:
+                runners[anc.name.casefold()] |= plugins
+    shared = set.intersection(*masters_by_plugin.values()) if masters_by_plugin else set()
+    hard_masters: dict[str, frozenset] = defaultdict(lambda: frozenset(shared))
+    for key, plugins in runners.items():
+        sets = [masters_by_plugin[p] for p in plugins if p in masters_by_plugin]
+        hard_masters[key] = frozenset(set.intersection(*sets)) if sets and len(sets) == len(plugins) else frozenset()
     counts["load_order_known"] = 1 if active is not None else 0
     if active is None and want_check("A5"):
         gaps.append(f"A5 did not consult a load order ({active_src}); an unguarded GetFormFromFile stays LIKELY "
