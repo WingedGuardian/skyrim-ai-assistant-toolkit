@@ -15,6 +15,7 @@
   after a timeout; a file of hashes (a manifest or checksum list) is not reported as a credential; a compiled script
   Champollion cannot decompile is compared with its source through Champollion's assembly listing instead of
   being skipped.
+- Shared preservation core pinned to 931628c (unchanged).
 
 ## v4.5.0 — 2026-12-11
 

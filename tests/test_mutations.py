@@ -7709,8 +7709,8 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
      _MM_SR + "test_a_recycle_bin_delete_of_the_state_is_s_self_state_in_every_spelling[shell-application-movehere]",
      "p6mm-self-state-recycle-misses-movehere"),
     # the payload checker's guard-manifest section, and a Plan 6 launcher in its required list.
-    ("tools/check-release-payload.py", '            "adapter": check_adapter, "guards": check_guards, "shared-core": check_shared_core}',
-     '            "adapter": check_adapter, "shared-core": check_shared_core}', _MM_RP + "[guard-file-edited]", "p6mm-payload-guards-section-dropped"),
+    ("tools/check-release-payload.py", '            "adapter": check_adapter, "guards": check_guards, "shared-core": check_shared_core,',
+     '            "adapter": check_adapter, "shared-core": check_shared_core,', _MM_RP + "[guard-file-edited]", "p6mm-payload-guards-section-dropped"),
     ("tools/check-release-payload.py", '    ".claude/retired",', "", _MM_RP + "[retired-shipped]",
      "rr2-payload-retired-store-allowed"),
     ("tools/check-release-payload.py", '    "tools/skydoctor",\n', "", _MM_RP + "[skydoctor-missing]",
@@ -11687,8 +11687,8 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
     (".github/workflows/ci.yml", "      - name: ruff\n        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}\n",
      "      - name: ruff\n", _WF_T, "sweep-ci-ruff-skipped-after-a-red-check"),
     (".github/workflows/full-qualification.yml",
-     "        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.part == 'suite' }}\n",
-     "        if: matrix.part == 'suite'\n", _WF_T, "sweep-ci-node-tests-skipped-after-a-red-check"),
+     "      - name: Node tests\n        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.part == 'suite' }}\n",
+     "      - name: Node tests\n        if: matrix.part == 'suite'\n", _WF_T, "sweep-ci-node-tests-skipped-after-a-red-check"),
     (".github/workflows/ci.yml", "      - name: Setup complete\n        id: setup\n        run: echo setup complete\n\n"
      "      - name: Syntax and shebangs\n", "      - name: Syntax and shebangs\n", _WF_T, "sweep-ci-shell-job-has-no-marker"),
 ]]
