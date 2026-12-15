@@ -185,6 +185,18 @@ jobs:
           fi
           python scripts/check_could_not_check.py behavioral.log "${allow[@]}"
 
+      # The vendored CodeHair (tools/vendor/codehair, behind tools/mod-verify.py) carries its own unittest suite and
+      # a mutation gate in which every rule must go red for its own mutation. Its tests live outside tests/, so the
+      # behavioral suite never collects them; they run here on every suite leg (each OS, each tested Python).
+      - name: Vendored CodeHair -- its own tests and mutation gate
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.part == 'suite' }}
+        timeout-minutes: 15
+        working-directory: tools/vendor/codehair
+        run: |
+          set -o pipefail
+          python -B -m unittest discover -s tests
+          python -B -m bench.mutation
+
       # The Node tests cover path handling (game-root separators, plugins.txt
       # discovery), and the `node` job runs on Linux only -- where `path.sep`
       # is '/' and a Windows-separator bug cannot surface. Windows is the

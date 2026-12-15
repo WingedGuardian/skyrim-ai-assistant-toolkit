@@ -55,3 +55,11 @@ def test_an_unexplained_patch_refuses(payload):
     data["patched"][0]["why"] = ""
     lock.write_text(json.dumps(data), encoding="ascii")
     assert check(payload)
+
+
+def test_bytecode_beside_the_vendored_code_is_not_an_extra_file(payload):
+    """Verifying an extracted release runs its tools, and Python may leave __pycache__ there: not a vendored file."""
+    cache = payload / "tools/vendor/codehair/codehair/__pycache__"
+    cache.mkdir()
+    (cache / "cli.cpython-310.pyc").write_bytes(b"\0")
+    assert not check(payload)

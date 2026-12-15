@@ -169,7 +169,7 @@ def test_a_missing_package_is_refused(tmp_path):
 @pytest.mark.parametrize("argv", [[], ["frobnicate", "x"], ["papyrus", "x"]])
 def test_an_unknown_command_is_usage(argv):
     r = _run(MV, *argv)
-    assert r.returncode == 2 and "usage" in (r.stdout + r.stderr).lower(), r.stdout + r.stderr
+    assert r.returncode == 2 and "mod-verify: usage:" in r.stderr, r.stdout + r.stderr
 
 
 def _break(kit, how):
@@ -223,6 +223,7 @@ def test_the_child_is_isolated_and_has_no_console_window(fake, tmp_path, monkeyp
     fake.main(["scan", str(_pkg(tmp_path)), "--out", str(tmp_path / "out")])
     (cmd, kw), = _FakePopen.calls
     assert cmd[0] == sys.executable and "-I" in cmd[1:3] and "-B" in cmd[1:3], cmd
+    assert "PYTHONPATH" not in kw["env"], "a grandchild (the Papyrus finder) would still read it"
     assert kw["stdin"] == subprocess.DEVNULL and kw["stdout"] == subprocess.PIPE
     assert kw.get("creationflags", 0) == (0x08000000 if os.name == "nt" else 0)
 

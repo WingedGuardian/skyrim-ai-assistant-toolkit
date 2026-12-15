@@ -13865,3 +13865,88 @@ _R450_REVIEW += [
      'tests/test_launch_queue.py::test_give_up_closes_a_turn_whose_backup_is_lost', 'garbled-manifest-is-lost'),
 ]
 MUTATIONS += [pytest.param(*m[:4], id="r450-review-" + m[4]) for m in _R450_REVIEW]
+
+_MV, _CRP_CH = "tools/mod-verify.py", "tools/check-release-payload.py"
+_TMV = "tests/test_mod_verify.py::"
+_TCH = "tests/test_codehair_payload.py::"
+_RP = "tests/test_release_payload.py::test_every_check_can_fail_on_its_own_line"
+# CodeHair in the toolkit: tools/mod-verify.py (every refusal, every isolation clause, the defaults and the exit code)
+# and the release checker's codehair section. One twin per clause; the NO_WINDOW twin is Windows-only (elsewhere the
+# expected flag is 0 either way).
+_CODEHAIR = [
+    ("mv-vendor-check-off", _MV, "    if problems:\n", "    if False:\n",
+     _TMV + "test_a_vendored_checker_that_differs_from_the_lock_is_refused[edited]"),
+    ("mv-missing-file-unseen", _MV, "    for rel in sorted(set(files) - actual):", "    for rel in []:",
+     _TMV + "test_a_vendored_checker_that_differs_from_the_lock_is_refused[missing]"),
+    ("mv-added-file-unseen", _MV, "    for rel in sorted(actual - set(files)):", "    for rel in []:",
+     _TMV + "test_a_vendored_checker_that_differs_from_the_lock_is_refused[added]"),
+    ("mv-bytes-unchecked", _MV, "!= files[rel]:", "!= files[rel] and False:",
+     _TMV + "test_a_vendored_checker_that_differs_from_the_lock_is_refused[edited]"),
+    ("mv-no-lock-passes", _MV, '        return ["cannot read {} ({})".format(LOCK.name, exc)]', "        return []",
+     _TMV + "test_a_vendored_checker_that_differs_from_the_lock_is_refused[no-lock]"),
+    ("mv-bytecode-is-an-added-file", _MV, ' and "__pycache__" not in p.relative_to(VENDOR).parts}', "}",
+     _TMV + "test_bytecode_beside_the_checker_is_not_an_added_file"),
+    ("mv-data-package-allowed", _MV, "        if under_data(package) is not None:", "        if False:",
+     _TMV + "test_a_package_in_a_data_folder_is_refused[Data/pkg]"),
+    ("mv-data-case-sensitive", _MV, 'p.name.lower() == "data"', 'p.name == "data"',
+     _TMV + "test_a_package_in_a_data_folder_is_refused[Data/pkg]"),
+    ("mv-data-parents-unread", _MV, "for p in (rp, *rp.parents)", "for p in (rp,)",
+     _TMV + "test_a_package_in_a_data_folder_is_refused[game/DATA/sub/pkg]"),
+    ("mv-data-out-allowed", _MV, "        if under_data(out) is not None:", "        if False:",
+     _TMV + "test_an_out_folder_in_data_is_refused"),
+    ("mv-out-optional", _MV, "        if out is None:", "        if False:", _TMV + "test_verify_and_scan_need_out[verify]"),
+    ("mv-target-optional", _MV, '            if "--target" not in rest and "--config" not in rest:', "            if False:",
+     _TMV + "test_verify_needs_the_target_runtime"),
+    ("mv-missing-package-passed-on", _MV, "        if not package.exists():", "        if False:",
+     _TMV + "test_a_missing_package_is_refused"),
+    ("mv-unknown-command-passed-on", _MV, "    if not argv or argv[0] not in COMMANDS:", "    if not argv:",
+     _TMV + "test_an_unknown_command_is_usage[argv1]"),
+    ("mv-temp-outside-out", _MV,
+     '        env.update(TEMP=str(out / "tmp"), TMP=str(out / "tmp"), TMPDIR=str(out / "tmp"),\n'
+     '                   MOD_ISSUE_FINDER_CACHE=str(out / "mif-cache"))',
+     '        env.update(MOD_ISSUE_FINDER_CACHE=str(out / "mif-cache"))',
+     _TMV + "test_temp_and_the_finder_cache_stay_inside_out"),
+    ("mv-finder-cache-outside-out", _MV,
+     '        env.update(TEMP=str(out / "tmp"), TMP=str(out / "tmp"), TMPDIR=str(out / "tmp"),\n'
+     '                   MOD_ISSUE_FINDER_CACHE=str(out / "mif-cache"))',
+     '        env.update(TEMP=str(out / "tmp"), TMP=str(out / "tmp"), TMPDIR=str(out / "tmp"))',
+     _TMV + "test_temp_and_the_finder_cache_stay_inside_out"),
+    ("mv-pythonpath-kept", _MV, 'if k.upper() not in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP")}', "if True}",
+     _TMV + "test_the_child_is_isolated_and_has_no_console_window"),
+    ("mv-child-not-isolated", _MV, 'return [sys.executable, "-I", "-B", "-c", BOOT', 'return [sys.executable, "-B", "-c", BOOT',
+     _TMV + "test_the_child_is_isolated_and_has_no_console_window"),
+    ("mv-exit-code-lost", _MV, "    return proc.wait()", "    proc.wait()\n    return 0",
+     _TMV + "test_the_exit_code_and_output_are_passed_on"),
+    ("mv-gates-by-default", _MV, '{"--fail-on": "none",', '{"--fail-on": "major",', _TMV + "test_fail_on_defaults_to_none"),
+    ("mv-defaults-override-the-caller", _MV, "            if flag not in rest:", "            if True:",
+     _TMV + "test_verify_defaults_and_explicit_values_win"),
+    ("mv-not-strict", _MV, '        if "--strict" not in rest:\n            rest.append("--strict")', "",
+     _TMV + "test_verify_defaults_and_explicit_values_win"),
+    ("mv-champollion-ignored", _MV, "            if CHAMPOLLION.is_file():", "            if False:",
+     _TMV + "test_the_toolkits_champollion_is_used_when_present[True]"),
+    ("ch-payload-any-revision", _CRP_CH,
+     'lock.get("project") != "codehair"\n                or not re.fullmatch(r"[0-9a-f]{40}", lock.get("revision", ""))\n',
+     'lock.get("project") != "codehair"\n',
+     _TCH + "test_a_lock_without_a_revision_refuses"),
+    ("ch-payload-unexplained-patch", _CRP_CH, '                    or not str(entry.get("why", "")).strip()):',
+     "                    or False):", _TCH + "test_an_unexplained_patch_refuses"),
+    ("ch-payload-extra-file", _CRP_CH,
+     '            raise ValueError("codehair file inventory differs from the lock: missing {} extra {}".format(\n'
+     "                missing[:3], extra[:3]))", "            pass", _TCH + "test_extra_vendored_file_refuses"),
+    ("ch-payload-bytes-unchecked", _CRP_CH,
+     "or not path.resolve().is_relative_to(vendor.resolve())\n"
+     "                    or hashlib.sha256(path.read_bytes()).hexdigest() != expected):",
+     "or not path.resolve().is_relative_to(vendor.resolve())):", _TCH + "test_changed_vendored_bytes_refuse"),
+    ("ch-payload-bytecode-is-extra", _CRP_CH, ' and "__pycache__" not in p.parts}', "}",
+     _TCH + "test_bytecode_beside_the_vendored_code_is_not_an_extra_file"),
+    ("ch-payload-section-dropped", _CRP_CH, ',\n            "codehair": check_codehair}', "}", _RP + "[codehair-edited]"),
+    ("ch-payload-mod-verify-not-required", _CRP_CH, '    "tools/mod-verify.py",', "", _RP + "[mod-verify-missing]"),
+    ("ch-payload-lock-tool-allowed", _CRP_CH, '    "scripts/codehair-lock.py",  # regenerates', "    # regenerates",
+     _RP + "[codehair-lock-tool-shipped]"),
+    ("ch-build-ships-lock-tool", "scripts/build_release_zip.py", 'EXCLUDE += ("scripts/codehair-lock.py",)\n', "",
+     "tests/test_release_build.py::test_the_excludes_are_one_list_the_tests_can_read"),
+]
+MUTATIONS += [pytest.param(f, find, rep, test, id="codehair-" + i) for i, f, find, rep, test in _CODEHAIR]
+MUTATIONS += [pytest.param(_MV, "NO_WINDOW = 0x08000000 if os.name == \"nt\" else 0", "NO_WINDOW = 0",
+                           _TMV + "test_the_child_is_isolated_and_has_no_console_window", marks=CMD_ONLY,
+                           id="codehair-mv-console-window")]
