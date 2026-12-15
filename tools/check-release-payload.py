@@ -534,7 +534,9 @@ def check_codehair(root: Path):
         actual = {p.relative_to(root).as_posix() for p in vendor.rglob("*")
                   if p.is_file() and "__pycache__" not in p.parts}
         if actual != set(files):
-            raise ValueError("codehair file inventory differs from the lock")
+            missing, extra = sorted(set(files) - actual), sorted(actual - set(files))
+            raise ValueError("codehair file inventory differs from the lock: missing {} extra {}".format(
+                missing[:3], extra[:3]))
         for rel, expected in files.items():
             if (not rel.startswith(base) or "\\" in rel or ":" in rel
                     or any(part in ("", ".", "..") for part in rel.split("/"))

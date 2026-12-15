@@ -37,12 +37,16 @@ def payload(tmp_path_factory):
     # Native test sources are part of the build kit, including its nested tests/ folder.
     shutil.copytree(REPO / "tools/resaver-plus/additions", root / "tools/resaver-plus/additions",
                     dirs_exist_ok=True)
+    # The vendored CodeHair ships its own tests/ (pinned by tools/codehair.lock.json); copy_repo drops every tests/.
+    shutil.copytree(REPO / "tools/vendor/codehair/tests", root / "tools/vendor/codehair/tests", dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("__pycache__"))
     for junk in (".github", "scripts/layer2-spike", "scripts/guard-corpus", "docs/superpowers", ".claude/backups", ".superpowers",
                  ".skyguard"):
         if (root / junk).exists():
             shutil.rmtree(root / junk)
     for junk in (".claude/settings.local.json", ".claude/skyrim-paths.env", "skyrim-paths.env", "KNOWLEDGEBASE.local.md",
-                 "scripts/guard-latency.py", "scripts/prepush-gate.py", "docs/REVIEW-SCOPE.md"):
+                 "scripts/guard-latency.py", "scripts/prepush-gate.py", "docs/REVIEW-SCOPE.md",
+                 "scripts/codehair-lock.py"):
         # (the hand-removed files mirror scripts/build_release_zip.py's EXCLUDE: this fixture builds its payload
         # from the tracked tree, not from the build script, so a new maintainer-only script must be dropped here too)
         if (root / junk).exists():
