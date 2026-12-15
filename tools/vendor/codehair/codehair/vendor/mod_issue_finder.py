@@ -1004,7 +1004,7 @@ def check_bindings(mod: str, scripts: dict, attachments: dict, findings: list, c
 
 def check_soft_dependencies(mod: str, scripts: dict, own_plugins: set, findings: list, counts: Counter,
                             active: set | None = None, soft_calls: dict | None = None,
-                            attachments: dict | None = None):
+                            attachments: dict | None = None, hard_masters: set | None = None):
     """A5: GetFormFromFile against another plugin. The toolkit's 'own your records' rule, made mechanical.
 
     An OPTIONAL integration checks for the plugin first (`Game.GetModByName("X.esp")`, or the mod's own
@@ -1023,6 +1023,11 @@ def check_soft_dependencies(mod: str, scripts: dict, own_plugins: set, findings:
             plugin = m.group(1)
             if plugin.casefold() in own_plugins or plugin.casefold() in BASE_MASTERS:
                 counts["getformfromfile_own"] += 1
+                continue
+            if hard_masters and plugin.casefold() in hard_masters:
+                # A master of the mod's own plugin: the game does not load the mod without it, so the call cannot
+                # return None for the reason A5 exists (the other mod is absent).
+                counts["getformfromfile_hard_master"] += 1
                 continue
             stem = plugin.rsplit(".", 1)[0]
             tokens = [t for t in re.split(r"[^A-Za-z0-9]+", stem)
@@ -2515,13 +2520,15 @@ def main(argv=None) -> int:
     plugin_paths = list(dict.fromkeys(p for p in plugin_paths if p.is_file()))
     want = set(all_scripts) if all_scripts else None
     attachments: dict[str, list] = defaultdict(list)
+    hard_masters: set = set()
     for plugin in plugin_paths:
         try:
-            _masters, atts, stats = read_plugin(plugin, want)
+            masters, atts, stats = read_plugin(plugin, want)
         except (OSError, struct.error, IndexError) as exc:
             gaps.append(f"could not read {plugin.name}: {exc}")
             continue
         counts["plugins"] += 1
+        hard_masters.update(m.casefold() for m in masters)
         counts["records"] += stats["records"]
         counts["vmad_records"] += stats["vmad"]
         counts["vmad_partial"] += stats["vmad_partial"]
@@ -2565,7 +2572,7 @@ def main(argv=None) -> int:
             check_bindings(name, subs, attachments, findings, counts, all_scripts, assignment_index)
         if subs and want_check("A5"):
             check_soft_dependencies(name, subs, own_plugins, findings, counts, active, soft_calls,
-                                    running_scripts if plugin_paths else None)
+                                    running_scripts if plugin_paths else None, hard_masters)
         if subs and want_check("B7", "B8"):
             check_loops(name, subs, findings, counts)
         if subs and want_check("B10"):
