@@ -38,7 +38,7 @@ class HashManifests(unittest.TestCase):
     def test_file_paths_with_token_or_secret_in_them_map_to_digests(self):
         manifest = {
             "C:\\\\Program Files\\\\VS\\\\include\\\\stop_token": digest("a"),
-            "prompts/farengar_secret-fire_67E.prompt": digest("b"),
+            "quests/secret_passage_02.json": digest("b"),
             "lib/tokenizer.json": digest("c", 40),
             "src/Token.py": digest("d", 32),
         }

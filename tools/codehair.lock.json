@@ -43,7 +43,7 @@
     "tools/vendor/codehair/tests/test_bsa_paths.py": "51df375c07230a97e1586ebfadf2bb3bbf4a989fb80738e6f5316acc9140ebd1",
     "tools/vendor/codehair/tests/test_counted_loops.py": "70006d8ae56e2442dd979a78fcede0f7af67cdfc3ed4ee9f4d1d5d47212db814",
     "tools/vendor/codehair/tests/test_hard_master.py": "6db233adc6954c5f60ac09a62258e091e3ad20759a19586ba590e9fd7fe9d712",
-    "tools/vendor/codehair/tests/test_hash_manifests.py": "8246e8fa11a7fd4ae0cadd6e39d80cfe718867b87d4d71e8c49994622727e749",
+    "tools/vendor/codehair/tests/test_hash_manifests.py": "fd60759766f15d82fdae645fe6da406c6dc0ec0a70d8d1af65f95dd207c2cc34",
     "tools/vendor/codehair/tests/test_papyrus.py": "bd2d3d25d72807bfcbcce18e0438a9cac8f3a3cfdd7faaaf5a56f051b2479a50",
     "tools/vendor/codehair/tests/test_secrets.py": "2b7b3748f5af8d1123382e03d9d3b8cf90fcacb10b99c6c7ddf7274d1ae64d0a",
     "tools/vendor/codehair/tests/test_tier0.py": "09ac3d26e5659d478357606f168ceb1f6d714b96d8de976f9e88ddd80db95b8a",
@@ -101,8 +101,8 @@
     {
       "path": "tools/vendor/codehair/tests/test_hash_manifests.py",
       "upstream_sha256": "added",
-      "sha256": "8246e8fa11a7fd4ae0cadd6e39d80cfe718867b87d4d71e8c49994622727e749",
-      "why": "added: tests for fix 5"
+      "sha256": "fd60759766f15d82fdae645fe6da406c6dc0ec0a70d8d1af65f95dd207c2cc34",
+      "why": "added: tests for fix 5 (manifest paths, dotted credential names)"
     },
     {
       "path": "tools/vendor/codehair/tests/test_papyrus.py",
