@@ -1625,7 +1625,12 @@ def bsa_extract_scripts(path: Path, dest: Path):
                 if not raw:
                     problems.append(f"{path.name}: {folder}\\{name} came out empty")
                     continue
-                target = dest / folder.replace("\\", os.sep) / name
+                target = (dest / folder.replace("\\", os.sep) / name.replace("\\", os.sep)).resolve()
+                root = dest.resolve()
+                if root not in target.parents:
+                    # a name with .., a drive or a leading separator would write outside the scratch folder
+                    problems.append(f"{path.name}: {folder}\\{name}: refused, the name leaves the extraction folder")
+                    continue
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(raw)
                 n += 1
