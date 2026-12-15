@@ -6,6 +6,7 @@
   "revision": "4b47a97440b0502c7a02dd157fab75095a1ea741",
   "version": "0.10.1",
   "files": {
+    "tools/vendor/codehair/ARCHITECTURE.md": "a0032af19c9b5b96650ca4239acf70c364b3e425b05f493896a4a2c0e35c369b",
     "tools/vendor/codehair/bench/__init__.py": "d2239291d74f5a02a55a6c9935625df6c9d0b327237a2ee48c6413419086662c",
     "tools/vendor/codehair/bench/fixtures.py": "f85bf6f42ebbec73b23922b02f787e3d5e8cca62c435a5b4cf76a3b71ec15506",
     "tools/vendor/codehair/bench/mutation.py": "473aee5f3b54f63f807aa00e325d1e13fd7e957e40a13f64a7415b32ba0c0e5a",
@@ -39,6 +40,7 @@
     "tools/vendor/codehair/docs/RULES.md": "a201ed6cb790c1a2b96f2eb0f8aff5ccbace57a1e807061e1344a25639150f2e",
     "tools/vendor/codehair/LICENSE": "0435afb59265802b033fc77e5b178598c8bd0e726cd4969cd2648b5c5b785a42",
     "tools/vendor/codehair/README.md": "16fffcf7298b41e43e5b513938f2c1b214c1bb19f710cb62dca0a8ae86e84aaf",
+    "tools/vendor/codehair/ROADMAP.md": "6f40d3c9c25a2ba6010e723d3e3c08c5e870fe6f3850813654e4607f5be543ac",
     "tools/vendor/codehair/SKILL.md": "ca2b2573d777be6dffb4d2b924ed958eda215bc497bf51442a621032959e41ab",
     "tools/vendor/codehair/tests/test_bsa_paths.py": "51df375c07230a97e1586ebfadf2bb3bbf4a989fb80738e6f5316acc9140ebd1",
     "tools/vendor/codehair/tests/test_counted_loops.py": "70006d8ae56e2442dd979a78fcede0f7af67cdfc3ed4ee9f4d1d5d47212db814",
