@@ -248,6 +248,42 @@ def declarations(text):
     return {d for d in found if d[1] not in COMPILER_MADE}
 
 
+# Champollion's assembly listing (-a) names every property and function (events included) even when it cannot rebuild a
+# function's control flow for the .psc ("Orphaned nodes", "Failed to rebuild control flow"). The compiler adds GetState
+# and GotoState to every script; the decompiled .psc leaves them out, so they are not compared either.
+_ASM_DECL = (
+    ("property", re.compile(r"^\s*\.property\s+([A-Za-z_]\w*)", re.M)),
+    ("callable", re.compile(r"^\s*\.function\s+([A-Za-z_]\w*)", re.M)),
+)
+ASM_COMPILER_MADE = COMPILER_MADE | {"getstate", "gotostate"}
+
+
+def asm_declarations(text):
+    """{(kind, name.casefold())} a Champollion assembly listing declares, compiler-made functions left out."""
+    found = {(kind, m.group(1).casefold()) for kind, rx in _ASM_DECL for m in rx.finditer(text)}
+    return {d for d in found if d[1] not in ASM_COMPILER_MADE}
+
+
+def _assemble(exe, pex_path, out_dir):
+    """The assembly listing of a .pex, or None. -p goes to the same scratch folder: a script Champollion CAN rebuild
+    would otherwise be written as .psc into the current folder."""
+    out = os.path.join(out_dir, os.path.splitext(os.path.basename(pex_path))[0] + ".pas")
+    try:
+        subprocess.run([exe, "-a", out_dir, "-p", out_dir, pex_path], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=DECOMPILE_TIMEOUT, check=False,
+                       creationflags=NO_WINDOW)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    for _ in range(30):                                   # as _decompile: the file may not be complete at return
+        if os.path.isfile(out) and os.path.getsize(out):
+            with open(out, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            if re.search(r"^\s*\.object\b", text, re.M):
+                return text
+        time.sleep(0.1)
+    return None
+
+
 def _decompile(exe, pex_path, out_dir):
     out = os.path.join(out_dir, os.path.splitext(os.path.basename(pex_path))[0] + ".psc")
     try:
@@ -288,11 +324,16 @@ def pex_versus_source(ctx):
         if not os.path.isfile(pex_path):
             continue
         decompiled = _decompile(exe, pex_path, scratch)
-        if decompiled is None:
-            failed.append(os.path.basename(pex_entry.path))
-            continue
+        if decompiled is not None:
+            compiled_decl = declarations(decompiled)
+        else:
+            listing = _assemble(exe, pex_path, scratch)
+            if listing is None:
+                failed.append(os.path.basename(pex_entry.path))
+                continue
+            compiled_decl = asm_declarations(listing)
         source = ctx.package.read(psc_entry.path).decode("utf-8", errors="replace")
-        compiled_decl, source_decl = declarations(decompiled), declarations(source)
+        source_decl = declarations(source)
         only_pex = sorted(compiled_decl - source_decl)
         only_psc = sorted(source_decl - compiled_decl)
         if not only_pex and not only_psc:
@@ -310,6 +351,6 @@ def pex_versus_source(ctx):
             "Declared properties, functions and events differ ({}). The game runs the .pex, so the source "
             "players read is not what runs.".format("; ".join(bits)), pex_entry.path, "MEASURED"))
     if failed:
-        out.append(Note("CH-SCR-004", "could not decompile {} script(s), so they were not compared: {}".format(
+        out.append(Note("CH-SCR-004", "could not read {} compiled script(s), so they were not compared: {}".format(
             len(failed), ", ".join(failed[:4]))))
     return out

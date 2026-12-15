@@ -118,9 +118,11 @@ class CompiledVersusSource(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="codehair-papyrus-")
         self.pkg = fixtures.build_clean(os.path.join(self.tmp, "pkg"))
         self.real = papyrus._decompile
+        self.real_asm = papyrus._assemble
 
     def tearDown(self):
         papyrus._decompile = self.real
+        papyrus._assemble = self.real_asm
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_matching_declarations_are_quiet(self):
@@ -144,6 +146,43 @@ class CompiledVersusSource(unittest.TestCase):
             papyrus.shutil.which = saved
         self.assertEqual([f for f in findings if f.rule == "CH-SCR-004"], [])
         self.assertIn("CH-SCR-004", {n.rule for n in notes})
+
+    # Champollion cannot rebuild some compiled control flow (a return inside an if/else followed by a jump that never
+    # runs: "Orphaned nodes"), yet it still writes the assembly listing. The declarations are all there.
+    ASM = (".object TestScript ActiveMagicEffect\n  .variableTable\n    .variable ::Foo_var int\n  .endVariableTable\n"
+           "  .stateTable\n    .state\n      .function GetState\n      .endFunction ;GetState\n"
+           "      .function GotoState\n      .endFunction ;GotoState\n{}    .endState\n  .endStateTable\n")
+
+    def test_an_undecompilable_script_is_compared_through_its_assembly(self):
+        papyrus._decompile = lambda exe, pex, out: None
+        papyrus._assemble = lambda exe, pex, out: self.ASM.format("      .function Extra\n      .endFunction ;Extra\n")
+        findings, notes, _ = verify(self.pkg, champollion=sys.executable)
+        hit = [f for f in findings if f.rule == "CH-SCR-004"]
+        self.assertEqual([f.severity for f in hit], ["major"])
+        self.assertIn("extra", hit[0].detail)
+        self.assertNotIn("CH-SCR-004", {n.rule for n in notes})
+
+    def test_a_matching_assembly_is_quiet(self):
+        papyrus._decompile = lambda exe, pex, out: None
+        papyrus._assemble = lambda exe, pex, out: self.ASM.format("")
+        findings, notes, _ = verify(self.pkg, champollion=sys.executable)
+        self.assertEqual([f for f in findings if f.rule == "CH-SCR-004"], [])
+        self.assertNotIn("CH-SCR-004", {n.rule for n in notes})
+
+    def test_no_decompile_and_no_assembly_is_a_note_never_a_pass(self):
+        papyrus._decompile = lambda exe, pex, out: None
+        papyrus._assemble = lambda exe, pex, out: None
+        findings, notes, _ = verify(self.pkg, champollion=sys.executable)
+        self.assertEqual([f for f in findings if f.rule == "CH-SCR-004"], [])
+        self.assertIn("CH-SCR-004", {n.rule for n in notes})
+
+    def test_assembly_declarations_skip_compiler_made_and_variables(self):
+        text = self.ASM.format("      .function OnBeginState\n      .endFunction ;OnBeginState\n"
+                               "      .function OnEffectStart\n      .endFunction ;OnEffectStart\n")
+        text = text.replace("  .stateTable", "  .propertyTable\n    .property Target actor auto\n"
+                                              "  .endPropertyTable\n  .stateTable")
+        self.assertEqual(papyrus.asm_declarations(text),
+                         {("callable", "oneffectstart"), ("property", "target")})
 
 
 if __name__ == "__main__":

@@ -12,7 +12,9 @@
 - **CodeHair changes, each offered upstream:** no console window for its child processes (Champollion, the Papyrus
   finder, Spriggit) on Windows; a BSA entry whose name leaves the extraction folder is refused; `GetFormFromFile` on a plugin's own
   hard master is not reported as an optional dependency; a counted loop is not reported as a wait that carries on
-  after a timeout; a file of hashes (a manifest or checksum list) is not reported as a credential.
+  after a timeout; a file of hashes (a manifest or checksum list) is not reported as a credential; a compiled script
+  Champollion cannot decompile is compared with its source through Champollion's assembly listing instead of
+  being skipped.
 
 ## v4.5.0 — 2026-12-11
 

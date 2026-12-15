@@ -18,7 +18,7 @@
     "tools/vendor/codehair/codehair/checks/content.py": "979c758d48ae771f17b147d1545c5b88de1fd8019ca0754116a7d1cef670030e",
     "tools/vendor/codehair/codehair/checks/fomod.py": "5ee08f5cf8833581b9bd47de95bb0666fcc7ea533fef05420cc80b40110f1337",
     "tools/vendor/codehair/codehair/checks/packaging.py": "0dce8679bbcea1ed9294865532d5caaeae5003eaba4f4371ae0df89be710e1fb",
-    "tools/vendor/codehair/codehair/checks/papyrus.py": "df4cb7b1d44c3d6445d920cab34832e2eba801d7add573e4ee436f92776b27bd",
+    "tools/vendor/codehair/codehair/checks/papyrus.py": "b73c988f53cd4a95569e5ebc1035ac3ed79d66d5746743eda12aafe0948a4e4f",
     "tools/vendor/codehair/codehair/checks/plugins.py": "734ee35caf21438147ed971377cc49a07e209dac4833c881602edf591bf78d08",
     "tools/vendor/codehair/codehair/checks/secrets.py": "5436bd39ad31145dd3d0821231a0bb6b58fe0ba86d77b38be15ce21f2725d400",
     "tools/vendor/codehair/codehair/cli.py": "bb6c66f6104e6b7d7f43df5e7042c82df7e904186fe18f2790b6b8000b4cf78e",
@@ -44,7 +44,7 @@
     "tools/vendor/codehair/tests/test_counted_loops.py": "d897c2ca443ef563a2c2a12527347e06f5fc62106c37ecddfca6295a1b27d30a",
     "tools/vendor/codehair/tests/test_hard_master.py": "32c0e26126131ffed6c4116312fd1dd88b32641244ce10b44a946b1246e7b6d9",
     "tools/vendor/codehair/tests/test_hash_manifests.py": "1b37c3e7aa0281ecf75b586c9edd3c03c9482053cf13395b96201c33c86055e5",
-    "tools/vendor/codehair/tests/test_papyrus.py": "b9f65fb3030d1c883da3fbe2bc366cd7aa15e3589c80991917d6e4ab1e2021af",
+    "tools/vendor/codehair/tests/test_papyrus.py": "bd2d3d25d72807bfcbcce18e0438a9cac8f3a3cfdd7faaaf5a56f051b2479a50",
     "tools/vendor/codehair/tests/test_secrets.py": "2b7b3748f5af8d1123382e03d9d3b8cf90fcacb10b99c6c7ddf7274d1ae64d0a",
     "tools/vendor/codehair/tests/test_tier0.py": "09ac3d26e5659d478357606f168ceb1f6d714b96d8de976f9e88ddd80db95b8a",
     "tools/vendor/codehair/tests/test_windows.py": "647efe82b9be2ba544dc144c620c037dd09e6c3f00011f2006d3ffcbcd5e515c"
@@ -53,7 +53,7 @@
     {
       "path": "tools/vendor/codehair/codehair/checks/papyrus.py",
       "upstream_sha256": "2e8b2daa99956882b14d1aa6f4bacd2cdd94e5430accf2cbb7f3473cef7f99de",
-      "why": "fix 1: CREATE_NO_WINDOW on the review engine and Champollion child processes"
+      "why": "fix 1: CREATE_NO_WINDOW on the review engine and Champollion child processes; fix 6: CH-SCR-004 reads the declarations from Champollion's assembly listing when it cannot decompile a script"
     },
     {
       "path": "tools/vendor/codehair/codehair/checks/secrets.py",
@@ -94,6 +94,11 @@
       "path": "tools/vendor/codehair/tests/test_hash_manifests.py",
       "upstream_sha256": "added",
       "why": "added: tests for fix 5"
+    },
+    {
+      "path": "tools/vendor/codehair/tests/test_papyrus.py",
+      "upstream_sha256": "b9f65fb3030d1c883da3fbe2bc366cd7aa15e3589c80991917d6e4ab1e2021af",
+      "why": "tests for fix 6 (CH-SCR-004 through the assembly listing)"
     },
     {
       "path": "tools/vendor/codehair/tests/test_windows.py",
