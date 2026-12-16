@@ -1347,3 +1347,14 @@ def test_se_family_keeps_its_official_and_ccc_order(install, edition):
     install["edition"] = "LE"
     with pytest.raises(Refusal, match="Unsupported Skyrim runtime"):
         order.read_order(install)
+
+
+def test_vr_overlay_is_refused_before_assigning_slots(install):
+    install["edition"] = "VR"
+    data = Path(install["data_dir"])
+    supported = data / "SKSE/Plugins"
+    supported.mkdir(parents=True)
+    (supported / "skyrimvresl.dll").touch()
+    plugin(data / "Sword.esp", 0x100000, ["Skyrim.esm"])
+    with pytest.raises(Refusal, match=r"VR overlay plugin slot assignment is unsupported: Sword\.esp"):
+        order.read_order(install)

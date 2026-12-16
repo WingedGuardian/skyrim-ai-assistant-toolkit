@@ -13,6 +13,8 @@ from .files import contained, plain_plugin, sha
 from modding_harness.durable import identity
 
 BASE = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
+# SkyrimVRESL DataHandler.h and tesfilehooks.h define this as a separate file type.
+VR_OVERLAY = 1 << 20
 
 
 def plugin_header(path):
@@ -269,6 +271,10 @@ def read_order(config, *, hash_contents=False):
     )
     if not light_supported and any(h["light"] for h in headers.values()):
         raise Refusal("Light plugins on VR require installed Skyrim VR ESL Support; not found.")
+    if edition == "VR" and light_supported:
+        overlays = [n for n, h in headers.items() if h["flags"] & VR_OVERLAY]
+        if overlays:
+            raise Refusal("VR overlay plugin slot assignment is unsupported: " + ", ".join(overlays))
     # Both authorities preserve order within the master and regular blocks.
     # Use runtime evidence for VR's implicit prefix when the DLC order can vary.
     fixed_set = {n.casefold() for n in fixed}

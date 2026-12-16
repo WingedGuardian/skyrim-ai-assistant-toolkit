@@ -67,6 +67,7 @@ observed by the engine. Use an observation of the same active profile, such as t
 SKSE PLGN list. Include implicit masters and light plugins. The resolver checks membership and
 the configured order outside the implicit masters. Refresh the evidence when changing profiles or
 runtime settings. A manager export alone cannot establish the engine's implicit VR DLC order.
+The resolver refuses VR overlay plugins, which use a different slot model.
 
 Every call captures its configured plugin/profile inputs. Source/configuration/plugin changes invalidate the result rather
 than becoming a quiet partial answer. The backend is owned per call and closed on completion or
