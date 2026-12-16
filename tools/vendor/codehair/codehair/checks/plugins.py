@@ -170,7 +170,7 @@ def plugin_problems(ctx):
 
 @rule("CH-PLG-006")
 def header_version(ctx):
-    """Every Skyrim SE plugin carries header version 1.7. Below that the file is not an SE plugin."""
+    """Require HEDR and apply the SE-family minimum when appropriate."""
     out = []
     for entry, plugin, error in _plugins(ctx):
         if error:
@@ -180,7 +180,7 @@ def header_version(ctx):
             out.append(Finding("CH-PLG-006", "major", "Plugin header has no HEDR version",
                                "{} has a TES4 record without a HEDR subrecord, so it declares no "
                                "version at all.".format(entry.path), entry.path, "MEASURED"))
-        elif version < MIN_HEADER_VERSION:
+        elif ctx.cfg.get("target") != "le" and version < MIN_HEADER_VERSION:
             out.append(Finding("CH-PLG-006", "major",
                                "Plugin header version is {:.2f}, below 1.7".format(version),
                                "{} declares header version {:.2f}. Skyrim SE plugins carry 1.7 "

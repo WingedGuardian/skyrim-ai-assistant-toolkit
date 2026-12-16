@@ -2541,13 +2541,17 @@ def main(argv=None) -> int:
     attachments: dict[str, list] = defaultdict(list)
     masters_by_plugin: dict[str, set] = {}
     for plugin in plugin_paths:
+        plugin_key = plugin.name.casefold()
         try:
             masters, atts, stats = read_plugin(plugin, want)
         except (OSError, struct.error, IndexError) as exc:
             gaps.append(f"could not read {plugin.name}: {exc}")
+            masters_by_plugin[plugin_key] = set()
             continue
         counts["plugins"] += 1
-        masters_by_plugin[plugin.name.casefold()] = {m.casefold() for m in masters}
+        # FOMOD alternatives can install the same basename with different dependencies.
+        declared = {m.casefold() for m in masters}
+        masters_by_plugin.setdefault(plugin_key, declared).intersection_update(declared)
         counts["records"] += stats["records"]
         counts["vmad_records"] += stats["vmad"]
         counts["vmad_partial"] += stats["vmad_partial"]

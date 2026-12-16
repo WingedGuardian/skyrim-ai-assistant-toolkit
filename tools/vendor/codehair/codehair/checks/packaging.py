@@ -288,6 +288,7 @@ def readme_and_license(ctx):
 
 # ---------------------------------------------------------------- archives and Windows names
 
+BSA_LE_VERSION = 104
 BSA_SE_VERSION = 105
 BSA_MAX_BYTES = 2 * 1024 ** 3
 RESERVED_NAMES = {"con", "prn", "aux", "nul"} | {"com%d" % i for i in range(1, 10)} | {
@@ -298,7 +299,10 @@ LONG_PATH = 200
 
 @rule("CH-PKG-013")
 def bsa_header(ctx):
-    """A BSA Skyrim SE cannot load: wrong magic, an Oldrim/Oblivion version, or over 2 GiB."""
+    """Check BSA magic, target format, and archive size."""
+    is_le = ctx.cfg.get("target") == "le"
+    expected = BSA_LE_VERSION if is_le else BSA_SE_VERSION
+    edition = "Skyrim LE" if is_le else "Skyrim SE"
     out = []
     for e in ctx.entries():
         if not e.path.lower().endswith(".bsa"):
@@ -309,13 +313,15 @@ def bsa_header(ctx):
             problem = "does not start with a BSA header (first bytes {!r})".format(head[:4])
         else:
             version = int.from_bytes(head[4:8], "little")
-            if version != BSA_SE_VERSION:
-                problem = ("is BSA version {} ({}); Skyrim SE reads version 105".format(
-                    version, {103: "Oblivion", 104: "Oldrim / Skyrim LE"}.get(version, "not Skyrim SE")))
+            if version != expected:
+                description = {103: "Oblivion", 104: "Oldrim / Skyrim LE", 105: "Skyrim SE"}.get(
+                    version, "unrecognized format")
+                problem = "is BSA version {} ({}); {} reads version {}".format(
+                    version, description, edition, expected)
         if problem is None and e.size > BSA_MAX_BYTES:
             problem = "is {:.2f} GiB; the game cannot load a BSA over 2 GiB".format(e.size / 1024 ** 3)
         if problem:
-            out.append(Finding("CH-PKG-013", "major", "Archive Skyrim SE cannot load: {}".format(e.path),
+            out.append(Finding("CH-PKG-013", "major", "Archive {} cannot load: {}".format(edition, e.path),
                                "{} {}.".format(e.path, problem), e.path, "MEASURED"))
     return out
 

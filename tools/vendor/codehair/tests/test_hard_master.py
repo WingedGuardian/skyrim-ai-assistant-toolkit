@@ -72,6 +72,23 @@ class HardMaster(unittest.TestCase):
     def test_a_script_only_the_patch_runs_may_rely_on_the_patchs_master(self):
         self.assertEqual(self.a5_for_othermod(self.BASE, self.PATCH, attach_to="HmPatch.esp"), [])
 
+    def test_same_named_variants_need_to_share_a_hard_master(self):
+        mod = self.tmp / "mod"
+        (mod / "Scripts" / "Source").mkdir(parents=True)
+        (mod / "Scripts" / "Source" / "HmUser.psc").write_text(SCRIPT, encoding="utf-8", newline="\n")
+        candidates = []
+        for option, masters in (("basic", self.BASE), ("enhanced", self.BASE + ("OtherMod.esp",))):
+            plugin = mod / option / "HmMod.esp"
+            plugin.parent.mkdir()
+            vmad = fixtures.vmad([("HmUser", [])])
+            plugin.write_bytes(fixtures.plugin(masters=masters, records=[(len(masters) << 24 | 0x800, "Quest", vmad)]))
+            candidates.extend(["--plugin", str(plugin)])
+        out = self.tmp / "out"
+        mif._selftest_run(["--mod", str(mod), "--out", str(out), "--quiet", *candidates])
+        data = json.loads((out / "findings.json").read_text(encoding="utf-8"))
+        soft = [f for f in data["findings"] if f.get("check") == "A5"]
+        self.assertTrue(any("othermod.esp" in json.dumps(f).lower() for f in soft), data)
+
     def test_a_logged_missing_hard_master_keeps_its_call_site(self):
         """Skipping the A5 report must not hide the call from the log join: the log proves the plugin was absent."""
         mod = self.tmp / "mod"

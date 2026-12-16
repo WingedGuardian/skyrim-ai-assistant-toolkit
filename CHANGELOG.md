@@ -18,7 +18,10 @@
   after a timeout; a file of hashes (a manifest or checksum list) is not reported as a credential; a compiled script
   Champollion cannot decompile is compared with its source through Champollion's assembly listing instead of
   being skipped.
-- The save vault reads additional save folders from the paths file and reports malformed entries. A stale
+- CodeHair keeps its temporary output outside the staged package. The LE checks accept its BSA and plugin
+  header formats. Optional-dependency reports account for distinct installer variants with the same plugin name.
+- The save vault reads additional save folders from the paths file and reports malformed entries. Rerunning
+  setup preserves those folders. A stale
   heartbeat from a watcher that still owns the vault is reported as stalled. The save sentinel reports its
   observation window and only suggests a vault lookup for an unexpected agent action.
 - Windows vault task registration, startup and removal run without a console window.

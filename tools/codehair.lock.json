@@ -18,9 +18,9 @@
     "tools/vendor/codehair/codehair/checks/baseline.py": "46be1289c3b11f8894d17802bfd19b24eda1efffbbc781fa12491aae561e3d0e",
     "tools/vendor/codehair/codehair/checks/content.py": "979c758d48ae771f17b147d1545c5b88de1fd8019ca0754116a7d1cef670030e",
     "tools/vendor/codehair/codehair/checks/fomod.py": "5ee08f5cf8833581b9bd47de95bb0666fcc7ea533fef05420cc80b40110f1337",
-    "tools/vendor/codehair/codehair/checks/packaging.py": "0dce8679bbcea1ed9294865532d5caaeae5003eaba4f4371ae0df89be710e1fb",
+    "tools/vendor/codehair/codehair/checks/packaging.py": "851ce45865066088def52a1bd40fd551fa4860faa04340f4d2fb2763b170191c",
     "tools/vendor/codehair/codehair/checks/papyrus.py": "b73c988f53cd4a95569e5ebc1035ac3ed79d66d5746743eda12aafe0948a4e4f",
-    "tools/vendor/codehair/codehair/checks/plugins.py": "734ee35caf21438147ed971377cc49a07e209dac4833c881602edf591bf78d08",
+    "tools/vendor/codehair/codehair/checks/plugins.py": "970151b4ed7e2e10e237a8e0f6de3617170119b08f6ccad01b81d557e2aca708",
     "tools/vendor/codehair/codehair/checks/secrets.py": "d75879294a4ee27fbb62f762c8c16ebd02829fb6a49d9d29d8096e64a7254aff",
     "tools/vendor/codehair/codehair/cli.py": "ea3492d71f1471f7b980b7c27eb3b45a7278016d1b7beb379751e5112ff0fc34",
     "tools/vendor/codehair/codehair/config.py": "d965d05f9f5699d52392196715257a0d0b0cefe043dcf6c67c4c186a6b0324e6",
@@ -28,35 +28,47 @@
     "tools/vendor/codehair/codehair/inventory.py": "fb040db3050e9ee60a126b750ecdde8da8e3c9cf88657d7f938e375a530122cf",
     "tools/vendor/codehair/codehair/model.py": "27f57a708fd07b91224d90d408acf47c085663611842f1893e6b82864f0d99f8",
     "tools/vendor/codehair/codehair/report.py": "a0923a5c567d4c25dc26bc91b5025fcb3d734bfccdab065aefe754bc0dbfee42",
-    "tools/vendor/codehair/codehair/rules.py": "2ca91a2330225be7fdc0bc93065bae219ce371cec4c137bc15432968adfccdb5",
+    "tools/vendor/codehair/codehair/rules.py": "33c505a86d8ade81e12453c70b9e4bb5420d708ec9fab5be52588a893410ccd6",
     "tools/vendor/codehair/codehair/scope.py": "7e7647b1c3024a28b12489658a5616f2b1cb4079a844935bb637b67aa15f37dc",
     "tools/vendor/codehair/codehair/spriggit.py": "e921849c89bc8cb9bc85e6c13e369814e42f29b0ff698e74467cc0568dd5cfc6",
     "tools/vendor/codehair/codehair/vendor/__init__.py": "4df2a5bb1ffe57ba1a071268e4f8bba6e68da69dffa6189d8b0b7b2c242fcb1e",
-    "tools/vendor/codehair/codehair/vendor/mod_issue_finder.py": "6691236f8bba0b4629d1c12126249546f895cd58067a729bd2df84e9cf3ffb96",
+    "tools/vendor/codehair/codehair/vendor/mod_issue_finder.py": "6d27d1d7a372a381138e7d8946ee2f6f35516e33345bac413ba28fc7adc9bbdb",
     "tools/vendor/codehair/docs/ACCURACY.md": "2486455854aadcabefd3e9da5fcfa693de7510fd2184a0057b941e0c4477cffc",
     "tools/vendor/codehair/docs/PAPYRUS-FIELD-NOTES.md": "b3ce4515c502569a62b97fa0e118fa56e86cf9fb9eb2c519cb62cf9f331e6cf7",
     "tools/vendor/codehair/docs/PAPYRUS-LESSONS.md": "c469ca003004a2aad32af8aadfd12d0d14425287524335ca9ab9a90389511473",
     "tools/vendor/codehair/docs/PAPYRUS-REVIEW.md": "6a7eccb423cef46282c2e0e74fc105007df32279a335da528e9bb03aacd72e96",
-    "tools/vendor/codehair/docs/RULES.md": "a201ed6cb790c1a2b96f2eb0f8aff5ccbace57a1e807061e1344a25639150f2e",
+    "tools/vendor/codehair/docs/RULES.md": "5e81b823ec8214cc70225e0e18bac429e13b45f5e8ea76dfad52da694ffad195",
     "tools/vendor/codehair/LICENSE": "0435afb59265802b033fc77e5b178598c8bd0e726cd4969cd2648b5c5b785a42",
     "tools/vendor/codehair/README.md": "16fffcf7298b41e43e5b513938f2c1b214c1bb19f710cb62dca0a8ae86e84aaf",
     "tools/vendor/codehair/ROADMAP.md": "6f40d3c9c25a2ba6010e723d3e3c08c5e870fe6f3850813654e4607f5be543ac",
     "tools/vendor/codehair/SKILL.md": "ca2b2573d777be6dffb4d2b924ed958eda215bc497bf51442a621032959e41ab",
     "tools/vendor/codehair/tests/test_bsa_paths.py": "51df375c07230a97e1586ebfadf2bb3bbf4a989fb80738e6f5316acc9140ebd1",
     "tools/vendor/codehair/tests/test_counted_loops.py": "70006d8ae56e2442dd979a78fcede0f7af67cdfc3ed4ee9f4d1d5d47212db814",
-    "tools/vendor/codehair/tests/test_hard_master.py": "6db233adc6954c5f60ac09a62258e091e3ad20759a19586ba590e9fd7fe9d712",
+    "tools/vendor/codehair/tests/test_hard_master.py": "2b1a82490b4cebde4de5b8701786c722e76fad38ea9f3c27bc84c54b52c394e4",
     "tools/vendor/codehair/tests/test_hash_manifests.py": "fd60759766f15d82fdae645fe6da406c6dc0ec0a70d8d1af65f95dd207c2cc34",
     "tools/vendor/codehair/tests/test_papyrus.py": "bd2d3d25d72807bfcbcce18e0438a9cac8f3a3cfdd7faaaf5a56f051b2479a50",
     "tools/vendor/codehair/tests/test_secrets.py": "2b7b3748f5af8d1123382e03d9d3b8cf90fcacb10b99c6c7ddf7274d1ae64d0a",
-    "tools/vendor/codehair/tests/test_tier0.py": "09ac3d26e5659d478357606f168ceb1f6d714b96d8de976f9e88ddd80db95b8a",
+    "tools/vendor/codehair/tests/test_tier0.py": "7428ab2aa6450b564406d738e75cfe9db6afccccf8d92f2d577e4f7a8515abf1",
     "tools/vendor/codehair/tests/test_windows.py": "b5bdd85e846fb3b1aa175d52c1a76b667e10150fcce131a3286c9ff004307c89"
   },
   "patched": [
+    {
+      "path": "tools/vendor/codehair/codehair/checks/packaging.py",
+      "upstream_sha256": "0dce8679bbcea1ed9294865532d5caaeae5003eaba4f4371ae0df89be710e1fb",
+      "sha256": "851ce45865066088def52a1bd40fd551fa4860faa04340f4d2fb2763b170191c",
+      "why": "Check BSA format against the selected edition, including version 104 for Skyrim LE."
+    },
     {
       "path": "tools/vendor/codehair/codehair/checks/papyrus.py",
       "upstream_sha256": "2e8b2daa99956882b14d1aa6f4bacd2cdd94e5430accf2cbb7f3473cef7f99de",
       "sha256": "b73c988f53cd4a95569e5ebc1035ac3ed79d66d5746743eda12aafe0948a4e4f",
       "why": "fix 1: CREATE_NO_WINDOW on the review engine and Champollion child processes; fix 6: CH-SCR-004 reads the declarations from Champollion's assembly listing when it cannot decompile a script"
+    },
+    {
+      "path": "tools/vendor/codehair/codehair/checks/plugins.py",
+      "upstream_sha256": "734ee35caf21438147ed971377cc49a07e209dac4833c881602edf591bf78d08",
+      "sha256": "970151b4ed7e2e10e237a8e0f6de3617170119b08f6ccad01b81d557e2aca708",
+      "why": "Keep structural HEDR checks for LE without using the SE-family version floor or suggesting an SE conversion."
     },
     {
       "path": "tools/vendor/codehair/codehair/checks/secrets.py",
@@ -71,6 +83,12 @@
       "why": "fix 1: 'codehair papyrus' shares the caller's console when there is one (GetConsoleWindow), else runs windowless with the caller's output handles"
     },
     {
+      "path": "tools/vendor/codehair/codehair/rules.py",
+      "upstream_sha256": "2ca91a2330225be7fdc0bc93065bae219ce371cec4c137bc15432968adfccdb5",
+      "sha256": "33c505a86d8ade81e12453c70b9e4bb5420d708ec9fab5be52588a893410ccd6",
+      "why": "Describe the target-specific BSA and plugin header checks in CLI rule metadata."
+    },
+    {
       "path": "tools/vendor/codehair/codehair/spriggit.py",
       "upstream_sha256": "f8d4979165ac45333187905995e3fcb33fc0683f6fc183eb2470351a0c4e4c76",
       "sha256": "e921849c89bc8cb9bc85e6c13e369814e42f29b0ff698e74467cc0568dd5cfc6",
@@ -79,8 +97,14 @@
     {
       "path": "tools/vendor/codehair/codehair/vendor/mod_issue_finder.py",
       "upstream_sha256": "e60e8b8019e3704d912abfc3c08dd2647a05c8aeb54f6c7ed5a365921d58f09b",
-      "sha256": "6691236f8bba0b4629d1c12126249546f895cd58067a729bd2df84e9cf3ffb96",
-      "why": "fix 1 (CREATE_NO_WINDOW on Champollion); fix 2 (a BSA entry is refused on its text before any path is resolved: .., drive, colon, leading separator, UNC); fix 3 (A5 skips a target that is a master of every plugin running the script, and still records the call site for the log join); fix 4 (B7 drops a loop bound only when the body writes the counter and never the bound)"
+      "sha256": "6d27d1d7a372a381138e7d8946ee2f6f35516e33345bac413ba28fc7adc9bbdb",
+      "why": "fix 1 (CREATE_NO_WINDOW on Champollion); fix 2 (a BSA entry is refused on its text before any path is resolved: .., drive, colon, leading separator, UNC); fix 3 (A5 skips a target that is a master of every plugin running the script, and still records the call site for the log join); fix 4 (B7 drops a loop bound only when the body writes the counter and never the bound); intersect master lists across same-named installer variants and do not assume an unreadable variant has a hard master"
+    },
+    {
+      "path": "tools/vendor/codehair/docs/RULES.md",
+      "upstream_sha256": "a201ed6cb790c1a2b96f2eb0f8aff5ccbace57a1e807061e1344a25639150f2e",
+      "sha256": "5e81b823ec8214cc70225e0e18bac429e13b45f5e8ea76dfad52da694ffad195",
+      "why": "Document the target-specific BSA and plugin header checks."
     },
     {
       "path": "tools/vendor/codehair/tests/test_bsa_paths.py",
@@ -97,8 +121,8 @@
     {
       "path": "tools/vendor/codehair/tests/test_hard_master.py",
       "upstream_sha256": "added",
-      "sha256": "6db233adc6954c5f60ac09a62258e091e3ad20759a19586ba590e9fd7fe9d712",
-      "why": "added: tests for fix 3"
+      "sha256": "2b1a82490b4cebde4de5b8701786c722e76fad38ea9f3c27bc84c54b52c394e4",
+      "why": "added: tests for fix 3; exercise same-named installer variants with distinct dependencies"
     },
     {
       "path": "tools/vendor/codehair/tests/test_hash_manifests.py",
@@ -111,6 +135,12 @@
       "upstream_sha256": "b9f65fb3030d1c883da3fbe2bc366cd7aa15e3589c80991917d6e4ab1e2021af",
       "sha256": "bd2d3d25d72807bfcbcce18e0438a9cac8f3a3cfdd7faaaf5a56f051b2479a50",
       "why": "tests for fix 6 (CH-SCR-004 through the assembly listing)"
+    },
+    {
+      "path": "tools/vendor/codehair/tests/test_tier0.py",
+      "upstream_sha256": "09ac3d26e5659d478357606f168ceb1f6d714b96d8de976f9e88ddd80db95b8a",
+      "sha256": "7428ab2aa6450b564406d738e75cfe9db6afccccf8d92f2d577e4f7a8515abf1",
+      "why": "Cover the same LE and SE plugin headers and archive versions under their respective targets."
     },
     {
       "path": "tools/vendor/codehair/tests/test_windows.py",

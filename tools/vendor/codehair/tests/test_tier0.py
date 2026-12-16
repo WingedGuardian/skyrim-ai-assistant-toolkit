@@ -648,6 +648,11 @@ class HeaderAndLightPlugins(Fixture):
             report = self.put(flags=0x200, version=version, records=[(0x02000800, "A")])
             self.assertNotIn("CH-PLG-006", self.rules(report), version)
 
+    def test_le_header_does_not_get_se_conversion_advice(self):
+        fixtures.write(self.pkg, "TestMod.esp", fixtures.plugin(version=0.94))
+        self.assertNotIn("CH-PLG-006", self.rules(self.verify("--target", "le")[1]))
+        self.assertIn("CH-PLG-006", self.rules(self.verify("--target", "se")[1]))
+
     def test_header_finding_names_the_value_and_the_fix(self):
         report = self.put(flags=0x200, version=0.85, records=[(0x02000800, "A")])
         finding = [f for f in report["findings"] if f["rule"] == "CH-PLG-006"][0]
@@ -773,6 +778,12 @@ class StandardChecks(Fixture):
         self.assertNotIn("CH-PKG-013", self.rules(report))
         report = self.put("TestMod.bsa", b"NOPE" + b"\0" * 60)
         self.assertEqual(self.rules(report).get("CH-PKG-013"), "major")
+
+    def test_bsa_format_matches_the_target(self):
+        for version in (104, 105):
+            fixtures.write(self.pkg, "TestMod.bsa", fixtures.bsa(version=version))
+            report = self.verify("--target", "le")[1]
+            self.assertEqual("CH-PKG-013" in self.rules(report), version != 104, version)
 
     def test_bsa_named_after_its_plugin_or_not(self):
         for ok in ("TestMod.bsa", "TestMod - Textures.bsa"):

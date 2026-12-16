@@ -81,9 +81,9 @@ RULES = {rule.id: rule for rule in (
        "a .pdb/.obj/.lib/.ilk/.exp/.pch/.ncb/.suo/.idb sits inside the package. Harmless in game "
        "but bloat, and a .pdb leaks symbols",
        "entry suffixes of the binary build-artefact set"),
-    _r("CH-PKG-013", "Archive Skyrim SE cannot load", "major", "MEASURED", 0,
-       "a .bsa does not start with the BSA magic, is BSA version 103 (Oblivion) or 104 (Oldrim / "
-       "Skyrim LE) instead of 105, or is over 2 GiB",
+    _r("CH-PKG-013", "Archive the target edition cannot load", "major", "MEASURED", 0,
+       "a .bsa has invalid magic, the wrong version for the target (104 for LE, 105 for the SE family), "
+       "or is over 2 GiB",
        "the first 12 bytes and the size of every .bsa"),
     _r("CH-PKG-014", "Archive name matches no plugin", "minor", "MEASURED", 0,
        "a .bsa is not named `<plugin>.bsa`, `<plugin> - <anything>.bsa` or `<plugin>_<anything>.bsa` "
@@ -122,9 +122,9 @@ RULES = {rule.id: rule for rule in (
        "the parser reports a compressed record that does not inflate, a duplicate FormID, a "
        "dangling XXXX, or a master index past the master list",
        "Plugin.problems from the independent parser"),
-    _r("CH-PLG-006", "Plugin header version below 1.7", "major", "MEASURED", 0,
-       "a plugin's HEDR version is below 1.7 (Skyrim SE plugins carry 1.7; 0.94 is Oldrim and 0.85 "
-       "is what a tool writes when it never set one), or the header has no HEDR at all",
+    _r("CH-PLG-006", "Missing or incompatible plugin header version", "major", "MEASURED", 0,
+       "the header has no HEDR, or its version is below 1.7 for an SE-family target. "
+       "The SE minimum does not apply to LE",
        "the HEDR version float of every .esp/.esm/.esl"),
     _r("CH-PLG-007", "Light plugin Next Object ID above 0xFFF", "minor", "MEASURED", 0,
        "a light plugin (ESL flag, or a file named .esl) has a header Next Object ID above 0xFFF. "
