@@ -63,7 +63,9 @@ def test_an_unbacked_change_is_reported_once_and_loudly(world):
     assert _look(project, env, 1000.0) == ("", False)              # first look: the baseline
     _bump(a, b"changed")
     text, loud = _look(project, env, 1010.0)
-    assert loud and "modified: " + str(a) in text and "Recycle Bin" in text
+    assert loud and "modified: " + str(a) in text
+    assert "since the previous scan (1970-01-01 00:16:40 UTC)" in text
+    assert "no backup taken first" not in text
     assert _look(project, env, 1020.0) == ("", False)
 
 
@@ -86,6 +88,8 @@ def test_a_marked_folder_under_the_project_is_watched(world):
     b.unlink()
     text, loud = _look(project, env, 1010.0)
     assert "removed: " + str(b) in text
+    assert "Recycle Bin" not in text
+    assert "take no recovery action" in text
 
 
 def test_render_is_a_post_tool_use_answer():

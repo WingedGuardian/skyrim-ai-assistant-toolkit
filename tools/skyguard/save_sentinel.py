@@ -278,11 +278,17 @@ def _look(project, roots, env, now):
     if state.get("noted") == standing:
         report = report._replace(truncated=(), unread=())
     state["noted"] = standing
-    text = sentinel.describe(report._replace(unbacked=raised))
+    text = sentinel.describe(report._replace(unbacked=()))
     if raised:
-        text += ("\nIf a command or script you ran did this and it was not meant, tell the user now. The save vault keeps "
-                 "every settled version: python tools/save_vault.py status <SAVE>, then restore <SAVE> (dry run first). "
-                 "A removed file may also be in the Recycle Bin.")
+        scanned = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(since))
+        lines = ["SAVE SENTINEL: {} save file(s) changed since the previous scan ({}):".format(len(raised), scanned)]
+        lines += ["  {}: {}".format(kind, where) for kind, where in raised[:15]]
+        if len(raised) > 15:
+            lines.append("  ... and {} more".format(len(raised) - 15))
+        lines.append("The scan cannot identify who changed these files. If your own command did this unexpectedly, "
+                     "tell the user and check the saved version with python tools/save_vault.py status <SAVE>. "
+                     "Otherwise take no recovery action.")
+        text = "\n".join(line for line in [*lines, text] if line)
     if quiet:
         lines = ["SAVE SENTINEL: {} save file(s) changed while the game was running or before it last exited, so it may be "
                  "the game itself saving:".format(len(quiet))]

@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 TOOL = Path(__file__).resolve().parents[1] / "save_vault.py"
-STALE_S = 120          # save_vault.STALE_S: a heartbeat older than this means the watcher is not running
+STALE_S = 120          # save_vault.STALE_S: after this, confirm ownership through the watch lock
 THROTTLE_S = 300       # seconds between two attempts to start it
 STARTED = ("save vault: its watcher was not running, so it was started now. Until it runs, a changed save has no "
            "kept earlier version; check with python tools/save_vault.py status.")
@@ -41,14 +41,32 @@ def vault_root(env=None) -> Path:
     return Path(base) / "modding-agent-harness" / "save-vault" / "skyrim"
 
 
+def watcher_holds_lock(root):
+    """True for an owned watch lock, False if free, None if ownership could not be checked."""
+    from modding_harness.locking import exclusive
+    path = Path(root) / "status" / "watch.lock"
+    try:
+        path.stat()
+        with exclusive(path, 0):
+            return False
+    except FileNotFoundError:
+        return False
+    except TimeoutError:
+        return True
+    except OSError:
+        return None
+
+
 def running(root, now=None) -> bool:
-    """True when the heartbeat says a watcher swept within STALE_S."""
+    """True if a watcher remains active or we cannot establish that it stopped."""
     now = time.time() if now is None else now
     try:
         beat = json.loads((Path(root) / "status" / "heartbeat.json").read_text(encoding="utf-8"))
-        return now - float(beat.get("last_sweep", 0)) <= STALE_S
+        if now - float(beat.get("last_sweep", 0)) <= STALE_S:
+            return True
     except (OSError, ValueError, TypeError, AttributeError):
-        return False
+        pass
+    return watcher_holds_lock(root) is not False
 
 
 def start(project) -> None:

@@ -38,6 +38,7 @@ import argparse
 import getpass
 import hashlib
 import json
+import math
 import os
 import random
 import shutil
@@ -935,16 +936,26 @@ START_HINT = ("start it: python tools/save_vault.py watch (or, with the Windows 
 
 def watcher_status(root=None, now=None):
     """(alive, one line) from the heartbeat; what session start, hook-canary and skydoctor print."""
-    path = Path(root or default_root()) / "status" / "heartbeat.json"
+    root = Path(root or default_root())
+    path = root / "status" / "heartbeat.json"
     now = time.time() if now is None else now
     try:
         beat = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False, "save vault: NOT RUNNING (no heartbeat at {}); {}".format(path, START_HINT)
-    age = now - float(beat.get("last_sweep", 0))
-    if age > STALE_S:
-        return False, "save vault: NOT RUNNING (last sweep {:.0f} s ago, {}); {}".format(
-            age, beat.get("time"), START_HINT)
+        age = now - float(beat["last_sweep"])
+        if not math.isfinite(age):
+            raise ValueError("invalid heartbeat time")
+    except (OSError, ValueError, TypeError, KeyError):
+        age = None
+    if age is None or age > STALE_S:
+        from skyguard.vault_watch import watcher_holds_lock
+        held = watcher_holds_lock(root)
+        detail = "no readable heartbeat at {}".format(path) if age is None else "last sweep {:.0f} s ago".format(age)
+        if held is None:
+            return False, "save vault: STATUS UNKNOWN (cannot read watcher lock, {})".format(detail)
+        if held:
+            label = "WAITING FOR FIRST SWEEP" if age is None else "STALLED"
+            return False, "save vault: {} (watcher lock held, {})".format(label, detail)
+        return False, "save vault: NOT RUNNING ({}); {}".format(detail, START_HINT)
     if not beat.get("watched"):
         return False, "save vault: running but WATCHING NO SAVE FOLDER; check discovery (status --folders)"
     tail = "" if beat.get("ok") else "; PROBLEM: " + str(beat.get("error"))[:300]

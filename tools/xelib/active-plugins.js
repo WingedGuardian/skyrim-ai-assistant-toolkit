@@ -100,7 +100,8 @@ function defaultPluginsTxt(base) {
 }
 
 // Read setup's assignments as DATA, never by spawning/sourcing a shell. Supports its
-// single-quoted values, including the '\'' spelling used for an embedded apostrophe.
+// single-quoted values, including the '\'' spelling used for an embedded apostrophe,
+// and the double-quoted values used by earlier versions of setup.
 function configuredLoadOrder() {
     const result = configuredValue('SKYRIM_LOADORDER_DIR');
     if (result && !path.isAbsolute(result)) throw new Error('Invalid load-order root in ' + configuredFile());
@@ -130,6 +131,21 @@ function configuredValue(key) {
                 const end = raw.indexOf("'", i + 1);
                 if (end < 0) throw new Error('Malformed ' + key + ' in ' + file);
                 result += raw.slice(i + 1, end); i = end + 1;
+            } else if (raw[i] === '"') {
+                i++;
+                while (i < raw.length && raw[i] !== '"') {
+                    const ch = raw[i++];
+                    if (ch === '$' || ch === '`') {
+                        throw new Error('Shell expansion in ' + key + ' in ' + file);
+                    }
+                    if (ch === '\\' && i < raw.length && ('"\\$' + '`').includes(raw[i])) {
+                        result += raw[i++];
+                    } else {
+                        result += ch;
+                    }
+                }
+                if (i === raw.length) throw new Error('Malformed ' + key + ' in ' + file);
+                i++;
             } else if (raw[i] === '\\' && i + 1 < raw.length) {
                 result += raw[i + 1]; i += 2;
             } else {

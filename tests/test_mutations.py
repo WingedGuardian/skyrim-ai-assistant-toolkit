@@ -860,6 +860,17 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
         "tests/test_repo_invariants.py::test_npm_test_actually_runs_tests",
         id="npm-test-vacuity",
     ),
+    pytest.param(
+        "tools/xelib/active-plugins.js", """            } else if (raw[i] === '"') {""", "            } else if (false) {",
+        "tests/test_paths_precedence.py::test_node_agrees_with_python[legacy-double-quoted-value]",
+        id="js-paths-legacy-double-quotes-refused",
+    ),
+    pytest.param(
+        "tools/xelib/active-plugins.js", "                    if (ch === '$' || ch === '"+chr(96)+"') {",
+        "                    if (false) {",
+        "tests/test_paths_precedence.py::test_node_agrees_with_python[double-quoted-expansion-refused]",
+        id="js-paths-double-quoted-expansion-accepted",
+    ),
     # --- plugins.txt ambiguity (found live 2026-08-27) ----------------------
     # All three run the node suite, which test_npm_test_actually_runs_tests
     # gates on returncode 0, so a failing node test fails that pytest test.
@@ -13195,10 +13206,12 @@ MUTATIONS += [pytest.param("tools/skyguard/vault_watch.py", anchor, replacement,
     ('            if now - marker.stat().st_mtime < THROTTLE_S:\n                return ""',
      '            if False:\n                return ""',
      'test_a_start_is_tried_at_most_once_per_throttle_period', 'no-throttle'),
-    ('        return now - float(beat.get("last_sweep", 0)) <= STALE_S', '        return True',
+    ('        if now - float(beat.get("last_sweep", 0)) <= STALE_S:', '        if True:',
      'test_a_stopped_watcher_is_started_once_and_said', 'stale-heartbeat-reads-as-running'),
     ('        return FAILED', '        return STARTED',
      'test_a_launch_that_fails_is_said_and_never_raises', 'failed-launch-says-started'),
+    ('    return watcher_holds_lock(root) is not False', '    return False',
+     'test_a_stalled_watcher_is_not_started_again', 'restarters-ignore-watch-lock'),
 ]]
 MUTATIONS += [
     pytest.param("tools/skyguard/portable.py", "    vault_note = vault_watch.ensure(str(project))", '    vault_note = ""',
@@ -13246,8 +13259,8 @@ MUTATIONS += [pytest.param("tools/save_vault.py", anchor, replacement, "tests/te
      '                if False:\n', 'test_a_removed_pair_is_recorded_vanished_once', 'vanished-once'),
     ('                        was["gone"] = False                   # back again; a changed signature gets a new version',
      '                        pass', 'test_a_returning_pair_is_no_longer_gone', 'return-clears-gone'),
-    ('    if age > STALE_S:',
-     '    if age > STALE_S * 1000:', 'test_stale_heartbeat_reports_watcher_down', 'stale-heartbeat'),
+    ('    if age is None or age > STALE_S:',
+     '    if age is None or age > STALE_S * 1000:', 'test_stale_heartbeat_reports_watcher_down', 'stale-heartbeat'),
     ('            limit = 1 if self.game_running() else len(queue)',
      '            limit = len(queue)', 'test_only_one_pair_per_pass_while_the_game_runs', 'one-pair-while-busy'),
     ('        tries = BUSY_TRIES if self.game_running() else len(queue)',

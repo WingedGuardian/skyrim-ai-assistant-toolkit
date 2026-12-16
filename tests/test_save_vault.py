@@ -442,6 +442,20 @@ def test_stale_heartbeat_reports_watcher_down(bed):
     assert missing is False
 
 
+def test_a_stale_heartbeat_with_an_owned_watch_lock_is_stalled(bed):
+    bed["vault"].sweep()
+    beat = json.loads((bed["root"] / "status" / "heartbeat.json").read_text())
+    with save_vault.exclusive(bed["root"] / "status" / "watch.lock", 0):
+        healthy, line = save_vault.watcher_status(bed["root"], now=beat["last_sweep"] + save_vault.STALE_S + 1)
+        assert not healthy and "STALLED" in line and "start it" not in line
+
+
+def test_a_watcher_without_its_first_heartbeat_is_not_reported_stopped(bed):
+    with save_vault.exclusive(bed["root"] / "status" / "watch.lock", 0):
+        healthy, line = save_vault.watcher_status(bed["root"])
+        assert not healthy and "WAITING FOR FIRST SWEEP" in line and "start it" not in line
+
+
 def test_a_second_watcher_exits(bed):
     root = bed["root"]
     from modding_harness.locking import exclusive

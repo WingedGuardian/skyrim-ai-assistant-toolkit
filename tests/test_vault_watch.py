@@ -56,6 +56,14 @@ def test_a_running_watcher_costs_nothing_and_starts_nothing(tmp_path, monkeypatc
     assert not (root / "status" / "start-attempt").exists()
 
 
+def test_a_stalled_watcher_is_not_started_again(tmp_path, monkeypatch):
+    root, launched = real_session(tmp_path, monkeypatch)
+    beat(root, age=10_000)
+    with save_vault.exclusive(root / "status" / "watch.lock", 0):
+        assert vault_watch.ensure(str(REPO)) == "" and launched == []
+    assert vault_watch.ensure(str(REPO)) == vault_watch.STARTED
+
+
 def test_a_stopped_watcher_is_started_once_and_said(tmp_path, monkeypatch):
     root, launched = real_session(tmp_path, monkeypatch)
     assert vault_watch.ensure(str(REPO)) == vault_watch.STARTED            # no heartbeat at all
