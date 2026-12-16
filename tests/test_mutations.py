@@ -13979,6 +13979,8 @@ _CODEHAIR = [
      _RP + "[codehair-lock-tool-shipped]"),
     ("ch-build-ships-lock-tool", "scripts/build_release_zip.py", 'EXCLUDE += ("scripts/codehair-lock.py",)\n', "",
      "tests/test_release_build.py::test_the_excludes_are_one_list_the_tests_can_read"),
+    ("ch-lock-git-failure-ignored", "scripts/codehair-lock.py", "check=True, **quiet).stdout.strip()",
+     "check=False, **quiet).stdout.strip()", _TCL + "test_failed_git_checks_leave_the_lock_untouched[status]"),
     ("ch-lock-any-revision", "scripts/codehair-lock.py", "    if head != revision:", "    if False:",
      _TCL + "test_the_upstream_checkout_must_be_at_the_stated_revision"),
     ("ch-lock-dirty-upstream", "scripts/codehair-lock.py", "    if dirty:", "    if False:",

@@ -2,6 +2,7 @@
 for THAT version of the file, and the lock is made only from a clean upstream checkout at the stated revision."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -72,6 +73,28 @@ def test_the_upstream_checkout_must_be_at_the_stated_revision(kit):
     root, up, _rev = kit
     r = _lock(root, up, "0" * 40)
     assert r.returncode != 0 and "revision" in (r.stdout + r.stderr).lower(), r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("failure", ["rev-parse", "status"])
+def test_failed_git_checks_leave_the_lock_untouched(kit, failure, monkeypatch, capsys):
+    root, up, rev = kit
+    lock = root / "tools/codehair.lock.json"
+    before = lock.read_bytes()
+    spec = importlib.util.spec_from_file_location("lock_generator", root / "scripts/codehair-lock.py")
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+
+    def git(cmd, **kwargs):
+        # Even convincing partial output cannot establish provenance on a failed command.
+        result = subprocess.CompletedProcess(cmd, int(failure in cmd), rev if "rev-parse" in cmd else "", "failed")
+        if kwargs.get("check"):
+            result.check_returncode()
+        return result
+
+    monkeypatch.setattr(generator.subprocess, "run", git)
+    assert generator.main([str(up), rev, "0.0.1"]) == 1
+    assert failure in capsys.readouterr().out
+    assert lock.read_bytes() == before
 
 
 def test_the_upstream_checkout_must_be_clean(kit):

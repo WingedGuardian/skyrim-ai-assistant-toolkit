@@ -32,12 +32,20 @@ def main(argv):
         return 2
     upstream, revision, version = Path(argv[0]), argv[1], argv[2]
     quiet = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
-    git = lambda *a: subprocess.run(["git", "-C", str(upstream), *a], capture_output=True, text=True, **quiet)
-    head = git("rev-parse", "HEAD").stdout.strip()
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(upstream), *args], capture_output=True, text=True,
+                              check=True, **quiet).stdout.strip()
+
+    try:
+        head = git("rev-parse", "HEAD")
+        dirty = git("status", "--porcelain")
+    except (OSError, subprocess.CalledProcessError) as exc:
+        print("refused: cannot verify the upstream checkout: {}".format(exc))
+        return 1
     if head != revision:
         print("refused: the upstream checkout is at revision {}, not {}".format(head or "(none)", revision))
         return 1
-    dirty = git("status", "--porcelain").stdout.strip()
     if dirty:
         print("refused: the upstream checkout has local changes:\n" + dirty)
         return 1
