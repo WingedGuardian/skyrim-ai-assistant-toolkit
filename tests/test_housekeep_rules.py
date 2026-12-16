@@ -151,7 +151,7 @@ class DailyRunGovernance(Fixture):
         declare(self.cfg, self.out/'task/build/a.obj')
 
     def quiet(self):
-        return patch.object(hd, "running_games", lambda names: []), patch.object(hd, "low_priority", lambda: None)
+        return patch.object(hd, "running_games", lambda names, **_kwargs: []), patch.object(hd, "low_priority", lambda: None)
 
     def test_old_daily_evidence_is_not_truncated(self):
         hd.log(self.cfg, 'unique first receipt\n'+'entry\n'*3100)
@@ -225,8 +225,9 @@ class DailyRunGovernance(Fixture):
     def test_the_deadline_defers_instead_of_running_long(self):
         doc = h.plan(self.cfg)
         self.assertTrue(doc["actions"])
-        res = h.apply(doc, self.cfg, recycler=lambda ps: {str(x): None for x in ps}, deadline=time.time() - 1,
-                      summary=True)
+        with patch.object(h, "check", side_effect=AssertionError("expired action was rechecked")):
+            res = h.apply(doc, self.cfg, recycler=lambda ps: {str(x): None for x in ps}, deadline=time.time() - 1,
+                          summary=True)
         self.assertEqual(len(doc["actions"]), res["deferred"])
         self.assertTrue((self.out / "task" / "build" / "a.obj").exists())
 
@@ -346,6 +347,7 @@ class DeadlineAndStaleReview(unittest.TestCase):
             return {"actions": [{"bytes": 1}], "rows": [], "coverage": {}}
         with tempfile.TemporaryDirectory() as scratch, patch.object(daily, "low_priority"), \
              patch.object(daily, "approved", return_value=True), \
+             patch.object(daily, "running_games", return_value=[]), \
              patch.object(daily.housekeep, "plan", side_effect=slow_plan), \
              patch.object(daily.housekeep, "print_coverage"), patch.object(daily.housekeep, "print_rows"), \
              patch.object(daily.housekeep, "apply", return_value={"gib": 0, "failed": 0, "deferred": 0}) as apply, \
