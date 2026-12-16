@@ -67,10 +67,18 @@ def run_guard(root: Path, extra_path: Path | None = None, keep: int | None = Non
     env = dict(os.environ, CLAUDE_PROJECT_DIR=str(root))
     if keep is not None:
         env["KB_GUARD_KEEP"] = str(keep)
+    script = str(root / "tools" / "kb-guard.sh")
+    cmd = [BASH, script]
     if extra_path:
-        env["PATH"] = f"{extra_path}{os.pathsep}{env['PATH']}"
+        # Git for Windows bin/bash prepends /usr/bin on startup. Install the fixture
+        # path inside that shell, as run_setup does, so both cp and date are controlled.
+        start = ('shim="$1"; script="$2"; shift 2; '
+                 'if command -v cygpath >/dev/null 2>&1; then shim=$(cygpath -u "$shim") || exit 1; fi; '
+                 'export PATH="${HARNESS_TRIPWIRE_BIN:+$HARNESS_TRIPWIRE_BIN:}$shim:$PATH"; '
+                 'source "$script"')
+        cmd = [BASH, "-c", start, "--", str(extra_path), script]
     return subprocess.run(
-        [BASH, str(root / "tools" / "kb-guard.sh")],
+        cmd,
         capture_output=True, text=True, env=env, timeout=120,
     )
 
@@ -411,6 +419,7 @@ def test_two_runs_in_the_same_second_do_not_overwrite_each_other(tmp_path):
     write(root, KB, "")                             # emptied one instant later
     run_guard(root, extra_path=shim)
 
+    assert any(p.parent.name == "20260101_000000" for p in stored_copies(root))
     bodies = [p.read_text(encoding="utf-8") for p in stored_copies(root)]
     assert big in bodies, (
         "the second snapshot overwrote the first because both used the same "
