@@ -307,6 +307,8 @@ def test_mo2_uses_checked_membership_and_highest_supplier(install):
     snapshot = order.capture(install)
     assert snapshot.paths["Sword.esp"] == mods / "High/Sword.esp"
     assert "Disabled.esp" not in snapshot.names
+    with pytest.raises(Refusal, match="MO2 virtual Data"):
+        order.read_order({**install, "asset_provider": "mo2-vfs"})
     (profile / "loadorder.txt").write_text("Skyrim.esm\n")
     with pytest.raises(Refusal, match="omits checked"):
         order.capture(install)
@@ -1298,3 +1300,50 @@ def test_record_keys_refuses_an_out_of_range_master_index(tmp_path):
     plugin(path, 0, ["Skyrim.esm"], records=[(b"WEAP", 0x05000800)])
     with pytest.raises(Refusal, match="out-of-range master index"):
         gateway.record_keys(path)
+
+
+def test_vr_dlc_order_uses_runtime_evidence_in_capture(install, monkeypatch):
+    monkeypatch.delenv("SKYRIM_RUNTIME_ORDER", raising=False)
+    data = Path(install["data_dir"])
+    install["edition"] = "VR"
+    observed = ["Skyrim.esm", "Update.esm", "HearthFires.esm", "Dragonborn.esm",
+                "Dawnguard.esm", "SkyrimVR.esm", "LateMaster.esp", "Sword.esp"]
+    for name in observed[1:6]:
+        plugin(data / name, 1, ["Skyrim.esm"])
+    with pytest.raises(Refusal, match="VR DLC order varies"):
+        order.capture(install)
+
+    evidence = Path(install["root"]) / "runtime-order.json"
+    evidence.write_text(json.dumps({"edition": "VR", "plugins": observed}), encoding="utf-8")
+    install["runtime_order"] = str(evidence)
+    assert order.capture(install).names == observed
+    slots, *_ = order.read_order(install)
+    assert slots["full"] == observed
+    assert slots["light"] == []
+
+    evidence.write_text(json.dumps({"edition": "VR", "plugins": observed[:-1]}), encoding="utf-8")
+    with pytest.raises(Refusal, match="active plugin set"):
+        order.capture(install)
+    evidence.write_text(json.dumps({"edition": "VR", "plugins": observed[:-2] + observed[-2:][::-1]}),
+                        encoding="utf-8")
+    with pytest.raises(Refusal, match="disagrees with the current profile order"):
+        order.capture(install)
+
+
+@pytest.mark.parametrize("edition", ["SE", "AE"])
+def test_se_family_keeps_its_official_and_ccc_order(install, edition):
+    install["edition"] = edition
+    data = Path(install["data_dir"])
+    official = ["Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"]
+    for name in official[1:]:
+        plugin(data / name, 1, ["Skyrim.esm"])
+    plugin(data / "Creation.esl", 0x200, ["Skyrim.esm"])
+    (data.parent / "Skyrim.ccc").write_text("Creation.esl\n", encoding="utf-8")
+    slots, *_ = order.read_order(install)
+    assert slots["names"] == official + ["Creation.esl", "LateMaster.esp", "Sword.esp"]
+    assert slots["full"] == official + ["LateMaster.esp", "Sword.esp"]
+    assert slots["light"] == ["Creation.esl"]
+
+    install["edition"] = "LE"
+    with pytest.raises(Refusal, match="Unsupported Skyrim runtime"):
+        order.read_order(install)

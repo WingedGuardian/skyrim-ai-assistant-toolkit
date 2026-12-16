@@ -58,8 +58,15 @@ Upstream references remain in the separately installed package, accessible throu
 Wrye Bash is the configured load-order authority; file deployment is a separate role. For this format,
 `plugins.txt` carries both ordering and activation. A separate old `loadorder.txt` is not a fallback.
 The reader accounts for implicit masters, master flags and VR ESL support, and refuses missing files
-or inactive dependencies. Source files are never rewritten. Status prints the whole resolved sequence,
-so a fresh Wrye export can independently qualify it; historical exports do not establish current state.
+or inactive dependencies. It shares its resolver with skyrim-winner. Status prints the resolved sequence.
+Source files are never rewritten.
+
+With multiple Skyrim VR DLC masters installed, set the environment variable SKYRIM_RUNTIME_ORDER
+to a UTF-8 JSON file with an edition field of VR and a plugins array of filenames in the order
+observed by the engine. Use an observation of the same active profile, such as the interleaved
+SKSE PLGN list. Include implicit masters and light plugins. The resolver checks membership and
+the configured order outside the implicit masters. Refresh the evidence when changing profiles or
+runtime settings. A manager export alone cannot establish the engine's implicit VR DLC order.
 
 Every call captures its configured plugin/profile inputs. Source/configuration/plugin changes invalidate the result rather
 than becoming a quiet partial answer. The backend is owned per call and closed on completion or

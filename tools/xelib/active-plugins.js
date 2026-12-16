@@ -77,14 +77,14 @@ function findPluginsTxt(base = localAppData(), games = gameFolders(runtimeOf(con
 // Resolve the plugins.txt to read. Override with $PLUGINS_TXT; otherwise probe (see above).
 // An EXPLICIT `base` means "probe this folder": it beats SKYRIM_LOADORDER_DIR and setup's
 // skyrim-paths.env, which only replace the default LOCALAPPDATA guess.
-function defaultPluginsTxt(base) {
+function defaultPluginsTxt(base, gameRoot) {
     if (process.env.PLUGINS_TXT) return process.env.PLUGINS_TXT;
     if (base === undefined) {
         const configured = process.env.SKYRIM_LOADORDER_DIR || configuredLoadOrder();
         if (configured) return path.join(configured, 'plugins.txt');
         base = localAppData();
     }
-    const { chosen, others } = findPluginsTxt(base);
+    const { chosen, others } = findPluginsTxt(base, gameFolders(runtimeOf(gameRoot ?? configuredGameRoot())));
     if (others.length) {
         console.warn([
             '[active-plugins] more than one plugins.txt exists; using:',
@@ -176,4 +176,7 @@ function loadActive(xelib, { smartLoad = true, buildRefs = false, pluginsTxt = d
     return active;
 }
 
-module.exports = { readActivePlugins, loadActive, defaultPluginsTxt, findPluginsTxt, gameFolders, runtimeOf };
+module.exports = {
+    readActivePlugins, loadActive, defaultPluginsTxt, findPluginsTxt, gameFolders, runtimeOf,
+    configuredGameRoot, configuredValue,
+};
