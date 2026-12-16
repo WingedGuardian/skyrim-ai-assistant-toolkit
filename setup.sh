@@ -903,6 +903,7 @@ PATHS_BAD=""
 # setup checks is what the guard will read. Output is UTF-8 bytes, whatever the console's code page.
 #   skypaths notice   the session-start notice for this install, verbatim (paths.legacy_notice), or nothing
 #   skypaths readback the six values the guard reads from <root>/skyrim-paths.env, one per line (exit 3: malformed)
+#   skypaths save-dirs / save-dirs-root   the vault's configured extra save-folder assignments, one per line
 #   skypaths legacy   each protected folder the 3.x file still ADDS over the root file, as KEY=value (the reader's
 #                     own union, read_install); nothing printed = it adds nothing. A first line "BROKEN<TAB><text>"
 #                     = the reader cannot read it, or a protected folder in it (paths.LEGACY_BROKEN)
@@ -922,6 +923,12 @@ elif mode == "readback":
     for k in ("SKYRIM_GAME_ROOT", "SKYRIM_CONFIG_DIR", "SKYRIM_LOADORDER_DIR", "SKYRIM_MO2_MODS",
               "SKYRIM_MO2_OVERWRITE", "SKYGUARD_PYTHON"):
         lines.append((cfg.file.get(k) or ("",))[0])
+elif mode in ("save-dirs", "save-dirs-root"):
+    current, legacy = paths.install_files(root)
+    cfg = paths.read_config(legacy if mode == "save-dirs" and not current.is_file() else current, {})
+    if cfg.invalid_save_dirs:
+        sys.exit(3)
+    lines = [value for value in cfg.file.get(paths.SAVE_DIRS_KEY, ()) if value]
 else:
     cfg = paths.read_install(root, {})
     if getattr(cfg, "legacy_broken", False):
@@ -1040,8 +1047,19 @@ _keep SKYRIM_DOCUMENTS_DIR DOCUMENTS_GAME_DIR
 _keep SKYRIM_LOADORDER_DIR LOADORDER_DIR
 _keep SKYRIM_MO2_MODS MO2_MODS
 _keep SKYRIM_MO2_OVERWRITE MO2_OVERWRITE
+# Preserve the vault's extra save folders as data. The root file takes precedence over the old location.
+_save_dirs=""; _save_dirs_ok=1
+if [ -n "$PY_FOUND" ]; then
+    _save_dirs=$(skypaths save-dirs 2>/dev/null) || _save_dirs_ok=""
+elif grep -qs SKYRIM_SAVE_DIRS "$PATHS_ENV" "$PATHS_ENV_3X"; then
+    _save_dirs_ok=""
+fi
+if [ -z "$_save_dirs_ok" ]; then
+    PATHS_BAD=1
+    echo "  !! Could not read the configured SKYRIM_SAVE_DIRS. The previous paths file was kept."
+fi
 # Written beside it, then renamed: a crash never leaves half a file, or an empty one, in place.
-{
+[ -n "$_save_dirs_ok" ] && {
     printf '# Written by setup.sh. Machine-local: not tracked, not shipped.\n'
     printf '# protect-bash.sh reads these to tell YOUR install from a path that merely\n'
     printf '# contains the word "Skyrim" -- a scratchpad, a checkout, a downloaded zip.\n'
@@ -1056,6 +1074,9 @@ _keep SKYRIM_MO2_OVERWRITE MO2_OVERWRITE
     # One line per MO2 profile that keeps its own saves (none on a stock install). Its own key: a shell sourcing this
     # file keeps only the last line of a repeated key, so SKYRIM_CONFIG_DIR stays one value.
     for pd in "${PROFILE_SAVES[@]+"${PROFILE_SAVES[@]}"}"; do printf 'SKYRIM_PROFILE_SAVES=%s\n' "$(sq "$pd")"; done
+    while IFS= read -r save_dirs; do
+        if [ -n "$save_dirs" ]; then printf 'SKYRIM_SAVE_DIRS=%s\n' "$(sq "$save_dirs")"; fi
+    done <<< "$_save_dirs"
     # What setup found, so a re-run can tell a path edited by hand from one it wrote itself.
     printf '%s' "$DETECTED_LINES"
     # The interpreter the hooks were configured with ('' when no Python was found).
@@ -1069,8 +1090,10 @@ _keep SKYRIM_MO2_OVERWRITE MO2_OVERWRITE
 # question, so a path whose `$` had been expanded away passed it and printed success.
 # Read the values back and compare them.
 if [ -z "$PATHS_OK" ]; then
-    rm -f "$PATHS_ENV.new"
-    echo "  WARNING: could not write skyrim-paths.env. The hooks still guard this folder, but not the config directory."
+    if [ -n "$_save_dirs_ok" ]; then
+        rm -f "$PATHS_ENV.new"
+        echo "  WARNING: could not write skyrim-paths.env. The hooks still guard this folder, but not the config directory."
+    fi
 else
     _want=$(printf '%s\n%s\n%s\n%s\n%s\n%s\n' "$GAME_ROOT_WIN" "$CONFIG_DIR" "$LOADORDER_DIR" "$MO2_MODS" \
             "$MO2_OVERWRITE" "$PYTHON_PATH")
@@ -1081,11 +1104,13 @@ else
                 "${SKYRIM_MO2_MODS:-}" "${SKYRIM_MO2_OVERWRITE:-}" "${SKYGUARD_PYTHON:-}" )
     # ...and what the GUARD reads (its own parser, UTF-8). Sourcing alone passed a file of cp437 bytes that the
     # guard cannot decode, which makes it refuse every command (T7 review C1). No Python = no hook runs anyway.
-    _guard="$_want"; _grc=0
+    _guard="$_want"; _grc=0; _saved=""; _src=0
     if [ -n "$PY_FOUND" ]; then
         _guard=$(skypaths readback 2>/dev/null) && _grc=0 || _grc=$?
+        _saved=$(skypaths save-dirs-root 2>/dev/null) || _src=$?
     fi
-    if [ "$_want" = "$_got" ] && [ "$_grc" = 0 ] && [ "$_want" = "$_guard" ]; then
+    if [ "$_want" = "$_got" ] && [ "$_grc" = 0 ] && [ "$_want" = "$_guard" ] \
+            && [ "$_src" = 0 ] && [ "$_saved" = "$_save_dirs" ]; then
         echo "  Wrote: skyrim-paths.env"
         retire_3x_paths
         # Carried once. It is in skyrim-paths.env now, as what this run found; left in place, an old profile that still

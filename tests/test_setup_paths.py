@@ -670,6 +670,39 @@ def test_a_hand_set_path_that_is_not_a_folder_is_not_kept(tmp_path):
     assert re.search(r"(?m)^SKYRIM_MO2_MODS=''$", env.read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_setup_preserves_extra_save_folders(tmp_path, legacy):
+    from conftest import make_game
+    game = make_game(tmp_path)
+    config = game / (".claude/skyrim-paths.env" if legacy else "skyrim-paths.env")
+    config.parent.mkdir(parents=True, exist_ok=True)
+    extra = [
+        (tmp_path / "Extra $Saves").as_posix(),
+        (tmp_path / "Player's Saves").as_posix(),
+    ]
+    quote = lambda value: "'" + value.replace("'", "'\\''") + "'"
+    config.write_text("".join(f"SKYRIM_SAVE_DIRS={quote(path)}\n" for path in extra), encoding="utf-8")
+
+    for _ in range(2):
+        r = run_setup(game)
+        assert r.returncode == 0, r.stdout + r.stderr
+        _, recorded = _read_paths_config(game)
+        assert recorded.file["SKYRIM_SAVE_DIRS"] == tuple(extra)
+
+
+def test_setup_keeps_paths_file_when_extra_save_folders_cannot_be_read(tmp_path):
+    from conftest import make_game
+    game = make_game(tmp_path)
+    config = game / "skyrim-paths.env"
+    original = b'SKYRIM_SAVE_DIRS="$UNRESOLVED_SAVE_FOLDER"\n'
+    config.write_bytes(original)
+
+    r = run_setup(game)
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "Could not read the configured SKYRIM_SAVE_DIRS" in r.stdout + r.stderr
+    assert config.read_bytes() == original
+
+
 # ---------------------------------------------------------------- SE/AE store builds (parity audit 2026-12-09)
 
 def _loadorder_dir(game):
