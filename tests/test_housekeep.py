@@ -304,6 +304,43 @@ def test_a_linked_path_with_spaces_and_parentheses_is_still_evidence(tree, spell
     assert key(twin) in planned(doc)
 
 
+def test_repeated_evidence_in_large_prose_keeps_late_links(tree):
+    docs = tree / "docs"
+    docs.mkdir()
+    log = docs / "status.md"
+    rel = "_CLAUDE_OUTPUT/Mod (v2) notes/first.txt"
+    prose = "Completed a step and checked its result. " * 16
+    log.write_text((prose + "\n") * 2700 + (rel + " " + prose + "\n") * 400
+                   + "../_CLAUDE_OUTPUT/second%20file.txt\n"
+                   + (tree / "_CLAUDE_OUTPUT/last.txt").as_posix() + "\n", encoding="utf-8")
+    links = hk.evidence_links(cfg_for(tree, evidence_docs=["docs/status.md"]))
+    assert {key(tree / rel), key(tree / "_CLAUDE_OUTPUT/second file.txt"),
+            key(tree / "_CLAUDE_OUTPUT/last.txt")} <= links
+
+
+def test_the_same_evidence_text_can_have_different_bases(tree):
+    docs = tree / "docs"
+    docs.mkdir()
+    rel = "_CLAUDE_OUTPUT/proof.txt"
+    (docs / "status.md").write_text(rel, encoding="utf-8")
+    cfg = cfg_for(tree, evidence_docs=["docs/status.md"], agent_output=["_CLAUDE_OUTPUT", "docs/_CLAUDE_OUTPUT"])
+    assert {key(tree / rel), key(docs / rel)} <= hk.evidence_links(cfg)
+
+
+def test_distinct_evidence_still_exhausts_the_candidate_budget(tree):
+    text = "_CLAUDE_OUTPUT/" + "word " * 900 + "\n"
+    (tree / "CLAUDE.md").write_text("".join(text.replace("word", str(i) * 4) for i in range(6)),
+                                   encoding="utf-8")
+    with pytest.raises(hk.ProtectionUnavailable, match="safe discovery bound"):
+        hk.evidence_links(cfg_for(tree))
+
+
+def test_repeated_evidence_matches_still_have_a_work_bound(tree):
+    (tree / "CLAUDE.md").write_text(("_CLAUDE_OUTPUT/" + "a" * 8192 + "\n") * 1025, encoding="utf-8")
+    with pytest.raises(hk.ProtectionUnavailable, match="matching text"):
+        hk.evidence_links(cfg_for(tree))
+
+
 def test_evidence_discovery_past_its_bound_refuses_instead_of_truncating(tree):
     write(tree / "_CLAUDE_OUTPUT" / "t" / "fixture" / "Skyrim.esm", blob("master"))
     (tree / "CLAUDE.md").write_text("_CLAUDE_OUTPUT/" + "x" * 40000 + "\n", encoding="utf-8")

@@ -293,7 +293,10 @@ def evidence_links(cfg) -> set:
         return links
     flags = re.I if os.name == "nt" else 0
     start_re = re.compile("(?:{})/".format("|".join(prefixes)), flags) if prefixes else None
-    budget = 8 * 1024 * 1024
+    # Root and document patterns, decoded views and repeated log entries can all yield the same
+    # suffix. Bound the matching text visited separately from the candidate prefixes we expand.
+    seen = set()
+    work = budget = 8 * 1024 * 1024
     for doc in cfg["evidence_docs"]:
         p = _abs(cfg, doc)
         if not p.is_file():
@@ -314,15 +317,26 @@ def evidence_links(cfg) -> set:
         views = {text, unquote(text)}
         views |= {re.sub(r"\\([!\"#$%&'()*+,./:;<=>?@\[\]^_`{|}~\\-])", r"\1", s) for s in tuple(views)}
         for view in views:
-            for line in view.splitlines():
+            for number, line in enumerate(view.splitlines(), 1):
                 for pattern, base in ((start_re, cfg["root"]), (doc_re, p.parent)):
                     if pattern is None:
                         continue
                     for start in pattern.finditer(line):
-                        tail = line[start.start():]
-                        if len(tail) > 32768:
+                        length = len(line) - start.start()
+                        if length > 32768:
                             raise ProtectionUnavailable(
-                                "an evidence reference line in {} is too long to read safely".format(doc))
+                                "an evidence reference line in {}:{} is too long to read safely".format(doc, number))
+                        work -= length
+                        if work < 0:
+                            raise ProtectionUnavailable(
+                                "too much matching text for evidence discovery in {}:{}".format(doc, number))
+                        tail = line[start.start():]
+                        # The base matters even for identical text. Keep the tail case-sensitive so
+                        # distinct literal spellings still get exactly the same cuts as before.
+                        identity = (base, tail)
+                        if identity in seen:
+                            continue
+                        seen.add(identity)
                         ends = [i for i, ch in enumerate(tail) if ch.isspace() or ch in ")]\"'`<>|.,;:*"]
                         for end in ends + [len(tail)]:
                             candidate = tail[:end]
@@ -332,7 +346,7 @@ def evidence_links(cfg) -> set:
                                 links.add(_key(q if q.is_absolute() else base / q))
                             if budget < 0 or len(links) > 50000:
                                 raise ProtectionUnavailable(
-                                    "evidence references in {} exceed the safe discovery bound".format(doc))
+                                    "evidence references in {}:{} exceed the safe discovery bound".format(doc, number))
     return links
 
 

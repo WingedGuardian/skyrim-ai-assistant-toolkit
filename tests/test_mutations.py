@@ -11653,7 +11653,15 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
      _HKS_T + _HKE + "[percent]", "sweep-hk-link-percent-escapes-unread"),
     (_HKS, "        views |= {re.sub(", "        views |= set() and {re.sub(",
      _HKS_T + _HKE + "[backslash]", "sweep-hk-link-backslash-escapes-unread"),
-    (_HKS, "                    if len(tail) > 32768:\n", "                    if False:\n",
+    (_HKS, "                        if identity in seen:", "                        if False:",
+     _HKS_T + "test_repeated_evidence_in_large_prose_keeps_late_links", "sweep-hk-link-duplicates-charged"),
+    (_HKS, "                        identity = (base, tail)", "                        identity = tail",
+     _HKS_T + "test_the_same_evidence_text_can_have_different_bases", "sweep-hk-link-base-lost"),
+    (_HKS, "                        work -= length", "                        work -= 0",
+     _HKS_T + "test_repeated_evidence_matches_still_have_a_work_bound", "sweep-hk-link-work-unbounded"),
+    (_HKS, "                                budget -= len(candidate)", "                                budget -= 0",
+     _HKS_T + "test_distinct_evidence_still_exhausts_the_candidate_budget", "sweep-hk-link-prefix-unbounded"),
+    (_HKS, "                    if length > 32768:\n", "                    if False:\n",
      _HKS_T + "test_evidence_discovery_past_its_bound_refuses_instead_of_truncating", "sweep-hk-link-bound-ignored"),
 ]]
 
