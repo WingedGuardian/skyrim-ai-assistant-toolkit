@@ -1,7 +1,6 @@
 #!/bin/bash
 # Wrapper for cosave-info.py — READ-ONLY structural survey of an SKSE .skse co-save -> JSON on stdout.
-# Shows which mods stashed co-save data (StorageUtil/JContainers/per-mod blobs) and how much — the
-# mod-state landscape the .ess itself never exposes. Never writes the cosave.
+# Lists plugin serialization UIDs and chunk opcodes with payload sizes. Never writes the co-save.
 #
 # Usage: bash tools/cosave-cli.sh <cosave.skse>
 #   The cosave sits next to its save: Save123_....skse  alongside  Save123_....ess

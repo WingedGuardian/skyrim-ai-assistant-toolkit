@@ -1144,13 +1144,11 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
     ),
 
     pytest.param(
-        # Gate the coverage check on resyncs again. The chunk walk breaks out without
-        # incrementing resyncs when it finds nothing, so this suppressed the guard on
-        # exactly the degenerate input it exists for.
+        # A high-coverage file may still contain a structurally invalid block.
         "tools/cosave-info.py",
-        '    if _r.get("coveragePct", 0) < 90 or _r.get("chunkCount", 0) == 0:',
-        '    if _r.get("resyncs", 0) and _r.get("coveragePct", 100) < 90:',
-        "tests/test_cosave.py::test_cosave_degrades_on_a_stub_that_parses_no_chunks",
+        '    if not result["complete"]:',
+        '    if result["coveragePct"] < 90:',
+        "tests/test_cosave.py::test_cosave_degrades_and_keeps_the_next_plugin",
         id="cosave-coverage-guard-self-suppressing",
     ),
 
@@ -1158,8 +1156,8 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
         # Drop the try/except around survey(). A missing file then exits 1, which this
         # tool's own contract defines as "parsed but degraded".
         "tools/cosave-info.py",
-        "    except Exception as e:",
-        "    except ZeroDivisionError as e:",
+        "    except OSError as error:",
+        "    except ZeroDivisionError as error:",
         "tests/test_cosave.py::test_cosave_refuses_a_missing_file",
         id="cosave-survey-exceptions-unhandled",
     ),
@@ -1176,13 +1174,10 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
     ),
 
     pytest.param(
-        # Remove the not-ok refusal entirely, so a file that is not a cosave stops
-        # being reported as one. (Anchored on the `if`, not on `sys.exit(2)` --
-        # that line appears twice and str.replace would revert the survey()
-        # try/except as well, crediting one mutation with two reverted fixes.)
+        # A rejected file must keep the distinct refusal exit code.
         "tools/cosave-info.py",
-        '    if not _r.get("ok"):',
-        "    if False:",
+        '    if not result["ok"]:\n        return 2',
+        '    if not result["ok"]:\n        return 0',
         "tests/test_cosave.py::test_cosave_refuses_a_file_that_is_not_a_cosave",
         id="cosave-non-cosave-exits-zero",
     ),
