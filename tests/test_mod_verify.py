@@ -192,11 +192,24 @@ def test_redirected_default_destinations_are_checked(fake, tmp_path, monkeypatch
     resolve = Path.resolve
 
     def redirected(path):
-        return pkg / "README.txt" if path == out / name else resolve(path)
+        if path != out / name:
+            return resolve(path)
+        return pkg / "README.txt" if name.startswith("report.") else tmp_path / "redirected"
 
     monkeypatch.setattr(Path, "resolve", redirected)
     assert fake.main(["scan", str(pkg), "--out", str(out)]) == 2
     assert not _FakePopen.calls and not out.exists()
+
+
+@pytest.mark.parametrize("path", ["tmp", "tmp/codehair-mif-cache"])
+def test_package_cannot_be_the_temporary_directory(fake, tmp_path, capsys, path):
+    out = tmp_path / "out"
+    pkg = _pkg(out, path)
+
+    assert fake.main(["verify", str(pkg), "--target", "se", "--out", str(out)]) == 2
+    assert "would write into the package" in capsys.readouterr().err
+    assert not _FakePopen.calls
+    assert sorted(p.name for p in pkg.iterdir()) == ["README.txt"]
 
 
 def test_reports_cannot_overwrite_each_other(fake, tmp_path):

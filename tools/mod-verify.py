@@ -224,7 +224,7 @@ def build(argv: list):
             raise Refused("--out DIR is required: the reports, caches and temp files all go there")
         out = _check_output(out, "--out", package)
         for subdir in (out / "tmp", out / "tmp" / "codehair-mif-cache"):
-            if subdir.resolve() != subdir:
+            if _check_output(subdir, "the temporary directory", package) != subdir:
                 raise Refused("{} redirects temporary files".format(subdir))
         reports = set()
         for value, flag, name in ((ns.json, "--json", "report.json"), (ns.markdown, "--markdown", "report.md")):
