@@ -5,7 +5,7 @@ What the wrapper adds over `python -m codehair`, each pinned here:
     is refused, so a report always comes from the reviewed checker;
   - a package (or --out) in or under a folder named Data is refused: a plugin there makes the Papyrus finder read
     the whole folder and extract every archive's scripts;
-  - verify and scan keep every report, cache and temp file inside --out, and nothing is written beside the checker;
+  - verify and scan put default reports, caches and temp files in --out, and nothing is written beside the checker;
   - verify needs the runtime the mod is built for (--target se|ae|vr|le) unless a codehair.json is given: CodeHair
     itself would silently check against SE;
   - the child runs isolated (-I, no PYTHONPATH) and, on Windows, with no console window;
@@ -21,6 +21,7 @@ import os
 import shutil
 import subprocess
 import sys
+import zipfile
 from pathlib import Path, PureWindowsPath
 
 import pytest
@@ -128,6 +129,88 @@ def test_nothing_is_written_beside_the_vendored_checker(tmp_path):
     assert _files(kit / "tools" / "vendor") == before
 
 
+def test_parser_does_not_write_bytecode(tmp_path):
+    kit = _kit(tmp_path)
+    before = _files(kit)
+    # Ignore the test harness's PYTHONDONTWRITEBYTECODE, as in a normal Python invocation.
+    r = subprocess.run([sys.executable, "-I", str(kit / "tools/mod-verify.py"), "rules"],
+                       capture_output=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert r.returncode == 0, r.stderr
+    assert _files(kit) == before
+
+
+def test_parser_ignores_bytecode_beside_verified_sources(tmp_path):
+    import py_compile
+
+    kit = _kit(tmp_path)
+    cli = kit / "tools/vendor/codehair/codehair/cli.py"
+    old = tmp_path / "old.py"
+    old.write_text("raise AssertionError('stale parser')", encoding="utf-8")
+    cache = importlib.util.cache_from_source(str(cli))
+    py_compile.compile(str(old), cfile=cache, doraise=True, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+    r = _run(kit / "tools/mod-verify.py", "rules")
+    assert r.returncode == 0, r.stderr
+
+
+def test_command_help_succeeds(tmp_path):
+    r = _run(MV, "rules", "--help", cwd=tmp_path)
+    assert r.returncode == 0 and "usage:" in r.stdout, r.stdout + r.stderr
+
+
+def test_rules_cannot_write_into_data(tmp_path):
+    target = tmp_path / "Data" / "rules.txt"
+    target.parent.mkdir()
+    r = _run(MV, "rules", "-o", target)
+    assert r.returncode == 2 and not target.exists(), r.stderr
+
+
+@pytest.mark.parametrize("flag", ["--js", "--markdown", "-o"])
+def test_report_cannot_replace_package_content(tmp_path, flag):
+    pkg = _pkg(tmp_path)
+    target = pkg / "README.txt"
+    before = target.read_bytes()
+    args = ["manifest", pkg, flag, target] if flag == "-o" else [
+        "scan", pkg, "--out", tmp_path / "out", flag + "=" + str(target)]
+    r = _run(MV, *args)
+    assert target.read_bytes() == before
+    assert r.returncode == 2 and "package" in r.stderr and not (tmp_path / "out").exists(), r.stderr
+
+
+def test_report_cannot_replace_zip(tmp_path):
+    pkg = tmp_path / "package.zip"
+    with zipfile.ZipFile(pkg, "w") as archive:
+        archive.writestr("README.txt", "hello")
+    before = pkg.read_bytes()
+    r = _run(MV, "scan", pkg, "--out", tmp_path / "out", "--json", pkg)
+    assert pkg.read_bytes() == before
+    assert r.returncode == 2 and "package" in r.stderr, r.stderr
+
+
+@pytest.mark.parametrize("name", ["report.json", "report.md", "tmp", "tmp/codehair-mif-cache"])
+def test_redirected_default_destinations_are_checked(fake, tmp_path, monkeypatch, name):
+    pkg, out = _pkg(tmp_path), tmp_path / "out"
+    resolve = Path.resolve
+
+    def redirected(path):
+        return pkg / "README.txt" if path == out / name else resolve(path)
+
+    monkeypatch.setattr(Path, "resolve", redirected)
+    assert fake.main(["scan", str(pkg), "--out", str(out)]) == 2
+    assert not _FakePopen.calls and not out.exists()
+
+
+def test_reports_cannot_overwrite_each_other(fake, tmp_path):
+    out = tmp_path / "out"
+    assert fake.main(["scan", str(_pkg(tmp_path)), "--out", str(out), "--markdown", str(out / "report.json")]) == 2
+    assert not _FakePopen.calls
+
+
+def test_json_to_stdout_needs_no_file(tmp_path):
+    r = _run(MV, "scan", _pkg(tmp_path), "--out", tmp_path / "out", "--json", "-", cwd=tmp_path)
+    assert r.returncode == 0 and "findings" in r.stdout, r.stdout + r.stderr
+    assert not (tmp_path / "-").exists()
+
+
 def test_manifest_and_scan_pass_through(tmp_path):
     pkg = _pkg(tmp_path)
     r = _run(MV, "manifest", pkg, "-o", tmp_path / "m.json", "--version", "1.0.0")
@@ -168,7 +251,9 @@ def test_a_package_in_a_data_folder_is_refused(tmp_path, where):
 
 
 def test_an_out_folder_in_data_is_refused(tmp_path):
-    r = _run(MV, "verify", _pkg(tmp_path), "--out", tmp_path / "Data" / "reports", "--target", "se")
+    # Isolate the cache directory check from both independent report path checks.
+    r = _run(MV, "verify", _pkg(tmp_path), "--out", tmp_path / "Data" / "reports", "--target", "se",
+             "--json", "-", "--markdown", "-")
     assert r.returncode == 2 and "folder named Data" in r.stderr, r.stdout + r.stderr
     assert not (tmp_path / "Data").exists()
 
@@ -231,9 +316,11 @@ def test_a_game_install_is_refused(tmp_path, layout):
     assert r.returncode == 2 and "game" in r.stderr, r.stdout + r.stderr
 
 
-def test_a_relative_package_inside_a_data_folder_is_refused(tmp_path):
+def test_a_relative_package_inside_a_data_folder_is_refused(tmp_path, monkeypatch):
     data = tmp_path / "Data"
     _pkg(data)
+    monkeypatch.chdir(data)
+    assert _load(MV).under_data(Path("pkg")) == data.resolve()
     r = _run(MV, "verify", "pkg", "--out", tmp_path / "out", "--target", "se", cwd=str(data))
     assert r.returncode == 2 and "folder named Data" in r.stderr, r.stdout + r.stderr
 
@@ -394,6 +481,14 @@ def test_an_interrupted_run_stops_codehair(fake, tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         fake.main(["verify", str(_pkg(tmp_path)), "--out", str(tmp_path / "out"), "--target", "se"])
     assert len(killed) == 1
+
+
+def test_previous_report_cannot_turn_a_crash_into_findings(fake, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "report.json").write_text("{}", encoding="utf-8")
+    _FakePopen.rc, _FakePopen.write_report = 1, False
+    assert fake.main(["scan", str(_pkg(tmp_path)), "--out", str(out)]) == 4
 
 
 def test_a_crash_before_the_report_is_not_reported_as_findings(fake, tmp_path, capsys):

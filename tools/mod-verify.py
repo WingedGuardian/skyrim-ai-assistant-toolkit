@@ -10,7 +10,7 @@ What this wrapper adds over `python -m codehair`:
     so a report always comes from the reviewed checker;
   - a package or --out in or under a folder named Data is refused: a plugin there makes the Papyrus finder read the
     whole folder and extract every archive's scripts. Run it on the built zip or a staged copy;
-  - verify and scan keep every report, cache and temp file inside --out; nothing is written beside the checker;
+  - verify and scan put default reports, caches and temp files in --out; nothing is written beside the checker;
   - verify needs the runtime the mod is built for, --target se|ae|vr|le (or a codehair.json that names it):
     CodeHair on its own checks against SE without saying so;
   - the child Python runs isolated (-I, no PYTHONPATH/PYTHONHOME) and, on Windows, with no console window;
@@ -35,7 +35,7 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -49,8 +49,10 @@ TARGETS = ("se", "ae", "vr", "le")
 GAME_FILES = ("skyrimse.exe", "skyrimvr.exe", "skyrim.exe", "tesv.exe", "skyrim.esm")
 # -I drops the script folder, the current folder, PYTHON* variables and user site-packages from the child's path,
 # so the vendored package is the only `codehair` it can import.
-BOOT = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); sys.argv = ['codehair'] + sys.argv[2:]; "
-        "runpy.run_module('codehair', run_name='__main__', alter_sys=True)")
+# Python also exits 1 on an unhandled exception. Only a completed main() can return findings.
+FINDINGS = 10
+BOOT = ("import sys; sys.path.insert(0, sys.argv[1]); from codehair.cli import main; "
+        f"rc = main(sys.argv[2:]); sys.exit({FINDINGS} if rc == 1 else rc)")
 
 
 class Refused(Exception):
@@ -130,15 +132,44 @@ def _refuse_data(path, what):
 def _codehair_args(cmd, rest):
     """CodeHair's own parse of the arguments (its argparse, so `--fail-on=major` and `--fail major` read the same as
     they will in the child). A usage error is CodeHair's own message and exit 2."""
+    # The parent imports the parser too. Ignore existing bytecode and restore caller state even on --help.
+    def detach_modules():
+        return {k: sys.modules.pop(k) for k in list(sys.modules) if k == "codehair" or k.startswith("codehair.")}
+
+    previous = sys.dont_write_bytecode, sys.pycache_prefix
+    loaded = detach_modules()
+    sys.dont_write_bytecode = True
+    sys.pycache_prefix = str(_unused_cache())
     sys.path.insert(0, str(VENDOR))
     try:
         from codehair import cli
-    finally:
-        sys.path.remove(str(VENDOR))
-    try:
         return cli.build_parser().parse_args([cmd, *rest])
     except SystemExit as exc:
+        if exc.code == 0:
+            raise
         raise Refused("CodeHair cannot read these arguments (its message is above)") from exc
+    finally:
+        detach_modules()
+        sys.modules.update(loaded)
+        sys.path.pop(0)
+        sys.dont_write_bytecode, sys.pycache_prefix = previous
+
+
+def _unused_cache():
+    return HERE / ("mod-verify-" + uuid.uuid4().hex)
+
+
+def _check_output(path, what, package):
+    """Check the destination before creating any directories or letting CodeHair open it for writing."""
+    target = Path(path).resolve()
+    _refuse_data(target, what)
+    if package is not None and target.is_relative_to(package):
+        raise Refused("{} {} would write into the package {}".format(what, path, package))
+    if target.is_file() and target.stat().st_nlink > 1:
+        raise Refused("{} {} has multiple hard links".format(what, path))
+    if target.is_relative_to(VENDOR.resolve()):
+        raise Refused("{} {} would write into the vendored checker".format(what, path))
+    return target
 
 
 def _config(path):
@@ -160,6 +191,8 @@ def build(argv: list):
             VENDOR, LOCK.name, "\n  ".join(problems)))
     out = None
     for i, a in enumerate(rest):
+        if cmd not in ("verify", "scan") or a == "--":
+            break
         if a == "--out" and i + 1 < len(rest):
             out = rest[i + 1]
             del rest[i:i + 2]
@@ -169,7 +202,8 @@ def build(argv: list):
             del rest[i]
             break
     ns = _codehair_args(cmd, rest)
-    package = Path(ns.package) if getattr(ns, "package", None) else None
+    # Match the inventory reader's lexical normalization before resolving links.
+    package = Path(os.path.abspath(ns.package)) if hasattr(ns, "package") else None
     if package is not None:
         _refuse_data(package, "the package")
         if not package.exists():
@@ -178,22 +212,30 @@ def build(argv: list):
         if hit is not None:
             raise Refused("{} is a game install ({} is there), not a mod package. Run it on the built zip or a staged "
                           "copy.".format(package, hit.name))
-        rest[rest.index(ns.package)] = str(package.resolve())
+        package = package.resolve()
     if cmd == "manifest" and ns.output not in (None, "-"):
-        _refuse_data(ns.output, "the manifest")
+        _check_output(ns.output, "the manifest", package)
+    if cmd == "rules" and ns.output:
+        _check_output(ns.output, "the rules", None)
     env = {k: v for k, v in os.environ.items() if k.upper() not in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP")}
-    pyc = Path(tempfile.gettempdir()) / "mod-verify-no-bytecode"
+    pyc = _unused_cache()
     if cmd in ("verify", "scan"):
         if out is None:
             raise Refused("--out DIR is required: the reports, caches and temp files all go there")
-        out = Path(out).resolve()
-        _refuse_data(out, "--out")
-        root = package.resolve()
-        if root.is_dir() and (out == root or root in out.parents):
-            raise Refused("--out {} is inside the package {}: reports and caches there would be read back as package "
-                          "files on the next run, and could ship".format(out, root))
-        _refuse_data(ns.json, "--json")
-        _refuse_data(ns.markdown, "--markdown")
+        out = _check_output(out, "--out", package)
+        for subdir in (out / "tmp", out / "tmp" / "codehair-mif-cache"):
+            if subdir.resolve() != subdir:
+                raise Refused("{} redirects temporary files".format(subdir))
+        reports = set()
+        for value, flag, name in ((ns.json, "--json", "report.json"), (ns.markdown, "--markdown", "report.md")):
+            if value == "-":
+                continue
+            if value == "":
+                raise Refused("{} needs a destination".format(flag))
+            target = _check_output(value or out / name, flag, package)
+            if target in reports:
+                raise Refused("both reports would overwrite {}".format(target))
+            reports.add(target)
         cfg = _config(ns.config) if ns.config else {}
         defaults = []
         if cmd == "verify":
@@ -217,7 +259,6 @@ def build(argv: list):
         rest += defaults
         (out / "tmp").mkdir(parents=True, exist_ok=True)
         env.update(TEMP=str(out / "tmp"), TMP=str(out / "tmp"), TMPDIR=str(out / "tmp"))
-        pyc = out / "no-bytecode"
     # -X utf8: -I ignores PYTHONIOENCODING, and a report naming a file outside the ANSI code page must not crash on a
     # pipe. -X pycache_prefix: with -B nothing is written there, and no .pyc beside the verified sources is ever read.
     return [sys.executable, "-I", "-B", "-X", "utf8", "-X", "pycache_prefix=" + str(pyc), "-c", BOOT, str(VENDOR),
@@ -235,24 +276,10 @@ def _stop_tree(proc):
         proc.kill()
 
 
-def _report_of(cmd):
-    """The JSON report a verify or scan child was told to write (the last --json wins, as in argparse), else None."""
-    args = cmd[cmd.index("-c") + 3:]                     # [command, package, options...]
-    if args[0] not in ("verify", "scan"):
-        return None
-    report = None
-    for i, a in enumerate(args):
-        if a == "--json" and i + 1 < len(args):
-            report = args[i + 1]
-        elif a.startswith("--json="):
-            report = a.split("=", 1)[1]
-    return Path(report) if report else None
-
-
 def main(argv=None) -> int:
     try:
         cmd, env = build(list(sys.argv[1:] if argv is None else argv))
-    except Refused as exc:
+    except (Refused, OSError, RuntimeError) as exc:
         print("mod-verify: " + str(exc), file=sys.stderr)
         return 2
     sys.stdout.flush()
@@ -269,10 +296,11 @@ def main(argv=None) -> int:
         rc = proc.wait()
     finally:
         _stop_tree(proc)
-    report = _report_of(cmd)
-    if report is not None and rc in (0, 1) and not report.is_file():
-        print("mod-verify: CodeHair ended (exit {}) without writing its report {}: it stopped early, so this is not "
-              "a result. Its output is above.".format(rc, report), file=sys.stderr)
+    if rc == FINDINGS:
+        return 1
+    if rc == 1:
+        print("mod-verify: CodeHair stopped without confirming completion. It may have stopped without writing its report. "
+              "Ignore any previous report. Its output is above.", file=sys.stderr)
         return 4
     return rc
 
