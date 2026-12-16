@@ -971,6 +971,26 @@ def test_no_logon_task_is_registered_under_a_test_harness(monkeypatch, tmp_path,
     assert ran == []
 
 
+def test_windows_task_commands_run_without_a_console(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    flag = 0x08000000
+    calls = []
+
+    def record(argv, **kwargs):
+        calls.append((argv[1], kwargs.get("creationflags")))
+        return SimpleNamespace(stdout="", stderr="", returncode=0)
+
+    monkeypatch.setattr(save_vault, "os", SimpleNamespace(name="nt", environ={}))
+    monkeypatch.setattr(save_vault.getpass, "getuser", lambda: "fixture-user")
+    monkeypatch.setattr(save_vault.subprocess, "CREATE_NO_WINDOW", flag, raising=False)
+    monkeypatch.setattr(save_vault.subprocess, "run", record)
+    monkeypatch.setattr(save_vault, "default_root", lambda: tmp_path)
+    assert save_vault.install_task("") == 0
+    assert save_vault.main(["uninstall-task"]) == 0
+    assert calls == [("/Create", flag), ("/Run", flag), ("/Delete", flag)]
+
+
 def test_a_stopped_watcher_line_says_how_to_start_it(tmp_path):
     alive, line = save_vault.watcher_status(tmp_path / "none")
     assert alive is False and "python tools/save_vault.py watch" in line and "schtasks /Run /TN SkyrimSaveVault" in line

@@ -18,6 +18,12 @@
   after a timeout; a file of hashes (a manifest or checksum list) is not reported as a credential; a compiled script
   Champollion cannot decompile is compared with its source through Champollion's assembly listing instead of
   being skipped.
+- The save vault reads additional save folders from the paths file and reports malformed entries. A stale
+  heartbeat from a watcher that still owns the vault is reported as stalled. The save sentinel reports its
+  observation window and only suggests a vault lookup for an unexpected agent action.
+- Windows vault task registration, startup and removal run without a console window.
+- Housekeep can plan with repeated references in large status logs while preserving the same protected paths.
+- xelib reads legacy double-quoted load-order paths without expanding shell expressions.
 - Shared preservation core pinned to 931628c (unchanged).
 
 ## v4.5.0 — 2026-12-11

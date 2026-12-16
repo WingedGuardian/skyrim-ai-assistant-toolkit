@@ -1044,6 +1044,10 @@ def task_xml(python, script, args, user):
 """.format(user=escape(user), py=escape(python), script=escape(script), args=escape(args))
 
 
+def task_command(*args, **options):
+    return subprocess.run(["schtasks", *args], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **options)
+
+
 def install_task(args_text):
     if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("HARNESS_FIXTURE_ROOT"):
         raise SystemExit("install-task: refused under a test harness (it would register a real logon task)")
@@ -1056,10 +1060,10 @@ def install_task(args_text):
     path = default_root() / "status" / "task.xml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(xml, encoding="utf-16")
-    r = subprocess.run(["schtasks", "/Create", "/TN", TASK, "/XML", str(path), "/F"], capture_output=True, text=True)
+    r = task_command("/Create", "/TN", TASK, "/XML", str(path), "/F", capture_output=True, text=True)
     print(r.stdout.strip() or r.stderr.strip())
     if r.returncode == 0:
-        subprocess.run(["schtasks", "/Run", "/TN", TASK], capture_output=True, text=True)
+        task_command("/Run", "/TN", TASK, capture_output=True, text=True)
     return r.returncode
 
 
@@ -1104,7 +1108,7 @@ def main(argv=None):
         extra = "".join('--folder "{}" '.format(f) for f in a.folder)
         return install_task('--project "{}" {}{}'.format(a.project, '--vault "{}" '.format(save_root) if a.vault else "", extra))
     if a.cmd == "uninstall-task":
-        return subprocess.run(["schtasks", "/Delete", "/TN", TASK, "/F"]).returncode
+        return task_command("/Delete", "/TN", TASK, "/F").returncode
     if a.cmd == "status" and a.folders:
         for f in (discover_config(a.project) if a.config else discover(a.project, a.folder)):
             print(f)
