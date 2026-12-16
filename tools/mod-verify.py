@@ -47,7 +47,6 @@ COMMANDS = ("verify", "scan", "manifest", "rules", "explain")
 TARGETS = ("se", "ae", "vr", "le")
 # A folder holding one of these is a game install, not a mod package (checked in it and in its Data folder).
 GAME_FILES = ("skyrimse.exe", "skyrimvr.exe", "skyrim.exe", "tesv.exe", "skyrim.esm")
-NO_WINDOW = 0x08000000 if os.name == "nt" else 0      # CREATE_NO_WINDOW
 # -I drops the script folder, the current folder, PYTHON* variables and user site-packages from the child's path,
 # so the vendored package is the only `codehair` it can import.
 BOOT = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); sys.argv = ['codehair'] + sys.argv[2:]; "
@@ -56,6 +55,13 @@ BOOT = ("import runpy, sys; sys.path.insert(0, sys.argv[1]); sys.argv = ['codeha
 
 class Refused(Exception):
     """A reason not to start CodeHair; exit 2."""
+
+
+def child_creation_flags(platform):
+    return 0x08000000 if platform == "nt" else 0  # CREATE_NO_WINDOW
+
+
+NO_WINDOW = child_creation_flags(os.name)
 
 
 def vendor_problems() -> list:
@@ -87,12 +93,16 @@ def vendor_problems() -> list:
 def under_data(path: Path):
     """The folder named Data that `path` is, or lies under (case-insensitive), else None. A network share named Data
     counts too (\\\\pc\\Data\\...: the share is part of the drive, so it has no folder name of its own)."""
-    rp = path.resolve()
+    return data_ancestor(path.resolve())
+
+
+def data_ancestor(rp):
+    """Classify a resolved path using its own path grammar, including Windows share roots."""
     found = next((p for p in (rp, *rp.parents) if p.name.lower() == "data"), None)
     if found is None and rp.drive.startswith(("\\\\", "//")):
         share = rp.drive.replace("/", "\\").rstrip("\\").rsplit("\\", 1)[-1]
         if share.lower() == "data":
-            found = Path(rp.drive + "\\")
+            found = type(rp)(rp.anchor)
     return found
 
 

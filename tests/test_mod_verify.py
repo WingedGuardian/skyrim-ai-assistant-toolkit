@@ -21,7 +21,7 @@ import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -238,10 +238,12 @@ def test_a_relative_package_inside_a_data_folder_is_refused(tmp_path):
     assert r.returncode == 2 and "folder named Data" in r.stderr, r.stdout + r.stderr
 
 
-@pytest.mark.skipif(os.name != "nt", reason="UNC paths are Windows paths")
 def test_a_network_share_named_data_counts_as_a_data_folder(fake):
-    assert fake.under_data(Path(r"\\pc\Data\mods\x.zip")) is not None
-    assert fake.under_data(Path(r"\\pc\Mods\x.zip")) is None
+    # Exercise the Windows path grammar on every host without contacting a network share.
+    root = PureWindowsPath(r"\\pc\DaTa")
+    assert fake.data_ancestor(root) == root
+    assert fake.data_ancestor(root / "mods" / "x.zip") == root
+    assert fake.data_ancestor(PureWindowsPath(r"\\pc\Mods\x.zip")) is None
 
 
 def test_a_missing_package_is_refused(tmp_path):
@@ -299,6 +301,11 @@ def test_temp_and_the_finder_cache_stay_inside_out(fake, tmp_path):
     for key in ("TEMP", "TMP", "TMPDIR"):
         assert Path(env[key]).resolve().is_relative_to(out.resolve()), (key, env[key])
     assert "PYTHONPATH" not in env and "PYTHONHOME" not in env
+
+
+def test_child_creation_flags_for_both_platforms(fake):
+    assert fake.child_creation_flags("nt") == 0x08000000
+    assert fake.child_creation_flags("posix") == 0
 
 
 def test_the_child_is_isolated_and_has_no_console_window(fake, tmp_path, monkeypatch):

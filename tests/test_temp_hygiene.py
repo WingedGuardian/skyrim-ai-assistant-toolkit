@@ -58,6 +58,7 @@ def test_no_node_test_makes_a_temp_dir_outside_its_cleanup_helper():
 def _created_prefixes():
     """Every temp-dir prefix the toolkit creates directly under the system temp dir."""
     pats = [r"""scratch_dir\(\s*["']([^"']+)["']""", r"""scratch\(\s*'([^']+)'""",
+            r"""\b_scratch\(\s*["']([^"']+)["']\)""",
             r"""mkdtemp\(\s*prefix=["']([^"']+)["']\s*(?:,\s*dir=os\.environ\.get\("RUNNER_TEMP"\)[^)]*\))?\)"""]
     found = {}
     files = list(REPO.glob("tools/**/*.py")) + list(REPO.glob("tests/*.py")) + list(REPO.glob("tools/**/*.js"))

@@ -3381,7 +3381,7 @@ _SR_TIMING = [
     # Task 7: the `rm ... .*root` advice is gone (R10); the mv/cp move advice still relies on the split.
     # Task 9: the mv/cp text note is gone; the registry text fallback (`Remove-ItemProperty.*Bethesda`) still splits.
     ("timing-dotstar-scan", "tools/skyguard/grep.py", "parts = split_dotstar(pattern)", "parts = None",
-     "registry-parse-fail-words"),
+     "tests/test_skyguard_timing.py::test_registry_fallback_uses_two_searches"),
     # fix round 3: a separator run must start a match only at its first character, in the install-path regex
     # (shared by every delete/move/sed/redirect rule), and the relative-Data rule must not rescan a run.
     ("timing-lead-lookbehind-rm", "tools/skyguard/paths.py", r'LEAD = r"(?<![/\\])[/\\]+"', r'LEAD = r"[/\\]+"',
@@ -13874,7 +13874,7 @@ _RP = "tests/test_release_payload.py::test_every_check_can_fail_on_its_own_line"
 _MIF, _VT = "tools/vendor/codehair/codehair/vendor/mod_issue_finder.py", "tools/vendor/codehair/tests/"
 # CodeHair in the toolkit: tools/mod-verify.py (every refusal, every isolation clause, the defaults, the exit codes),
 # the release checker's codehair section, the lock generator, and the toolkit's fixes inside the vendored copy (their
-# unittest files run as pytest node ids). One twin per clause; Windows-only twins are marked CMD_ONLY.
+# unittest files run as pytest node ids). Platform-specific wrapper choices are exercised on both hosts.
 _CODEHAIR = [
     ("mv-vendor-check-off", _MV, "    if problems:\n", "    if False:\n",
      _TMV + "test_a_vendored_checker_that_differs_from_the_lock_is_refused[edited]"),
@@ -13897,7 +13897,7 @@ _CODEHAIR = [
      _TMV + "test_a_package_in_a_data_folder_is_refused[Data/pkg]"),
     ("mv-data-parents-unread", _MV, "for p in (rp, *rp.parents)", "for p in (rp,)",
      _TMV + "test_a_package_in_a_data_folder_is_refused[game/DATA/sub/pkg]"),
-    ("mv-data-relative-unresolved", _MV, "    rp = path.resolve()\n    found =", "    rp = path\n    found =",
+    ("mv-data-relative-unresolved", _MV, "return data_ancestor(path.resolve())", "return data_ancestor(path)",
      _TMV + "test_a_relative_package_inside_a_data_folder_is_refused"),
     ("mv-data-out-allowed", _MV, '        _refuse_data(out, "--out")', "        pass",
      _TMV + "test_an_out_folder_in_data_is_refused"),
@@ -13929,8 +13929,12 @@ _CODEHAIR = [
      _TMV + "test_the_child_is_isolated_and_has_no_console_window"),
     ("mv-child-not-isolated", _MV, 'return [sys.executable, "-I", "-B", "-X", "utf8",', 'return [sys.executable, "-B", "-X", "utf8",',
      _TMV + "test_modules_planted_in_the_current_folder_or_on_pythonpath_are_not_run_by_the_child"),
+    ("mv-console-window", _MV, 'return 0x08000000 if platform == "nt" else 0', "return 0",
+     _TMV + "test_child_creation_flags_for_both_platforms"),
+    ("mv-unc-share-named-data-missed", _MV, "    if found is None and rp.drive.startswith(",
+     "    if False and rp.drive.startswith(", _TMV + "test_a_network_share_named_data_counts_as_a_data_folder"),
     ("mv-no-utf8", _MV, '"-I", "-B", "-X", "utf8", "-X",', '"-I", "-B", "-X",',
-     _TMV + "test_a_package_name_outside_the_ansi_code_page_still_gets_its_report"),
+     _TMV + "test_the_child_is_isolated_and_has_no_console_window"),
     ("mv-bytecode-read-beside-sources", _MV, '"-X", "pycache_prefix=" + str(pyc), ', "",
      _TMV + "test_the_child_is_isolated_and_has_no_console_window"),
     ("mv-exit-code-lost", _MV, "        return 4\n    return rc", "        return 4\n    return 0",
@@ -14008,9 +14012,3 @@ _CODEHAIR = [
      _VT + "test_papyrus.py::CompiledVersusSource::test_an_undecompilable_script_is_compared_through_its_assembly"),
 ]
 MUTATIONS += [pytest.param(f, find, rep, test, id="codehair-" + i) for i, f, find, rep, test in _CODEHAIR]
-MUTATIONS += [pytest.param(_MV, "NO_WINDOW = 0x08000000 if os.name == \"nt\" else 0", "NO_WINDOW = 0",
-                           _TMV + "test_the_child_is_isolated_and_has_no_console_window", marks=CMD_ONLY,
-                           id="codehair-mv-console-window"),
-              pytest.param(_MV, "    if found is None and rp.drive.startswith(", "    if False and rp.drive.startswith(",
-                           _TMV + "test_a_network_share_named_data_counts_as_a_data_folder", marks=CMD_ONLY,
-                           id="codehair-mv-unc-share-named-data-missed")]

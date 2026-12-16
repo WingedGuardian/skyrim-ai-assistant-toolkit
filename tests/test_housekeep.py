@@ -954,6 +954,18 @@ def test_the_sweep_deletes_a_stale_toolkit_temp_dir_and_keeps_a_foreign_one(tmp_
     assert res["rows"]["recycled"] == 1
 
 
+def test_codehair_scratch_prefix_does_not_authorize_recycling_the_finder_cache(tmp_path):
+    cfg = hk.load_config(None)
+    cache = tmp_path / "codehair-mif-cache"
+    cache.mkdir()
+    (cache / "result.txt").write_text("cached", encoding="utf-8")
+    stale(cache, 3)
+    scratch = tdir(tmp_path, "codehair-mif-abc123")
+    result = hk.sweep_temp(cfg, temp=tmp_path, recycler=bin_for(tmp_path))
+    assert cache.exists() and not scratch.exists()
+    assert result["rows"]["kept: disposability unverified"] == 1
+
+
 def test_the_sweep_keeps_a_dir_whose_child_changed_recently(tmp_path):
     busy = tdir(tmp_path, "t11-nohome-busy01")
     (busy / "new.txt").write_text("y", encoding="utf-8")   # a direct child written now

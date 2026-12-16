@@ -826,6 +826,24 @@ def test_split_dotstar_refuses_a_possessive_quantifier():
     assert g.split_dotstar(r"a.*+b") is None     # (Python 3.10 cannot compile it, 3.11+ can; either way: no split)
 
 
+def test_registry_fallback_uses_two_searches(monkeypatch):
+    """Observe the real rule before timing it. A fast timing sample can hide a reverted split."""
+    from skyguard import anchored, grep
+
+    searches = []
+    match = grep._line_matches
+
+    def record(first, then, line):
+        searches.append((first.pattern, then.pattern if then is not None else None))
+        return match(first, then, line)
+
+    monkeypatch.setattr(grep, "_line_matches", record)
+    command = _shapes(200)["registry-parse-fail-words"]
+    shell_rules.decide(command, ROOTS, _QuietAudit())
+    assert ("Remove-ItemProperty", "Bethesda") in searches
+    assert (anchored.REG_PROPERTY_TEXT, None) not in searches
+
+
 def test_the_registry_rule_is_linear():
     """The registry property rule, `.*` inside an alternation, was not split and was quadratic (0.5 s at 80 KB). Task 9:
     the text test is now the parse-failure fallback, so the shape is an unterminated quote."""
