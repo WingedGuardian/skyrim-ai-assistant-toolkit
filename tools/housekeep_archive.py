@@ -384,11 +384,16 @@ def open_unrecorded(path):
     return open(path, 'rb')
 
 
-def _retirement_hash(path, deadline, chunk=1024*1024):
+def _retirement_hash(path, deadline, chunk=1024*1024, checkpoint=None):
     before = path.stat()
     d = hashlib.blake2b(digest_size=16)
     with open_unrecorded(path) as stream:
-        for block in iter(lambda: stream.read(chunk), b''):
+        while True:
+            if checkpoint is not None:
+                checkpoint()
+            block = stream.read(chunk)
+            if not block:
+                break
             if time.monotonic() > deadline:
                 raise TimeoutError('archive review time budget reached')
             d.update(block)
@@ -398,7 +403,7 @@ def _retirement_hash(path, deadline, chunk=1024*1024):
     return d.hexdigest()
 
 
-def review_archives(cfg, protect=lambda path: '', now=None, save_exts=()):
+def review_archives(cfg, protect=lambda path: '', now=None, save_exts=(), checkpoint=lambda: None):
     """Read-only review, including retention=0. Age never supplies retirement proof."""
     root = Path(cfg['archive_root'])
     deadline = time.monotonic() + cfg.get('archive_review_seconds', 15)
@@ -406,9 +411,11 @@ def review_archives(cfg, protect=lambda path: '', now=None, save_exts=()):
     result = dict(state='complete', root=str(root), rows=[], held=[])
     try:
         for dp, dirs, files in _walk(root, save_exts):
+            checkpoint()
             if time.monotonic() > deadline:
                 raise TimeoutError('archive review time budget reached')
             for name in files:
+                checkpoint()
                 if time.monotonic() > deadline:
                     raise TimeoutError('archive review time budget reached')
                 if not name.lower().endswith('.zip'):
@@ -424,7 +431,7 @@ def review_archives(cfg, protect=lambda path: '', now=None, save_exts=()):
                     decision = declarations.get(os.path.normcase(os.path.abspath(p)), {})
                     if (isinstance(decision, dict) and decision.get('basis')=='operator-confirmed-obsolete'
                             and decision.get('reason') and decision.get('evidence')):
-                        actual = _retirement_hash(p, deadline)
+                        actual = _retirement_hash(p, deadline, checkpoint=checkpoint)
                         if actual == decision.get('content_hash'):
                             row.update(state='review retirement', content_hash=actual,
                                        reason=decision['reason'], evidence=decision['evidence'])
