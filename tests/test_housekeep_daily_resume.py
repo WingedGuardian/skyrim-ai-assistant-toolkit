@@ -163,12 +163,30 @@ def test_archive_payload_left_when_game_starts_gets_a_receipt(daily, monkeypatch
     monkeypatch.setattr(h, "check", lambda *a: "")
     monkeypatch.setattr(h, "archive_keeps", lambda *_: [])
     archive = h._archive_module()
-    monkeypatch.setattr(archive, "archive_folder", lambda *a: {"victims": [target], "zip": "verified.zip"})
+    started = []
+
+    def archive_folder(*_args):
+        started.append(True)
+        return {"victims": [target], "zip": "verified.zip"}
+
+    monkeypatch.setattr(archive, "archive_folder", archive_folder)
     monkeypatch.setattr(archive, "verify_source", lambda *a: None)
     left = []
     monkeypatch.setattr(archive, "note_leftovers", lambda p, rows: left.append((p, rows)))
     result = h.apply({"actions": [action]}, cfg, summary=True,
-                     pause=lambda *, force=False: "game started" if force else "",
+                     pause=lambda *, force=False: "game started" if force and started else "",
                      recycler=lambda *_: pytest.fail("archive payload recycle started"))
     assert result == {"gib": 0, "failed": 0, "deferred": 1, "paused": "game started"}
     assert left == [(path, {target: "game started"})]
+
+
+def test_game_started_between_recheck_and_link_defers_the_write(daily, monkeypatch):
+    cfg, _ = daily
+    checked = []
+    monkeypatch.setattr(h, "Guard", lambda c: None)
+    monkeypatch.setattr(h, "check", lambda *a: checked.append(True) or "")
+    monkeypatch.setattr(h, "link", lambda *a: pytest.fail("link started while game was running"))
+    item = {"class": "link", "path": "fixture", "canonical": "original", "bytes": 1}
+    result = h.apply({"actions": [item]}, cfg, summary=True,
+                     pause=lambda *, force=False: "game started" if force and checked else "")
+    assert checked and result == {"gib": 0, "failed": 0, "deferred": 1, "paused": "game started"}

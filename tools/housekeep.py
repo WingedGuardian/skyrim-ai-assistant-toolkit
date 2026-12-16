@@ -1796,7 +1796,7 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
                 print("  REFUSED  {:<11} {}  ({})".format(cls, a["path"], why))
                 failed += 1
                 continue
-            if paused() or (deadline is not None and deadline < time.time()):
+            if paused(force=cls in ("link", "gzip")) or (deadline is not None and deadline < time.time()):
                 deferred += 1
                 continue
             try:
@@ -1812,7 +1812,7 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
                     ha = _archive_module()
                     k = _key(a["path"]) + os.sep
                     extra = [x for x in guard.tracked | guard.links if x.startswith(k)] + archive_keeps(Path(a["path"]), guard)
-                    if paused() or (deadline is not None and deadline < time.time()):
+                    if paused(force=True) or (deadline is not None and deadline < time.time()):
                         deferred += 1
                         continue
                     archived.append((a, ha.archive_folder(Path(a["path"]), Path(a["nas"]), None, extra)))
