@@ -45,7 +45,8 @@ CONFIG_KEYS = ("SKYRIM_CONFIG_DIR", "SKYRIM_DOCUMENTS_DIR", "SKYRIM_PROFILE_SAVE
 PATHS_FILE = "skyrim-paths.env"
 LEGACY_PATHS_FILE = ".claude/" + PATHS_FILE
 # Read from the file (and the environment) but NO root: the interpreter setup.sh resolved at install time (spec 4).
-TOOL_KEYS = ("SKYGUARD_PYTHON",)
+SAVE_DIRS_KEY = "SKYRIM_SAVE_DIRS"
+TOOL_KEYS = ("SKYGUARD_PYTHON", SAVE_DIRS_KEY)
 DEPRECATION = ("NOTICE: the old paths file, .claude/skyrim-paths.env, is still in use. The guard reads "
                "skyrim-paths.env in the toolkit folder first and still adds the folders the old file protects. "
                "Re-run setup.sh so skyrim-paths.env lists every folder you want guarded, then remove the old file.")
@@ -261,6 +262,7 @@ class PathsConfig(NamedTuple):
     source: str = ""                          # read_install: PATHS_FILE / LEGACY_PATHS_FILE / "" (none read)
     legacy: bool = False                      # read_install: the legacy .claude/ file supplied anything
     legacy_broken: bool = False               # read_install: root file present, legacy unreadable or malformed (N1)
+    invalid_save_dirs: bool = False          # the vault reports this independently of guard root validation
 
     def values(self, key: str) -> List[str]:
         """R3: the UNION of the environment's and the file's values, environment first, duplicates dropped."""
@@ -285,6 +287,7 @@ def read_config(path: Path, environ: Mapping[str, str]) -> PathsConfig:
     env = {k: environ[k] for k in ENV_KEYS + TOOL_KEYS if environ.get(k)}
     file: Dict[str, List[str]] = {}
     bad: List[Tuple[str, str]] = []
+    invalid_save_dirs = False
     path = Path(path)
     if path.is_file():
         # utf-8-sig: a BOM would otherwise glue itself to the first key and drop it silently (fix round 1). Bytes,
@@ -310,11 +313,13 @@ def read_config(path: Path, environ: Mapping[str, str]) -> PathsConfig:
             if value is not None and value != "" and key in ENV_KEYS and norm_abs(value) is None:
                 value = None                                          # a relative root protects nothing
             if value is None:
+                if key == SAVE_DIRS_KEY:
+                    invalid_save_dirs = True
                 if key in PROTECTION_KEYS and (path.name, key) not in bad:
                     bad.append((path.name, key))
                 continue
             file.setdefault(key, []).append(value)
-    return PathsConfig(env, {k: tuple(v) for k, v in file.items()}, tuple(bad))
+    return PathsConfig(env, {k: tuple(v) for k, v in file.items()}, tuple(bad), invalid_save_dirs=invalid_save_dirs)
 
 
 def read_env(path: Path, environ: Mapping[str, str]) -> PathsConfig:

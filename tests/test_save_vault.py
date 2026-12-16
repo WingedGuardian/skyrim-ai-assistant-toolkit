@@ -480,6 +480,39 @@ def test_discovery_reads_save_dirs_and_the_override(tmp_path):
     assert a in found and b not in found
 
 
+def test_paths_file_adds_vault_folders_and_preserves_both_save_pairs(tmp_path):
+    project = tmp_path / "project"
+    a, b = tmp_path / "Vault saves A", tmp_path / "Vault saves B"
+    for folder in (project, a, b):
+        folder.mkdir()
+    (project / "skyrim-paths.env").write_text(
+        "SKYRIM_SAVE_DIRS='{}'\n".format(os.pathsep.join((a.as_posix(), b.as_posix()))), encoding="utf-8")
+    env = {"SKYGUARD_NO_KNOWN_FOLDERS": "1", "USERPROFILE": str(tmp_path / "nohome"),
+           "HOME": str(tmp_path / "nohome")}
+    assert save_vault.discover(project, env=env) == [a, b]
+    write_pair(a, "Save30", age=3600)
+    write_pair(b, "Save31", age=3600)
+    vault = save_vault.Vault(tmp_path / "vault", save_vault.discover(project, env=env),
+                            is_busy=lambda: False, reserve_gb=0)
+    result = vault.sweep()
+    assert len(result["captured"]) == 2
+    for stem in ("Save30", "Save31"):
+        version, = versions(vault, stem)
+        assert version["ess"]["size"] == 300 and version["skse"]["size"] == 50
+    assert vault.verify()["bad"] == []
+
+
+def test_bad_vault_path_setting_does_not_hide_valid_folders(tmp_path, capsys):
+    valid = tmp_path / "Saves"
+    valid.mkdir()
+    (tmp_path / "skyrim-paths.env").write_text(
+        "SKYRIM_SAVE_DIRS='unterminated\nSKYRIM_SAVE_DIRS='{}'\n".format(valid.as_posix()), encoding="utf-8")
+    env = {"SKYGUARD_NO_KNOWN_FOLDERS": "1", "USERPROFILE": str(tmp_path / "nohome"),
+           "HOME": str(tmp_path / "nohome")}
+    assert valid in save_vault.discover(tmp_path, env=env)
+    assert "SKYRIM_SAVE_DIRS" in capsys.readouterr().err
+
+
 def test_a_marked_folder_is_watched(tmp_path):
     kept = tmp_path / "_CLAUDE_OUTPUT" / "baseline"
     kept.mkdir(parents=True)

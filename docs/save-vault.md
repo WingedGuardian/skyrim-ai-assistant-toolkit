@@ -79,7 +79,10 @@ never changes the old copies.
 - It is on the same disk as your saves. A second copy elsewhere (another drive, a NAS) is up to you; the vault's
   `store/blobs` folder holds files named by their own SHA-256, so any copy tool that adds without deleting works.
 - Folders the game does not read are not watched unless they hold a `.protect-saves` file, or you name them with
-  `--folder` or `SKYRIM_SAVE_DIRS`.
+  `--folder` or `SKYRIM_SAVE_DIRS`. Set `SKYRIM_SAVE_DIRS` in the environment or in
+  `skyrim-paths.env`. Use absolute paths separated by semicolons on Windows or colons on Linux.
+  Quote the whole list in the file, especially if a folder contains spaces. Confirm the folders with
+  `python tools/save_vault.py status --folders`.
 
 ## What the guard still refuses about saves
 

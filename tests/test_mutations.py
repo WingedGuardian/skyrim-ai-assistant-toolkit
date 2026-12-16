@@ -8417,6 +8417,9 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
     # ...and one where the legacy file's roots come first when both exist (fix round 1: union, root file first)
     (_P8T8_PA, _P8T8_UNION, "            file[key], added = extra + tuple(file.get(key, ())), True",
      _P8T8 + "test_both_present_protection_roots_are_the_union_root_file_first", "p8t8-legacy-wins-over-root"),
+    (_P8T8_PA, 'TOOL_KEYS = ("SKYGUARD_PYTHON", SAVE_DIRS_KEY)', 'TOOL_KEYS = ("SKYGUARD_PYTHON",)',
+     "tests/test_save_vault.py::test_paths_file_adds_vault_folders_and_preserves_both_save_pairs",
+     "p8t8-vault-dirs-file-ignored"),
     # SKYGUARD_PYTHON is read from the file...
     (_P8T8_PA, "            if key not in ENV_KEYS + TOOL_KEYS:", "            if key not in ENV_KEYS:",
      _P8T8 + "test_skyguard_python_is_read_and_is_no_root", "p8t8-tool-key-read-from-file"),

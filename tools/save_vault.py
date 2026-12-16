@@ -169,9 +169,18 @@ def discover(project, extra=(), env=None):
         cfg = paths.read_install(str(project), env)
         roots = paths.roots(str(project), str(project), cfg)
         found = list(save_sentinel.save_folders(roots, env))
-        # SKYRIM_SAVE_DIRS (env file or environment, os.pathsep-separated): save folders discovery cannot see
-        for value in paths._values(cfg, "SKYRIM_SAVE_DIRS") + [env.get("SKYRIM_SAVE_DIRS", "")]:
-            found += [Path(v) for v in value.split(os.pathsep) if v]
+        # Keep working folders watched even when another entry was malformed.
+        invalid = cfg.invalid_save_dirs
+        for value in paths._values(cfg, paths.SAVE_DIRS_KEY):
+            for entry in filter(None, value.split(os.pathsep)):
+                folder = Path(entry)
+                if folder.is_absolute():
+                    found.append(folder)
+                else:
+                    invalid = True
+        if invalid:
+            print("save vault: ignored a malformed SKYRIM_SAVE_DIRS entry; use quoted absolute paths in "
+                  "skyrim-paths.env or absolute paths in the environment", file=sys.stderr)
         found += [Path(p) for p in save_sentinel.marked_folders(project, MARKED_DEPTH)]
     found += [Path(p) for p in extra]
     unique = {}
