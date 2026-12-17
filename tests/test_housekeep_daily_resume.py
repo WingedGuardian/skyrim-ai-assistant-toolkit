@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from test_housekeep_rules import h, hd
+from test_housekeep_rules import declare, h, hd, touch
 
 
 @pytest.fixture
@@ -65,6 +65,49 @@ def test_budget_deferral_keeps_prior_outputs_and_resumes_inventory(daily, monkey
     assert index[0] == index[1]
     assert len(applied) == 1 and applied[0]["deadline"] == clock.now + cfg["daily_minutes"] * 60
     assert "reused 2" in hd.f(cfg, "LOG").read_text(encoding="utf-8")
+
+
+def test_resumed_plan_matches_fresh_actions_and_coverage(daily, monkeypatch):
+    cfg, clock = daily
+    cfg.update(agent_output=["out"], archive_enabled=False, obsolete_items={})
+    now = h.time.time()
+    scratch = cfg["root"] / "out" / "task" / "build"
+    artifact = scratch / "previous.obj"
+    touch(scratch / "CMakeCache.txt", now - 7 * 86400)
+    touch(artifact, now - 7 * 86400)
+    declare(cfg, artifact)
+    only = {"build"}
+    fresh = h.plan(cfg, now=now, only=only)
+    assert [action["path"] for action in fresh["actions"]] == [str(artifact)]
+
+    original_index = h.live_index
+    interrupt = True
+
+    def index(c):
+        result = original_index(c)
+        if interrupt:
+            clock.tick += c["daily_plan_minutes"] * 60
+        return result
+
+    def plan_with_cache(control):
+        token = h.daily_planning.set(control)
+        try:
+            with control:
+                return h.plan(cfg, now=now, only=only)
+        finally:
+            h.daily_planning.reset(token)
+
+    monkeypatch.setattr(h, "live_index", index)
+    first = hd.PlanningControl(cfg, hd.code_sha256())
+    with pytest.raises(hd.DailyDeferred, match="planning time limit reached"):
+        plan_with_cache(first)
+    assert first.saved > 0
+
+    interrupt = False
+    second = hd.PlanningControl(cfg, hd.code_sha256())
+    resumed = plan_with_cache(second)
+    assert second.reused > 0
+    assert resumed == fresh
 
 
 def test_game_start_during_hashing_keeps_partial_proof_off_disk(daily, monkeypatch):
