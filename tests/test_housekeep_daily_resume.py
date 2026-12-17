@@ -110,6 +110,32 @@ def test_resumed_plan_matches_fresh_actions_and_coverage(daily, monkeypatch):
     assert resumed == fresh
 
 
+def test_live_index_sizes_match_across_directory_batches(daily):
+    cfg, _ = daily
+    cfg["min_bytes"] = 3
+    live = cfg["root"] / "live"
+    for number in range(256):
+        (live / f"{number:03}.bin").touch()
+    (live / "store.ini").write_bytes(b"state")
+    tail = live / "tail.bin"
+    tail.write_bytes(b"tail")
+    expected = {3: [str(live / "first.bin"), str(live / "second.bin")], 4: [str(tail)]}
+
+    def index():
+        return {size: sorted(paths) for size, paths in h.live_index(cfg).items()}
+
+    assert index() == expected
+    for expected_reused in (0, 2):
+        control = hd.PlanningControl(cfg, hd.code_sha256())
+        token = h.daily_planning.set(control)
+        try:
+            with control:
+                assert index() == expected
+            assert control.reused == expected_reused
+        finally:
+            h.daily_planning.reset(token)
+
+
 def test_game_start_during_hashing_keeps_partial_proof_off_disk(daily, monkeypatch):
     cfg, clock = daily
     def games(names, **kwargs):

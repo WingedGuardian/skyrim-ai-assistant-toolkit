@@ -772,20 +772,38 @@ def live_index(cfg):
     state = {e.lower() for e in cfg["state_exts"]}
     control = daily_planning.get()
 
-    def files(directory, names):
-        rows = []
-        for name in names:
-            planning_checkpoint()
-            if os.path.splitext(name)[1].lower() in state:
-                continue
-            path = os.path.join(directory, name)
-            try:
-                size = os.path.getsize(path)
-            except OSError:
-                continue
-            if size >= cfg["min_bytes"]:
-                rows.append((size, name))
-        return rows
+    def directory_sizes(directory, names):
+        entries = None
+
+        def collect(batch):
+            nonlocal entries
+            if os.name == "nt" and batch and entries is None:
+                entries = {}
+                try:
+                    # Windows already supplies ordinary file sizes during enumeration.
+                    # Reuse that metadata across uncached batches in this directory.
+                    with os.scandir(directory) as listing:
+                        for entry in listing:
+                            planning_checkpoint()
+                            entries[entry.name] = entry
+                except OSError:
+                    pass  # Fall back to direct stats for entries we could not enumerate.
+            rows = []
+            for name in batch:
+                planning_checkpoint()
+                if os.path.splitext(name)[1].lower() in state:
+                    continue
+                entry = entries.get(name) if entries is not None else None
+                try:
+                    info = entry.stat() if entry is not None else os.stat(os.path.join(directory, name))
+                    size = info.st_size
+                except OSError:
+                    continue
+                if size >= cfg["min_bytes"]:
+                    rows.append((size, name))
+            return rows
+
+        return collect(names) if control is None else control.directory(Path(directory), names, collect)
 
     for r in cfg["live_roots"]:
         planning_checkpoint()
@@ -794,8 +812,7 @@ def live_index(cfg):
             continue
         for directory, _, names in os.walk(root):
             planning_checkpoint()
-            rows = files(directory, names) if control is None else control.directory(
-                Path(directory), names, lambda batch: files(directory, batch))
+            rows = directory_sizes(directory, names)
             listed = set(names)
             for size, name in rows:
                 planning_checkpoint()
