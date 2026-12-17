@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Housekeep gives daily planning its own time budget and resumes completed directory and hash work on later runs.
+  A budget or game-start pause keeps the previous complete plan. Apply verifies the current files and game status.
+- skyrim-winner and House Carl share the active runtime plugin order. Full and light runtime FormIDs resolve through
+  their respective slot tables. Skyrim VR installations with multiple official DLC masters can supply the observed
+  order through `SKYRIM_RUNTIME_ORDER`. Unsupported VR overlay slot assignments are reported explicitly.
+- cosave-info reports each SKSE plugin block and its chunks while retaining aggregate opcode counts. Named header
+  fields replace `headerFields`. Structural damage returns partial JSON with exit 1, even at high byte coverage.
+
 ## v4.5.1 — 2026-12-17
 
 - **mod-verify: check a mod package before you publish it.** `python tools/mod-verify.py verify <package.zip> --out
