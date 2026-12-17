@@ -1,0 +1,192 @@
+"""Daily planning, restart and apply controls on scratch files."""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from test_housekeep_rules import h, hd
+
+
+@pytest.fixture
+def daily(tmp_path, monkeypatch):
+    cfg = dict(h.DEFAULTS, root=tmp_path, live_roots=["live"], min_bytes=1)
+    cfg["approved_sha256"] = hd.code_sha256()
+    clock = SimpleNamespace(now=1_000, tick=0)
+    monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.tick))
+    monkeypatch.setattr(hd, "low_priority", lambda: None)
+    monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: [])
+    live = tmp_path / "live"
+    live.mkdir()
+    (live / "first.bin").write_bytes(b"one")
+    (live / "second.bin").write_bytes(b"two")
+    return cfg, clock
+
+
+def plan_doc():
+    return {"rows": {"plan: test": 1}, "actions": [{"bytes": 1}]}
+
+
+def test_budget_deferral_keeps_prior_outputs_and_resumes_inventory(daily, monkeypatch):
+    cfg, clock = daily
+    for kind in ("PLAN", "REVIEW", "SIZES"):
+        path = hd.f(cfg, kind)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("previous " + kind, encoding="utf-8")
+    applied = []
+    monkeypatch.setattr(h, "apply", lambda *a, **kw: applied.append(kw) or {"gib": 0, "failed": 0, "deferred": 0})
+    index = []
+    seen = []
+    original = h._archive_module()._retirement_hash
+
+    def hash_file(path, *args, **kwargs):
+        seen.append(path.name)
+        return original(path, *args, **kwargs)
+
+    def slow_plan(c):
+        index.append(h.live_index(c))
+        h.blake(c["root"] / "live/first.bin")
+        if len(index) == 1:
+            clock.tick += c["daily_plan_minutes"] * 60
+        h.blake(c["root"] / "live/second.bin")
+        return plan_doc()
+
+    monkeypatch.setattr(h._archive_module(), "_retirement_hash", hash_file)
+    monkeypatch.setattr(h, "plan", slow_plan)
+    assert "planning time limit reached" in hd.run(cfg)
+    assert not applied and seen == ["first.bin"]
+    assert h.daily_planning.get() is None
+    for kind in ("PLAN", "REVIEW", "SIZES"):
+        assert hd.f(cfg, kind).read_text(encoding="utf-8") == "previous " + kind
+    assert json.loads(hd.f(cfg, "STAMP").read_text())["outcome"] == "paused"
+
+    clock.now += cfg["daily_every_hours"] * 3600
+    assert "today's run" in hd.run(cfg)
+    assert seen == ["first.bin", "second.bin"]
+    assert index[0] == index[1]
+    assert len(applied) == 1 and applied[0]["deadline"] == clock.now + cfg["daily_minutes"] * 60
+    assert "reused 2" in hd.f(cfg, "LOG").read_text(encoding="utf-8")
+
+
+def test_game_start_during_hashing_keeps_partial_proof_off_disk(daily, monkeypatch):
+    cfg, clock = daily
+    def games(names, **kwargs):
+        return ["SkyrimVR.exe"] if clock.tick >= 11 else []
+
+    def interrupted_hash(path, deadline, chunk, *, checkpoint):
+        clock.tick = 11
+        checkpoint()
+        pytest.fail("hashing continued while the game was running")
+
+    monkeypatch.setattr(hd, "running_games", games)
+    monkeypatch.setattr(h._archive_module(), "_retirement_hash", interrupted_hash)
+    monkeypatch.setattr(h, "plan", lambda c: h.blake(c["root"] / "live/first.bin"))
+    assert "SkyrimVR.exe" in hd.run(cfg)
+    assert not hd.f(cfg, "PLAN").exists()
+    assert "inventory units saved 0" in hd.f(cfg, "LOG").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("probe_fails", [False, True])
+def test_game_or_probe_failure_between_plan_and_apply(daily, monkeypatch, probe_fails):
+    cfg, clock = daily
+
+    def plan(_cfg):
+        clock.tick += 1  # still within the probe interval, so apply must force a new probe
+        return plan_doc()
+
+    def games(names, **kwargs):
+        if not clock.tick:
+            return []
+        if probe_fails:
+            raise hd.GameProbeUnavailable("game status could not be checked")
+        return ["SkyrimVR.exe"]
+
+    monkeypatch.setattr(hd, "running_games", games)
+    monkeypatch.setattr(h, "plan", plan)
+    monkeypatch.setattr(h, "apply", lambda *a, **kw: pytest.fail("apply started"))
+    assert "apply deferred" in hd.run(cfg)
+    assert json.loads(hd.f(cfg, "PLAN").read_text()) == plan_doc()
+
+
+def test_finished_timestamp_controls_spacing_and_dry_run_does_not_write_stamp(daily, monkeypatch):
+    cfg, clock = daily
+    monkeypatch.setattr(h, "plan", lambda c: dict(plan_doc(), actions=[]))
+    hd.run(cfg, now=clock.now - 500)
+    stamp = hd.f(cfg, "STAMP")
+    before = stamp.read_bytes()
+    record = json.loads(before)
+    assert record["finished"] == clock.now and record["started"] == clock.now - 500
+    assert "ran" in hd.due(cfg, clock.now + cfg["daily_every_hours"] * 3600 - 1)
+    hd.run(cfg, dry=True)
+    assert stamp.read_bytes() == before
+
+
+def test_changed_file_or_config_does_not_reuse_obsolete_units(daily):
+    cfg, _ = daily
+    path = cfg["root"] / "live/first.bin"
+    sha = hd.code_sha256()
+    with hd.PlanningControl(cfg, sha) as progress:
+        assert progress.hash_file(path, lambda: "old") == "old"
+    path.write_bytes(b"new contents")
+    with hd.PlanningControl(cfg, sha) as progress:
+        assert progress.hash_file(path, lambda: "new") == "new"
+        assert progress.reused == 0
+    cfg["min_bytes"] += 1
+    with hd.PlanningControl(cfg, sha) as progress:
+        assert progress.hash_file(path, lambda: "fresh scope") == "fresh scope"
+        assert progress.reused == 0
+
+
+def test_pause_checks_again_before_recycling(daily, monkeypatch):
+    cfg, _ = daily
+    checked = []
+    window = []
+    monkeypatch.setattr(h, "Guard", lambda c: None)
+    monkeypatch.setattr(h, "check", lambda *a: checked.append(1) or "")
+    path = cfg["root"] / "fixture"
+    doc = {"actions": [{"class": "build", "path": str(path), "bytes": 1}]}
+
+    def pause(*, force=False):
+        window.append(force)
+        return "game started" if force else ""
+
+    result = h.apply(doc, cfg, summary=True, pause=pause, recycler=lambda *_: pytest.fail("recycle started"))
+    assert checked and any(window)
+    assert result == {"gib": 0, "failed": 0, "deferred": 1, "paused": "game started"}
+
+
+def test_archive_payload_left_when_game_starts_gets_a_receipt(daily, monkeypatch):
+    cfg, _ = daily
+    path = cfg["root"] / "archived-task"
+    target = str(path / "payload")
+    action = {"class": "archive", "path": str(path), "nas": str(cfg["root"] / "archive"), "bytes": 1}
+    monkeypatch.setattr(h, "Guard", lambda c: SimpleNamespace(tracked=set(), links=set()))
+    monkeypatch.setattr(h, "check", lambda *a: "")
+    monkeypatch.setattr(h, "archive_keeps", lambda *_: [])
+    archive = h._archive_module()
+    started = []
+
+    def archive_folder(*_args):
+        started.append(True)
+        return {"victims": [target], "zip": "verified.zip"}
+
+    monkeypatch.setattr(archive, "archive_folder", archive_folder)
+    monkeypatch.setattr(archive, "verify_source", lambda *a: None)
+    left = []
+    monkeypatch.setattr(archive, "note_leftovers", lambda p, rows: left.append((p, rows)))
+    result = h.apply({"actions": [action]}, cfg, summary=True,
+                     pause=lambda *, force=False: "game started" if force and started else "",
+                     recycler=lambda *_: pytest.fail("archive payload recycle started"))
+    assert result == {"gib": 0, "failed": 0, "deferred": 1, "paused": "game started"}
+    assert left == [(path, {target: "game started"})]
+
+
+def test_game_started_between_recheck_and_link_defers_the_write(daily, monkeypatch):
+    cfg, _ = daily
+    checked = []
+    monkeypatch.setattr(h, "Guard", lambda c: None)
+    monkeypatch.setattr(h, "check", lambda *a: checked.append(True) or "")
+    monkeypatch.setattr(h, "link", lambda *a: pytest.fail("link started while game was running"))
+    item = {"class": "link", "path": "fixture", "canonical": "original", "bytes": 1}
+    result = h.apply({"actions": [item]}, cfg, summary=True,
+                     pause=lambda *, force=False: "game started" if force and checked else "")
+    assert checked and result == {"gib": 0, "failed": 0, "deferred": 1, "paused": "game started"}

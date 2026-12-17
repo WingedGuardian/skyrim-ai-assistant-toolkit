@@ -56,6 +56,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextvars import ContextVar
 from urllib.parse import unquote
 from pathlib import Path
 import importlib.util
@@ -119,6 +120,7 @@ DEFAULTS = {
     # The daily run (tools/housekeep_daily.py) is started only by a Claude Code session, announced in it first.
     "daily_enabled": True,
     "daily_every_hours": 20,          # at most one run per this many hours
+    "daily_plan_minutes": 10,         # separate limit for the background inventory and plan
     "daily_minutes": 10,              # time box: no new action starts after this; the rest waits for the next run
     "pause_while_running": ["SkyrimVR.exe", "SkyrimSE.exe", "vrserver.exe", "vrcompositor.exe"],
     "min_bytes": 1048576,             # recreatable / link candidates below this are not worth a hash
@@ -158,6 +160,9 @@ def load_config(path: Path | None) -> dict:
     elif path:
         raise ValueError("config not found: {}".format(p))
     cfg["root"] = Path(cfg.get("root") or TOOLKIT_ROOT)
+    minutes = cfg["daily_plan_minutes"]
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or not math.isfinite(minutes) or minutes <= 0:
+        raise ValueError("daily_plan_minutes must be finite and positive")
     days = cfg["superseded_after_days"]
     if isinstance(days, bool) or not isinstance(days, (int, float)) or not math.isfinite(days) or days < 0:
         raise ValueError("superseded_after_days must be a finite nonnegative number")
@@ -182,9 +187,34 @@ def _key(p) -> str:
     return os.path.normcase(os.path.abspath(str(p)))
 
 
+# Scoped to the daily planning pass. Interactive planning and all apply-time proofs read fresh data.
+daily_planning = ContextVar("daily_planning", default=None)
+
+
+def planning_checkpoint():
+    control = daily_planning.get()
+    if control is not None:
+        control.check()
+
+
+def planning_phase(name):
+    control = daily_planning.get()
+    if control is not None:
+        control.phase(name)
+
+
+def planning_timeout(limit):
+    control = daily_planning.get()
+    return limit if control is None else min(limit, control.remaining())
+
+
 def blake(path, chunk=1 << 20) -> str:
     """A current content proof; never rewind a concurrent writer's timestamps."""
-    return _archive_module()._retirement_hash(Path(path), float('inf'), chunk)
+    control = daily_planning.get()
+    if control is None:
+        return _archive_module()._retirement_hash(Path(path), float('inf'), chunk)
+    return control.hash_file(Path(path), lambda: _archive_module()._retirement_hash(
+        Path(path), float('inf'), chunk, checkpoint=planning_checkpoint))
 
 
 
@@ -227,6 +257,7 @@ def newest_mtime(folder: Path) -> float:
         newest = folder.stat().st_mtime
         for dp, dirs, files in os.walk(folder, onerror=walk_error):
             for name in dirs + files:
+                planning_checkpoint()
                 newest = max(newest, os.stat(os.path.join(dp, name)).st_mtime)
         return newest
     except OSError:
@@ -261,9 +292,10 @@ def tracked_files(root: Path) -> set:
     is in a work tree -- dubious ownership, a broken index, a timeout, no runnable git -- instead of returning an empty
     set that switches the git-tracked protection off without a word (sweep 2026-10-25; X4 679bc4a)."""
     try:
-        out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, timeout=120,
+        out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, timeout=planning_timeout(120),
                              **NO_WINDOW)
     except (OSError, subprocess.SubprocessError) as e:
+        planning_checkpoint()
         if isinstance(e, OSError) and not _in_git_work_tree(root):
             return set()                         # no git, and no repository either: nothing here is tracked
         raise ProtectionUnavailable("git tracked-file protection unavailable ({}: {})".format(type(e).__name__, e)) from e
@@ -318,6 +350,7 @@ def evidence_links(cfg) -> set:
         views |= {re.sub(r"\\([!\"#$%&'()*+,./:;<=>?@\[\]^_`{|}~\\-])", r"\1", s) for s in tuple(views)}
         for view in views:
             for number, line in enumerate(view.splitlines(), 1):
+                planning_checkpoint()
                 for pattern, base in ((start_re, cfg["root"]), (doc_re, p.parent)):
                     if pattern is None:
                         continue
@@ -339,6 +372,7 @@ def evidence_links(cfg) -> set:
                         seen.add(identity)
                         ends = [i for i, ch in enumerate(tail) if ch.isspace() or ch in ")]\"'`<>|.,;:*"]
                         for end in ends + [len(tail)]:
+                            planning_checkpoint()
                             candidate = tail[:end]
                             if candidate:
                                 budget -= len(candidate)
@@ -435,6 +469,7 @@ def task_folders(cfg, held=None):
 
     def visit(folder: Path):
         for e in sorted(os.scandir(folder), key=lambda e: e.name):
+            planning_checkpoint()
             p = Path(e.path)
             try:
                 info = p.lstat()
@@ -533,6 +568,7 @@ def is_done(task: Path, idle_days: float, tokens: set, cwds: list, guard) -> str
     if any(c == k or c.startswith(k + os.sep) for c in cwds):
         return "a running rb job works here"
     for dp, dirs, files in os.walk(task):
+        planning_checkpoint()
         if ".git" in dirs or ".git" in files:
             return "a git repository"
         for f in files:
@@ -590,6 +626,7 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
             rows[row] = rows.get(row, 0) + n
 
     for t, days, from_root in cands:
+        planning_checkpoint()
         try:
             fp, wrote, read = archive_facts(t)
         except OSError as exc:
@@ -614,6 +651,7 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
     measured = total
     over = cfg["budget_gib"] and total > cfg["budget_gib"] * GIB
     for _, _, t, days, fp, idle, closed, from_root in info:
+        planning_checkpoint()
         if (t / KEEP_PIN).exists() and fp[1] >= cfg["pin_warn_gib"] * GIB:
             pins.append((t, fp[1]))
         # The budget lowers the bar for agent_output only; an archive_roots entry's own age is the user's number.
@@ -654,9 +692,11 @@ def walk_files(target: Path, strict=False):
         yield target
         return
     for dp, dirs, fn in os.walk(target, onerror=failed):
+        planning_checkpoint()
         if strict:
             os.stat(dp)
         for name in dirs + fn:
+            planning_checkpoint()
             p = Path(dp) / name
             if linked(p):
                 raise OSError("symbolic link or reparse point inside cleanup target: {}".format(p))
@@ -730,21 +770,38 @@ def live_index(cfg):
     snapshots of the live SkyrimNet memory database were byte-identical to it at plan time."""
     idx = {}
     state = {e.lower() for e in cfg["state_exts"]}
+    control = daily_planning.get()
+
+    def files(directory, names):
+        rows = []
+        for name in names:
+            planning_checkpoint()
+            if os.path.splitext(name)[1].lower() in state:
+                continue
+            path = os.path.join(directory, name)
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                continue
+            if size >= cfg["min_bytes"]:
+                rows.append((size, name))
+        return rows
+
     for r in cfg["live_roots"]:
+        planning_checkpoint()
         root = _abs(cfg, r)
         if not root.is_dir():
             continue
-        for dp, _, fn in os.walk(root):
-            for f in fn:
-                if os.path.splitext(f)[1].lower() in state:
-                    continue
-                p = os.path.join(dp, f)
-                try:
-                    s = os.path.getsize(p)
-                except OSError:
-                    continue
-                if s >= cfg["min_bytes"]:
-                    idx.setdefault(s, []).append(p)
+        for directory, _, names in os.walk(root):
+            planning_checkpoint()
+            rows = files(directory, names) if control is None else control.directory(
+                Path(directory), names, lambda batch: files(directory, batch))
+            listed = set(names)
+            for size, name in rows:
+                planning_checkpoint()
+                if name not in listed:
+                    raise ValueError("cached reference is outside the current directory listing")
+                idx.setdefault(size, []).append(os.path.join(directory, name))
     return idx
 
 
@@ -837,6 +894,7 @@ def manifest_references(cfg):
             if not plain_path(Path(dp)) or not all(plain_path(Path(dp) / name) for name in dirs):
                 raise ValueError("manifest directory is a link")
             for name in files:
+                planning_checkpoint()
                 path = Path(dp) / name
                 if not plain_path(path):
                     raise ValueError("manifest is a link")
@@ -974,12 +1032,14 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
     action of an unrequested class as kept, so the rows still sum to what was scanned."""
     cfg = dict(cfg, archive_root=str(_abs(cfg,cfg['archive_root'] or '.claude/archive')))
     now = time.time() if now is None else now
+    planning_phase("protection and evidence")
     guard = guard or Guard(cfg)
     actions, rows = [], {}
     unreadable_paths = []
     wants = (lambda *classes: True) if not only else (lambda *classes: bool(set(classes) & set(only)))
 
     def count(row, n):
+        planning_checkpoint()
         rows[row] = rows.get(row, 0) + n
 
     def act(action, row):
@@ -1004,6 +1064,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
             count(row, action["bytes"])
 
     # ---- agent output: recreatable, build, link
+    planning_phase("task inventory")
     held = []
     all_tasks = task_folders(cfg, held) if wants("derived", "recreatable", "build", "link", "archive") else []
     # ---- archive first: a folder going to the NAS whole is not also picked over file by file
@@ -1011,6 +1072,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
     plan_pins, agent_total = [], None
     archive_inventory = {}
     if cfg["archive_enabled"] and wants("archive"):
+        planning_phase("archive candidates")
         # A staging folder is never archived whole: the superseded rules decide it, and a rollback source stays.
         staged = [_real(_abs(cfg, r)) for r in cfg["staging_roots"]]
         archivable = [(t, s) for t, s in all_tasks
@@ -1027,6 +1089,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
                  if not any(_key(t) == k or _key(t).startswith(k + os.sep) for k in held_keys)]
     tasks = ([(t, s) for t, s in all_tasks if _key(t) not in archived]
              if wants("derived", "recreatable", "build", "link") else [])
+    planning_phase("live reference inventory")
     live = live_index(cfg) if tasks else {}
     live_hash = {}
     by_size = {}
@@ -1039,7 +1102,9 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
         else:
             by_size.setdefault(size, []).append((f, task, digest))
 
+    planning_phase("file candidates and content proofs")
     for task, state in tasks:
+        planning_checkpoint()
         for f in walk_files(task):
             if wants("superseded") and any(not staging_root_refusal(_abs(cfg, r), cfg) and
                                            _strictly_inside(_real(f), _real(_abs(cfg, r)))
@@ -1087,8 +1152,12 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
                 h = blake(f)
                 match = None
                 for lp in live[size]:
+                    planning_checkpoint()
                     if lp not in live_hash:
-                        live_hash[lp] = blake(lp)
+                        try:
+                            live_hash[lp] = blake(lp)
+                        except FileNotFoundError:
+                            continue  # a discovery hint can disappear before its bytes are checked
                     if live_hash[lp] == h:
                         match = lp
                         break
@@ -1128,6 +1197,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
                     "plan: duplicate -> hard link (bytes freed)")
 
     # ---- launch logs
+    planning_phase("launch logs, snapshots, archives and staging")
     for r in (cfg["launch_logs"] if wants("gzip", "launch") else []):
         root = _abs(cfg, r)
         if not root.is_dir():
@@ -1652,7 +1722,8 @@ def review_archives(cfg, guard=None):
     except (OSError, ValueError) as exc:
         return dict(state='partial',root=str(root),rows=[],held=[dict(path=str(root),reason=str(exc))])
     return _archive_module().review_archives(dict(cfg,archive_root=str(root)),
-                                             protect=lambda p:archive_protection(guard,p))
+                                             protect=lambda p:archive_protection(guard,p),
+                                             checkpoint=planning_checkpoint)
 
 
 _ARCHIVE_MODULE = None
@@ -1674,7 +1745,7 @@ def cleanup_code_sha256():
 
 
 def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = None, deadline: float | None = None,
-          summary: bool = False):
+          summary: bool = False, pause=None):
     """Do exactly the plan, re-checking each action. `deadline` (epoch): no new action starts after it; the rest is
     counted as deferred for the next run. summary=True returns {"gib", "failed", "deferred"} instead of an exit code.
     Archive payloads go to the bin in batches at the end of the class, not one shell call per folder."""
@@ -1682,10 +1753,21 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
         if cfg.get('approved_sha256') != cleanup_code_sha256():
             print('REFUSED: archive cleanup version has not been approved after first-output review: '+cleanup_code_sha256())
             return {'gib':0,'failed':1,'deferred':0} if summary else 1
+    pause_reason = ""
+
+    def paused(*, force=False):
+        nonlocal pause_reason
+        if pause is not None and not pause_reason:
+            pause_reason = pause(force=force)
+        return bool(pause_reason)
+
     now = time.time() if now is None else now
+    order = [c for c in CLASSES if not only or c in only]
+    if paused():
+        deferred = sum(a["class"] in order for a in plan_doc["actions"])
+        return {"gib": 0, "failed": 0, "deferred": deferred, "paused": pause_reason} if summary else 1
     guard = Guard(cfg)
     memo = _Memo()
-    order = [c for c in CLASSES if not only or c in only]
     recycle_deadline = None if deadline is None else time.monotonic() + (deadline - time.time())
     failed = deferred = 0
     totals = {}
@@ -1697,6 +1779,9 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
         archived = []                       # (action, record) awaiting the batched recycle of their payload
         for a in acts:
             if deadline is not None and time.time() > deadline:
+                deferred += 1
+                continue
+            if paused():
                 deferred += 1
                 continue
             try:
@@ -1711,6 +1796,9 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
                 print("  REFUSED  {:<11} {}  ({})".format(cls, a["path"], why))
                 failed += 1
                 continue
+            if paused(force=cls in ("link", "gzip")) or (deadline is not None and deadline < time.time()):
+                deferred += 1
+                continue
             try:
                 if cls == "link":
                     ck = _key(a["canonical"])
@@ -1724,6 +1812,9 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
                     ha = _archive_module()
                     k = _key(a["path"]) + os.sep
                     extra = [x for x in guard.tracked | guard.links if x.startswith(k)] + archive_keeps(Path(a["path"]), guard)
+                    if paused(force=True) or (deadline is not None and deadline < time.time()):
+                        deferred += 1
+                        continue
                     archived.append((a, ha.archive_folder(Path(a["path"]), Path(a["nas"]), None, extra)))
                 else:
                     to_recycle.append(a)
@@ -1736,6 +1827,10 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
             ha = _archive_module()
             ready_archives = []
             for a, rec in archived:
+                if paused():
+                    ha.note_leftovers(Path(a["path"]), {str(v): pause_reason for v in rec["victims"]})
+                    deferred += 1
+                    continue
                 try:
                     ha.verify_source(Path(a['path']), rec)
                     ready_archives.append((a, rec))
@@ -1751,20 +1846,28 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
             # grace still caps a stalled Shell (4.4.0 release review and its fix round).
             payload_deadline = None if recycle_deadline is None else recycle_deadline + ARCHIVE_PAYLOAD_GRACE_S
             for i in range(0, len(victims), RECYCLE_BATCH):
+                if paused(force=True):
+                    break
                 res.update(_recycle_batch(recycler, victims[i:i + RECYCLE_BATCH], payload_deadline))
             for a, rec in archived:
-                left = {v: res.get(str(v), "no result reported") for v in rec["victims"]}
+                left = {v: res.get(str(v), pause_reason or "no result reported") for v in rec["victims"]}
                 left = {str(v): e for v, e in left.items() if e}
                 if left:
                     ha.note_leftovers(Path(a["path"]), left)
                     print("  PARTIAL  {:<11} {}  ({} item(s) not confirmed recycled: {}; zip is complete: {})".format(
                         cls, a["path"], len(left), next(iter(left.values())), rec["zip"]))
-                    failed += 1
+                    if pause_reason and all(reason == pause_reason for reason in left.values()):
+                        deferred += 1
+                    else:
+                        failed += 1
                 else:
                     done += a["bytes"]
         if to_recycle:
             ready = []
             for a in to_recycle:
+                if paused():
+                    deferred += 1
+                    continue
                 try:
                     if a['class'] == 'gzip':
                         d = hashlib.blake2b(digest_size=16)
@@ -1790,8 +1893,13 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
             paths = [a["path"] for a in to_recycle]
             res = {}
             for i in range(0, len(paths), RECYCLE_BATCH):
+                if paused(force=True):
+                    break
                 res.update(_recycle_batch(recycler, paths[i:i + RECYCLE_BATCH], recycle_deadline))
             for a in to_recycle:
+                if pause_reason and a["path"] not in res:
+                    deferred += 1
+                    continue
                 err = res.get(a["path"], "no result reported")
                 if err:
                     print("  FAILED   {:<11} {}  (Recycle Bin: {})".format(cls, a["path"], err))
@@ -1800,10 +1908,13 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
                     done += a["bytes"]
         totals[cls] = done
         print("  {:<11} {:>4} action(s), {:.2f} GiB done".format(cls, len(acts), done / GIB))
-    print("applied: {:.2f} GiB; {} refused/failed; {} deferred (deadline)".format(
-        sum(totals.values()) / GIB, failed, deferred))
+    print("applied: {:.2f} GiB; {} refused/failed; {} deferred ({})".format(
+        sum(totals.values()) / GIB, failed, deferred, pause_reason or "deadline"))
     if summary:
-        return {"gib": sum(totals.values()) / GIB, "failed": failed, "deferred": deferred}
+        result = {"gib": sum(totals.values()) / GIB, "failed": failed, "deferred": deferred}
+        if pause_reason:
+            result["paused"] = pause_reason
+        return result
     return 1 if failed else 0
 
 
