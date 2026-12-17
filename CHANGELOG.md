@@ -1,6 +1,6 @@
 # Changelog
 
-## v4.5.1 — unreleased
+## v4.5.1 — 2026-12-17
 
 - **mod-verify: check a mod package before you publish it.** `python tools/mod-verify.py verify <package.zip> --out
   DIR --target se|ae|vr|le` runs CodeHair (CageTV, MIT; 55 rules) on the built package and writes `report.md` and
@@ -18,8 +18,9 @@
   after a timeout; a file of hashes (a manifest or checksum list) is not reported as a credential; a compiled script
   Champollion cannot decompile is compared with its source through Champollion's assembly listing instead of
   being skipped.
-- CodeHair keeps its temporary output outside the staged package. The LE checks accept its BSA and plugin
-  header formats. Optional-dependency reports account for distinct installer variants with the same plugin name.
+- CodeHair keeps its temporary output outside the staged package. It recognizes LE BSA archives and applies the
+  SE plugin-header minimum only to SE-family targets. Optional-dependency reports account for installer variants
+  with the same plugin name.
 - The save vault reads additional save folders from the paths file and reports malformed entries. Rerunning
   setup preserves those folders. A stale
   heartbeat from a watcher that still owns the vault is reported as stalled. The save sentinel reports its
