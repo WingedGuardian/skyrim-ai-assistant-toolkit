@@ -201,13 +201,13 @@ def test_redirected_default_destinations_are_checked(fake, tmp_path, monkeypatch
     assert not _FakePopen.calls and not out.exists()
 
 
-@pytest.mark.parametrize("path", ["tmp", "tmp/codehair-mif-cache"])
-def test_package_cannot_be_the_temporary_directory(fake, tmp_path, capsys, path):
+@pytest.mark.parametrize("path", ["tmp", "tmp/codehair-mif-cache", "tmp/codehair-mif-cache/bsa"])
+def test_package_cannot_be_in_the_temporary_directory(fake, tmp_path, capsys, path):
     out = tmp_path / "out"
     pkg = _pkg(out, path)
 
     assert fake.main(["verify", str(pkg), "--target", "se", "--out", str(out)]) == 2
-    assert "would write into the package" in capsys.readouterr().err
+    assert "is in the temporary directory" in capsys.readouterr().err
     assert not _FakePopen.calls
     assert sorted(p.name for p in pkg.iterdir()) == ["README.txt"]
 
