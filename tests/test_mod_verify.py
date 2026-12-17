@@ -264,10 +264,11 @@ def test_a_package_in_a_data_folder_is_refused(tmp_path, where):
 
 
 def test_an_out_folder_in_data_is_refused(tmp_path):
-    # Isolate the cache directory check from both independent report path checks.
+    # The error names --out even when report paths are disabled and the scratch paths would also be refused.
     r = _run(MV, "verify", _pkg(tmp_path), "--out", tmp_path / "Data" / "reports", "--target", "se",
              "--json", "-", "--markdown", "-")
-    assert r.returncode == 2 and "folder named Data" in r.stderr, r.stdout + r.stderr
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "--out " in r.stderr and "folder named Data" in r.stderr, r.stderr
     assert not (tmp_path / "Data").exists()
 
 
