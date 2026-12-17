@@ -119,13 +119,16 @@ def test_live_index_sizes_match_across_directory_batches(daily):
     (live / "store.ini").write_bytes(b"state")
     tail = live / "tail.bin"
     tail.write_bytes(b"tail")
-    expected = {3: [str(live / "first.bin"), str(live / "second.bin")], 4: [str(tail)]}
+    nested = live / "nested" / "sample.bin"
+    nested.parent.mkdir()
+    nested.write_bytes(b"nested")
+    expected = {3: [str(live / "first.bin"), str(live / "second.bin")], 4: [str(tail)], 6: [str(nested)]}
 
     def index():
         return {size: sorted(paths) for size, paths in h.live_index(cfg).items()}
 
     assert index() == expected
-    for expected_reused in (0, 2):
+    for expected_reused in (0, 3):
         control = hd.PlanningControl(cfg, hd.code_sha256())
         token = h.daily_planning.set(control)
         try:
@@ -134,6 +137,19 @@ def test_live_index_sizes_match_across_directory_batches(daily):
             assert control.reused == expected_reused
         finally:
             h.daily_planning.reset(token)
+
+
+def test_live_index_excludes_symlinked_subdirectories(daily):
+    cfg, _ = daily
+    outside = cfg["root"] / "outside"
+    outside.mkdir()
+    (outside / "outside.bin").write_bytes(b"hidden")
+    link = cfg["root"] / "live" / "alias"
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"could not create a directory symlink: {exc}")
+    assert set(h.live_index(cfg)) == {3}
 
 
 def test_game_start_during_hashing_keeps_partial_proof_off_disk(daily, monkeypatch):

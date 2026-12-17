@@ -762,6 +762,34 @@ def protected_inside(guard, folder: Path, cls: str = "") -> str:
 
 # --------------------------------------------------------------------------- planning
 
+def _live_directory_entries(root):
+    """Walk reference directories once, retaining the file metadata supplied by the OS."""
+    root = os.fspath(root)
+    pending = [root]
+    while pending:
+        planning_checkpoint()
+        directory = pending.pop()
+        if directory != root and os.path.islink(directory):
+            continue  # As with os.walk, skip symlinked subdirectories.
+        children, files = [], {}
+        try:
+            with os.scandir(directory) as listing:
+                for entry in listing:
+                    planning_checkpoint()
+                    try:
+                        is_dir = entry.is_dir()
+                    except OSError:
+                        is_dir = False
+                    if is_dir:
+                        children.append(entry.path)
+                    else:
+                        files[entry.name] = entry
+        except OSError:
+            continue  # An unreadable reference directory supplies no hints.
+        pending.extend(reversed(children))
+        yield directory, files
+
+
 def live_index(cfg):
     """{size: [paths]} of every CONTENT file under the live roots at or above min_bytes -- stat only, hashed lazily.
 
@@ -772,51 +800,32 @@ def live_index(cfg):
     state = {e.lower() for e in cfg["state_exts"]}
     control = daily_planning.get()
 
-    def directory_sizes(directory, names):
-        entries = None
-
-        def collect(batch):
-            nonlocal entries
-            if os.name == "nt" and batch and entries is None:
-                entries = {}
-                try:
-                    # Windows already supplies ordinary file sizes during enumeration.
-                    # Reuse that metadata across uncached batches in this directory.
-                    with os.scandir(directory) as listing:
-                        for entry in listing:
-                            planning_checkpoint()
-                            entries[entry.name] = entry
-                except OSError:
-                    pass  # Fall back to direct stats for entries we could not enumerate.
-            rows = []
-            for name in batch:
-                planning_checkpoint()
-                if os.path.splitext(name)[1].lower() in state:
-                    continue
-                entry = entries.get(name) if entries is not None else None
-                try:
-                    info = entry.stat() if entry is not None else os.stat(os.path.join(directory, name))
-                    size = info.st_size
-                except OSError:
-                    continue
-                if size >= cfg["min_bytes"]:
-                    rows.append((size, name))
-            return rows
-
-        return collect(names) if control is None else control.directory(Path(directory), names, collect)
+    def files(entries, names):
+        rows = []
+        for name in names:
+            planning_checkpoint()
+            if os.path.splitext(name)[1].lower() in state:
+                continue
+            try:
+                size = entries[name].stat().st_size
+            except OSError:
+                continue
+            if size >= cfg["min_bytes"]:
+                rows.append((size, name))
+        return rows
 
     for r in cfg["live_roots"]:
         planning_checkpoint()
         root = _abs(cfg, r)
         if not root.is_dir():
             continue
-        for directory, _, names in os.walk(root):
+        for directory, entries in _live_directory_entries(root):
             planning_checkpoint()
-            rows = directory_sizes(directory, names)
-            listed = set(names)
+            rows = files(entries, entries) if control is None else control.directory(
+                Path(directory), entries, lambda batch: files(entries, batch))
             for size, name in rows:
                 planning_checkpoint()
-                if name not in listed:
+                if name not in entries:
                     raise ValueError("cached reference is outside the current directory listing")
                 idx.setdefault(size, []).append(os.path.join(directory, name))
     return idx
