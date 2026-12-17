@@ -902,8 +902,8 @@ PATHS_BAD=""
 # The guard's OWN reader (tools/skyguard/paths.py), run on the files as data -- never by sourcing them -- so what
 # setup checks is what the guard will read. Output is UTF-8 bytes, whatever the console's code page.
 #   skypaths notice   the session-start notice for this install, verbatim (paths.legacy_notice), or nothing
-#   skypaths readback the six values the guard reads from <root>/skyrim-paths.env, one per line (exit 3: malformed)
-#   skypaths save-dirs / save-dirs-root   the vault's configured extra save-folder assignments, one per line
+#   skypaths readback verifies the extra save folders from stdin and prints the six guard values (exit 3: mismatch)
+#   skypaths save-dirs   the vault's configured extra save-folder assignments, one per line
 #   skypaths legacy   each protected folder the 3.x file still ADDS over the root file, as KEY=value (the reader's
 #                     own union, read_install); nothing printed = it adds nothing. A first line "BROKEN<TAB><text>"
 #                     = the reader cannot read it, or a protected folder in it (paths.LEGACY_BROKEN)
@@ -918,14 +918,22 @@ if mode == "notice":
     lines = [x for x in [paths.legacy_notice(root)] if x]
 elif mode == "readback":
     cfg = paths.read_config(os.path.join(root, paths.PATHS_FILE), {})
-    if cfg.malformed:
+    saved = "\n".join(filter(None, cfg.file.get(paths.SAVE_DIRS_KEY, ()))) + "\n"
+    if cfg.malformed or cfg.invalid_save_dirs or saved.encode("utf-8") != sys.stdin.buffer.read():
         sys.exit(3)
     for k in ("SKYRIM_GAME_ROOT", "SKYRIM_CONFIG_DIR", "SKYRIM_LOADORDER_DIR", "SKYRIM_MO2_MODS",
               "SKYRIM_MO2_OVERWRITE", "SKYGUARD_PYTHON"):
         lines.append((cfg.file.get(k) or ("",))[0])
-elif mode in ("save-dirs", "save-dirs-root"):
+elif mode == "save-dirs":
     current, legacy = paths.install_files(root)
-    cfg = paths.read_config(legacy if mode == "save-dirs" and not current.is_file() else current, {})
+    if current.is_file():
+        cfg = paths.read_config(current, {})
+    else:
+        try:
+            cfg = paths.read_config(legacy, {})
+        except (OSError, UnicodeError):
+            # Setup can create the root file. The legacy-file review below keeps the old file and warns.
+            sys.exit(0)
     if cfg.invalid_save_dirs:
         sys.exit(3)
     lines = [value for value in cfg.file.get(paths.SAVE_DIRS_KEY, ()) if value]
@@ -1104,13 +1112,11 @@ else
                 "${SKYRIM_MO2_MODS:-}" "${SKYRIM_MO2_OVERWRITE:-}" "${SKYGUARD_PYTHON:-}" )
     # ...and what the GUARD reads (its own parser, UTF-8). Sourcing alone passed a file of cp437 bytes that the
     # guard cannot decode, which makes it refuse every command (T7 review C1). No Python = no hook runs anyway.
-    _guard="$_want"; _grc=0; _saved=""; _src=0
+    _guard="$_want"; _grc=0
     if [ -n "$PY_FOUND" ]; then
-        _guard=$(skypaths readback 2>/dev/null) && _grc=0 || _grc=$?
-        _saved=$(skypaths save-dirs-root 2>/dev/null) || _src=$?
+        _guard=$(skypaths readback 2>/dev/null <<< "$_save_dirs") && _grc=0 || _grc=$?
     fi
-    if [ "$_want" = "$_got" ] && [ "$_grc" = 0 ] && [ "$_want" = "$_guard" ] \
-            && [ "$_src" = 0 ] && [ "$_saved" = "$_save_dirs" ]; then
+    if [ "$_want" = "$_got" ] && [ "$_grc" = 0 ] && [ "$_want" = "$_guard" ]; then
         echo "  Wrote: skyrim-paths.env"
         retire_3x_paths
         # Carried once. It is in skyrim-paths.env now, as what this run found; left in place, an old profile that still

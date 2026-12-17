@@ -8582,7 +8582,7 @@ _T7F = [
      '"[Environment]::GetFolderPath(\'MyDocuments\')"',
      _T7S + "test_a_non_ascii_documents_folder_reaches_the_paths_file_as_utf8", "t7f-documents-probe-utf8"),
     # ... and the paths file is read back with the guard's own reader
-    ("setup.sh", '        _guard=$(skypaths readback 2>/dev/null) && _grc=0 || _grc=$?', "        :",
+    ("setup.sh", '        _guard=$(skypaths readback 2>/dev/null <<< "$_save_dirs") && _grc=0 || _grc=$?', "        :",
      _T7S + "test_a_paths_file_the_guard_cannot_read_is_a_loud_failure", "t7f-readback-with-the-guards-reader"),
     ("setup.sh", 'if [ -n "$PATHS_BAD" ]; then', "if false; then",
      _T7S + "test_a_paths_file_the_guard_cannot_read_is_a_loud_failure", "t7f-unreadable-paths-file-is-exit-1"),
