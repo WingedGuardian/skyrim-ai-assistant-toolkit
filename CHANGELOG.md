@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v4.6.0 — unreleased
 
 - Housekeep gives daily planning its own time budget and resumes completed directory and hash work on later runs.
   A budget or game-start pause keeps the previous complete plan. Apply verifies the current files and game status.
@@ -9,6 +9,7 @@
   order through `SKYRIM_RUNTIME_ORDER`. Unsupported VR overlay slot assignments are reported explicitly.
 - cosave-info reports each SKSE plugin block and its chunks while retaining aggregate opcode counts. Named header
   fields replace `headerFields`. Structural damage returns partial JSON with exit 1, even at high byte coverage.
+- Shared preservation core pinned to 931628c (unchanged).
 
 ## v4.5.1 — 2026-12-17
 
