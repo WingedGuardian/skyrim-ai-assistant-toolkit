@@ -56,6 +56,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from contextvars import ContextVar
 from urllib.parse import unquote
 from pathlib import Path
@@ -1696,18 +1697,33 @@ def link(action, canonical_links=1):
     _set_readonly(canon)                                          # one attribute, shared by every link
 
 
+def gzip_digest(path: Path, size: int) -> str:
+    if not plain_path(path) or not path.is_file():
+        raise OSError("gzip replacement is not a plain file")
+    digest = hashlib.blake2b(digest_size=16)
+    try:
+        with gzip.open(path, "rb") as stream:
+            while block := stream.read(min(1 << 20, size + 1)):
+                size -= len(block)
+                if size < 0:
+                    return ""  # longer than the planned original
+                digest.update(block)
+    except (EOFError, zlib.error) as exc:
+        raise OSError("gzip replacement could not be decoded") from exc
+    return digest.hexdigest()
+
+
 def compress(action) -> Path:
     src = Path(action["path"])
     gz = src.with_name(src.name + ".gz")
-    if gz.exists():
-        raise OSError("{} already exists".format(gz.name))
-    with open(src, "rb") as fi, gzip.open(gz, "wb", compresslevel=6) as fo:
+    if os.path.lexists(gz):
+        # A paused run may already have verified this sibling. Leave it untouched.
+        if gzip_digest(gz, action["bytes"]) == action["hash"] == blake(src):
+            return gz
+        raise OSError("{} already exists with different contents".format(gz.name))
+    with open(src, "rb") as fi, gzip.open(gz, "xb", compresslevel=6) as fo:
         shutil.copyfileobj(fi, fo, 1 << 20)
-    d = hashlib.blake2b(digest_size=16)
-    with gzip.open(gz, "rb") as f:
-        for b in iter(lambda: f.read(1 << 20), b""):
-            d.update(b)
-    if d.hexdigest() != action["hash"] or blake(src) != action["hash"]:
+    if gzip_digest(gz, action["bytes"]) != action["hash"] or blake(src) != action["hash"]:
         recycle([gz])                                             # our own bad output -- still the bin, never a delete
         raise OSError("gzip round trip does not reproduce the original")
     st = src.stat()
@@ -1768,6 +1784,12 @@ def _archive_module():
 
 def cleanup_code_sha256():
     return _daily_module().code_sha256()
+
+
+def report_archive_leftovers(archive, action, record, left) -> None:
+    print("  PARTIAL  archive     {}  ({} item(s) still need review: {}; verified zip: {})".format(
+        action["path"], len(left), next(iter(left.values())), record["zip"]))
+    archive.note_leftovers(Path(action["path"]), left)
 
 
 def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = None, deadline: float | None = None,
@@ -1854,8 +1876,12 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
             ready_archives = []
             for a, rec in archived:
                 if paused():
-                    ha.note_leftovers(Path(a["path"]), {str(v): pause_reason for v in rec["victims"]})
-                    deferred += 1
+                    left = {str(v): pause_reason for v in rec["victims"]}
+                    if left:
+                        report_archive_leftovers(ha, a, rec, left)
+                        failed += 1
+                    else:
+                        done += a["bytes"]
                     continue
                 try:
                     ha.verify_source(Path(a['path']), rec)
@@ -1879,13 +1905,8 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
                 left = {v: res.get(str(v), pause_reason or "no result reported") for v in rec["victims"]}
                 left = {str(v): e for v, e in left.items() if e}
                 if left:
-                    ha.note_leftovers(Path(a["path"]), left)
-                    print("  PARTIAL  {:<11} {}  ({} item(s) not confirmed recycled: {}; zip is complete: {})".format(
-                        cls, a["path"], len(left), next(iter(left.values())), rec["zip"]))
-                    if pause_reason and all(reason == pause_reason for reason in left.values()):
-                        deferred += 1
-                    else:
-                        failed += 1
+                    report_archive_leftovers(ha, a, rec, left)
+                    failed += 1
                 else:
                     done += a["bytes"]
         if to_recycle:
@@ -1896,11 +1917,10 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
                     continue
                 try:
                     if a['class'] == 'gzip':
-                        d = hashlib.blake2b(digest_size=16)
-                        with gzip.open(a['path']+'.gz', 'rb') as stream:
-                            for block in iter(lambda:stream.read(1<<20), b''):
-                                d.update(block)
-                        why = '' if blake(Path(a['path'])) == a['hash'] == d.hexdigest() else 'gzip replacement/source changed'
+                        src = Path(a['path'])
+                        compressed = src.with_name(src.name + '.gz')
+                        why = ('' if blake(src) == a['hash'] == gzip_digest(compressed, a['bytes'])
+                               else 'gzip replacement/source changed')
                     else:
                         why = check(a, cfg, guard, time.time(), _Memo())
                     if a['class'] == 'snapshot' and any(

@@ -1,4 +1,5 @@
 """Daily planning, restart and apply controls on scratch files."""
+import gzip
 import json
 from types import SimpleNamespace
 
@@ -174,9 +175,12 @@ def test_game_start_during_hashing_keeps_partial_proof_off_disk(daily, monkeypat
 def test_game_or_probe_failure_between_plan_and_apply(daily, monkeypatch, probe_fails):
     cfg, clock = daily
 
-    def plan(_cfg):
-        clock.tick += 1  # still within the probe interval, so apply must force a new probe
-        return plan_doc()
+    write = hd.atomic_text
+
+    def publish(path, text):
+        write(path, text)
+        if path == hd.f(cfg, "PLAN"):
+            clock.tick += 1  # within the probe interval, but the game starts after the new plan
 
     def games(names, **kwargs):
         if not clock.tick:
@@ -186,10 +190,28 @@ def test_game_or_probe_failure_between_plan_and_apply(daily, monkeypatch, probe_
         return ["SkyrimVR.exe"]
 
     monkeypatch.setattr(hd, "running_games", games)
-    monkeypatch.setattr(h, "plan", plan)
+    monkeypatch.setattr(hd, "atomic_text", publish)
+    monkeypatch.setattr(h, "plan", lambda _cfg: plan_doc())
     monkeypatch.setattr(h, "apply", lambda *a, **kw: pytest.fail("apply started"))
     assert "apply deferred" in hd.run(cfg)
     assert json.loads(hd.f(cfg, "PLAN").read_text()) == plan_doc()
+
+
+def test_game_starts_while_rendering_plan_and_previous_plan_is_retained(daily, monkeypatch):
+    cfg, clock = daily
+    path = hd.f(cfg, "PLAN")
+    path.parent.mkdir(parents=True)
+    path.write_text("previous plan", encoding="utf-8")
+
+    def render(*args):
+        clock.tick += 1
+
+    monkeypatch.setattr(h, "plan", lambda _cfg: plan_doc())
+    monkeypatch.setattr(h, "print_rows", render)
+    monkeypatch.setattr(h, "apply", lambda *a, **kw: pytest.fail("apply started"))
+    monkeypatch.setattr(hd, "running_games", lambda *a, **kw: ["SkyrimVR.exe"] if clock.tick else [])
+    assert "previous plan retained" in hd.run(cfg)
+    assert path.read_text(encoding="utf-8") == "previous plan"
 
 
 def test_finished_timestamp_controls_spacing_and_dry_run_does_not_write_stamp(daily, monkeypatch):
@@ -239,7 +261,8 @@ def test_pause_checks_again_before_recycling(daily, monkeypatch):
     assert result == {"gib": 0, "failed": 0, "deferred": 1, "paused": "game started"}
 
 
-def test_archive_payload_left_when_game_starts_gets_a_receipt(daily, monkeypatch):
+@pytest.mark.parametrize("cached_pause", [False, True])
+def test_archive_payload_left_when_game_starts_gets_a_receipt(daily, monkeypatch, capsys, cached_pause):
     cfg, _ = daily
     path = cfg["root"] / "archived-task"
     target = str(path / "payload")
@@ -259,10 +282,34 @@ def test_archive_payload_left_when_game_starts_gets_a_receipt(daily, monkeypatch
     left = []
     monkeypatch.setattr(archive, "note_leftovers", lambda p, rows: left.append((p, rows)))
     result = h.apply({"actions": [action]}, cfg, summary=True,
-                     pause=lambda *, force=False: "game started" if force and started else "",
+                     pause=lambda *, force=False: "game started" if (force or cached_pause) and started else "",
                      recycler=lambda *_: pytest.fail("archive payload recycle started"))
-    assert result == {"gib": 0, "failed": 0, "deferred": 1, "paused": "game started"}
+    assert result == {"gib": 0, "failed": 1, "deferred": 0, "paused": "game started"}
     assert left == [(path, {target: "game started"})]
+    assert "still need review" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("change_replacement", [False, True])
+def test_paused_gzip_reuses_only_a_verified_replacement(daily, monkeypatch, change_replacement):
+    cfg, _ = daily
+    source = cfg["root"] / "launch.log"
+    source.write_bytes(b"original log")
+    zipped = source.with_suffix(".log.gz")
+    action = {"class": "gzip", "path": str(source), "bytes": source.stat().st_size, "hash": h.blake(source)}
+    doc = {"actions": [action]}
+    monkeypatch.setattr(h, "Guard", lambda c: SimpleNamespace(why_protected=lambda path: ""))
+    first = h.apply(doc, cfg, summary=True, pause=lambda **kw: "game started" if zipped.exists() else "",
+                    recycler=lambda *_: pytest.fail("original was recycled during pause"))
+    assert first["deferred"] == 1
+    assert source.exists() and gzip.decompress(zipped.read_bytes()) == source.read_bytes()
+    if change_replacement:
+        zipped.write_bytes(gzip.compress(b"other log"))
+    prior = zipped.read_bytes()
+    recycled = []
+    retry = h.apply(doc, cfg, summary=True, recycler=lambda paths: recycled.extend(paths) or {str(source): ""})
+    assert zipped.read_bytes() == prior
+    assert retry["failed"] == int(change_replacement)
+    assert recycled == ([] if change_replacement else [str(source)])
 
 
 def test_game_started_between_recheck_and_link_defers_the_write(daily, monkeypatch):

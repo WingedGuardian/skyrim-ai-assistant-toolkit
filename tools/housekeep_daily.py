@@ -355,7 +355,7 @@ def run(cfg, dry=False, now=None) -> str:
                     housekeep.print_coverage(complete)
                     housekeep.print_rows(complete["rows"], "plan", complete["actions"])
                     encoded = json.dumps(complete, indent=1)
-                    control.check()
+                    control.check(force=True)
                     atomic_text(f(cfg, "PLAN"), encoded)
                     doc = complete
                     control.finish()
@@ -383,7 +383,7 @@ def run(cfg, dry=False, now=None) -> str:
             summary = "today's run ({}): {:.2f} GiB done; {} refused/failed; {} left for the next run".format(
                 stamp, done["gib"], done["failed"], done["deferred"])
             if done.get("paused"):
-                summary += " (apply deferred because {})".format(done["paused"])
+                summary += " (apply paused because {})".format(done["paused"])
         outcome = "paused" if done and done.get("paused") else "completed"
     except DailyDeferred as exc:
         outcome = "paused"

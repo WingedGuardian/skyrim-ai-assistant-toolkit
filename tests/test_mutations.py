@@ -1882,7 +1882,7 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
           ("state-file-as-reference", "            if os.path.splitext(name)[1].lower() in state:",
            "            if False:", "test_a_snapshot_of_a_live_database_is_not_recreatable_but_still_deduplicated"),
           # A gzip that does not reproduce the log still sends the original to the bin.
-          ("gzip-no-round-trip", '    if d.hexdigest() != action["hash"] or ', "    if False or ",
+          ("gzip-no-round-trip", '    if gzip_digest(gz, action["bytes"]) != action["hash"] or ', "    if False or ",
            "test_a_gzip_that_does_not_round_trip_keeps_the_original"),
           # Review L3 LOW-3 / L2 LOW-7: the retired guard-store batches reach the bin, and only settled ones do.
           ("retired-never-swept",
