@@ -8,6 +8,8 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 from conftest import REPO
 
 
@@ -16,6 +18,71 @@ def _gate():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def test_exact_pass_reuse_preserves_always_checks(tmp_path, monkeypatch):
+    gate = _gate()
+    monkeypatch.setattr(gate, "REPO", tmp_path)
+    spec = tmp_path / ".github" / "ci-leg.json"
+    spec.parent.mkdir()
+    spec.write_text('{"collected_floor":1,"parts":{"mutations":{"collected_floor":1}}}', encoding="utf-8")
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    always = "tests/test_no_real_install_path.py"
+    selected = "tests/test_selected.py"
+    for name in (always, selected):
+        (tmp_path / name).touch()
+    monkeypatch.setattr(gate, "SENTINELS", [always, selected])
+    monkeypatch.setattr(gate, "_git", lambda *args: selected if args[0] == "ls-files" else args[-1])
+    monkeypatch.setattr(gate, "base_readable", lambda base: True)
+    monkeypatch.setattr(gate, "changed_files", lambda base: [])
+    state = {"head": "commit-1", "status": "", "toolchain": ["python-1"], "result": "ok"}
+    monkeypatch.setattr(gate, "checkout_state", lambda: (state["head"], state["status"]))
+    monkeypatch.setattr(gate, "preflight", lambda py: state["toolchain"])
+    checks, runs = [], []
+
+    def step(self, name, *args, **kwargs):
+        checks.append(name)
+        (tmp_path / ".pytest_cache").mkdir(exist_ok=True)
+        if state["result"] == "always-failure":
+            self.failed.append(name)
+
+    def parallel(self, steps, workers):
+        runs.append([row[0] for row in steps])
+        if state["result"] == "interrupted":
+            raise KeyboardInterrupt
+        if state["result"] == "test-failure":
+            self.failed.append(selected)
+        if state["result"] == "dirty-after":
+            state["status"] = "?? new.py"
+
+    monkeypatch.setattr(gate.Gate, "step", step)
+    monkeypatch.setattr(gate.Gate, "parallel", parallel)
+    assert gate.main(["--base", "base-1"]) == 0
+    cold_checks = checks.copy()
+    assert gate.main(["--base", "base-1"]) == 0
+    assert runs == [[always, selected], [always]]
+    assert len(cold_checks) == 4 and checks == cold_checks * 2
+
+    for change in ({"head": "commit-2"}, {"toolchain": ["python-2"]}, {"status": "?? stray.py"}):
+        state.update(change)
+        assert gate.main(["--base", "base-1"]) == 0
+        assert runs[-1] == [always, selected]
+    state["status"] = ""
+    for args in (["--base", "base-1"], ["--base", "base-2"], ["--base", "base-2", "--no-reuse"]):
+        assert gate.main(args) == 0
+        assert runs[-1] == [always, selected]
+
+    for result in ("always-failure", "test-failure", "interrupted", "dirty-after"):
+        state["result"] = result
+        if result == "interrupted":
+            with pytest.raises(KeyboardInterrupt):
+                gate.main(["--base", "base-2", "--no-reuse"])
+        else:
+            assert gate.main(["--base", "base-2", "--no-reuse"]) == 1
+        state.update(result="ok", status="")
+        assert gate.main(["--base", "base-2"]) == 0
+        assert runs[-1] == [always, selected]
 
 
 def test_a_changed_file_selects_every_test_that_names_it(tmp_path):
@@ -113,7 +180,7 @@ class _Pool:
         monkeypatch.setattr(g, "REPO", tmp_path)
         monkeypatch.setattr(g.subprocess, "Popen", Proc)
         monkeypatch.setattr(g, "time", SimpleNamespace(time=lambda: pool.now, sleep=lambda _s: setattr(pool, "now", pool.now + 1)))
-        self.gate = g.Gate(sys.executable)
+        self.gate = g.Gate()
 
 
 def _pool(tmp_path, monkeypatch):

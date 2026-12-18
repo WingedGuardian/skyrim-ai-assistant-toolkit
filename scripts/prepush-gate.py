@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The local pre-push gate: what a push must pass at the desk before it costs a CI round.
 
-    python scripts/prepush-gate.py [--base REV] [--python EXE]
+    python scripts/prepush-gate.py [--base REV] [--python EXE] [--no-reuse]
 
 Full suites run on GitHub CI, never on the dev machine (user ruling 2026-10-18). This is the targeted set that
 catches what actually turned CI red: of the ten red full-qualification runs between 2026-10-26 and 2026-10-30,
@@ -21,22 +21,30 @@ Steps, each red on its own:
      test files whose text names a changed file's basename are considered). Run one process per selected test file,
      at most eight at once. Mutation execution and slow or load-sensitive suites stay on CI.
 
-BASE defaults to the branch's upstream (a base it cannot read stops the gate: it would select no tests), else the merge-base with origin/master. A dirty working tree is reported
-(the gate runs on the tree, the push sends the commits). Exit 0 = passed, 1 = a step failed, 2 = could not run.
+BASE defaults to the branch's upstream, else the merge-base with origin/master. A dirty working tree is reported
+and disables pass reuse. An exact local pass can reuse the selected tests. Collection, drift, lint and the
+private install path scan run each time. Exit 0 = passed, 1 = a step failed, 2 = could not run.
 Runs under the resource budget when the hook launches it (rb.py); prints each step's seconds so growth is seen.
 """
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import glob
+import hashlib
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+ALWAYS_TESTS = {"tests/test_no_real_install_path.py"}
 SENTINELS = [
     "tests/test_mutation_anchors.py",      # every twin's anchor occurs exactly once (6 of the week's reds)
     "tests/test_mutation_inventory.py",    # anchors unique, Python mutants compile
@@ -47,7 +55,7 @@ SENTINELS = [
     "tests/test_gen_agent_trees.py",       # agent/ -> generated files
     "tests/test_ci_leg.py",                # the CI tripwires
     "tests/test_workflows.py",             # the workflow files
-    "tests/test_no_real_install_path.py",  # scans every test file, so a push that adds one must run it (CI 41754337406)
+    *sorted(ALWAYS_TESTS),                 # scans every test file, including on an exact pass (CI 41754337406)
     # NOT here: tests/test_release_build.py and test_release_payload.py build a release payload per case and ran the
     # gate past its 20-minute step limit (2026-10-31); CI's release-build job runs them on every push, and the pin
     # audits that actually went stale (thirdparty, spriggit) are above. They still run when the push changes them.
@@ -82,7 +90,8 @@ PATH_TESTS = {
 
 
 def _git(*args):
-    return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True).stdout.strip()
+    result = subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, creationflags=HIDDEN)
+    return result.stdout.strip() if result.returncode == 0 else None
 
 
 def base_rev(explicit):
@@ -104,10 +113,103 @@ def base_readable(base):
 
 
 def changed_files(base):
-    if not base:
-        return []
     out = _git("diff", "--name-only", base + "...HEAD")
+    if out is None:
+        raise ValueError(f"cannot diff {base} against HEAD; check that they share history")
     return [l.replace("\\", "/") for l in out.splitlines() if l.strip()]
+
+
+def probe(command):
+    try:
+        result = subprocess.run(command, cwd=REPO, capture_output=True, text=True, timeout=15, creationflags=HIDDEN)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def preflight(py):
+    git = shutil.which("git")
+    if not git or not probe([git, "--version"]):
+        raise ValueError("Git must be installed and on PATH")
+    candidates = [os.environ.get("TOOLKIT_BASH"), shutil.which("bash"),
+                  r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files\Git\usr\bin\bash.exe",
+                  "/bin/bash", "/usr/bin/bash"]
+    bash = next((candidate for candidate in candidates if candidate and Path(candidate).is_file()
+                 and probe([candidate, "--noprofile", "--norc", "-c", "printf toolkit-ok"]) == "toolkit-ok"), None)
+    if not bash:
+        raise ValueError("install Bash or set TOOLKIT_BASH to a working executable")
+    # Match the Bash that pytest's fixtures will use, even when bare bash resolves to WSL.
+    os.environ["TOOLKIT_BASH"] = str(Path(bash).resolve())
+    python = probe([py, "-B", "-c", "import json, sys, pytest, ruff, yaml; "
+                    "from importlib.metadata import distributions; "
+                    "assert sys.version_info >= (3, 10); "
+                    "print(json.dumps([sys.executable, sys.version, "
+                    "sorted((d.name, d.version) for d in distributions())]))"])
+    if not python:
+        raise ValueError(f"use --python with Python 3.10+ and install the dev requirements from requirements.lock ({py})")
+    node = shutil.which("node")
+    npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
+    # Node-based tests can skip without their optional tools. Such a run is still valid,
+    # but it cannot leave a reusable pass for a toolchain with different capabilities.
+    commands = [git, os.environ["TOOLKIT_BASH"], node, npm]
+    if not all(commands):
+        print("prepush-gate: Node.js or npm unavailable; pass reuse disabled")
+        return None
+    try:
+        py_exe = json.loads(python)[0]
+        executables = [Path(path).resolve() for path in [*commands, py_exe]]
+        return [python, [(str(path), stat.st_size, stat.st_mtime_ns)
+                         for path in executables for stat in [path.stat()]],
+                probe([git, "--version"]), probe([bash, "--version"]), probe([node, "--version"]),
+                probe([npm, "--version"])]
+    except (OSError, ValueError):
+        return None
+
+
+def pass_key(base, files, toolchain, head, status):
+    if status != "" or not head or not all(toolchain or ()):
+        return None
+    # Hash the complete process environment without writing it to disk. Shell bookkeeping
+    # varies between the manual command and the hook without changing toolkit test behavior.
+    env = {name: value for name, value in os.environ.items() if name not in {"_", "SHLVL", "PROMPT"}}
+    binding = [1, hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), head, base, files, toolchain, env]
+    return hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
+
+
+def checkout_state():
+    return (_git("rev-parse", "--verify", "HEAD"),
+            _git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"))
+
+
+def remove_pass(path):
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"prepush-gate: cannot invalidate local pass record: {exc}")
+        return False
+    return True
+
+
+def read_pass(path):
+    try:
+        return path.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        return None
+
+
+def write_pass(path, key):
+    try:
+        path.parent.mkdir(exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", dir=path.parent, delete=False) as fh:
+            staged = Path(fh.name)
+            try:
+                fh.write(key + "\n")
+                fh.close()
+                staged.replace(path)
+            finally:
+                staged.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"prepush-gate: cannot save local pass record: {exc}")
 
 
 def referencing_tests(changed, test_dir=None):
@@ -164,8 +266,7 @@ def tests_for(changed, ci_only=False):
 
 
 class Gate:
-    def __init__(self, py):
-        self.py = py
+    def __init__(self):
         self.failed = []
         self.t0 = time.time()
 
@@ -175,15 +276,15 @@ class Gate:
         test that was running -- instead of holding the push and the resource budget open."""
         t = time.time()
         print("== {}".format(name), flush=True)
-        log = REPO / ".pytest_cache" / "prepush-gate.log"
-        log.parent.mkdir(exist_ok=True)
         timed_out = False
-        with open(log, "w", encoding="utf-8", errors="replace") as fh:
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as fh:
             try:
-                rc = subprocess.run(cmd, cwd=REPO, stdout=fh, stderr=subprocess.STDOUT, timeout=timeout).returncode
+                rc = subprocess.run(cmd, cwd=REPO, stdout=fh, stderr=subprocess.STDOUT, timeout=timeout,
+                                    creationflags=HIDDEN).returncode
             except subprocess.TimeoutExpired:
                 rc, timed_out = 124, True
-        out = log.read_text(encoding="utf-8", errors="replace")
+            fh.seek(0)
+            out = fh.read()
         r = subprocess.CompletedProcess(cmd, rc, stdout=out, stderr="")
         ok = rc == 0
         problems = []
@@ -197,7 +298,7 @@ class Gate:
             for p in problems:
                 print("   " + p)
             if timed_out:
-                print("   TIMED OUT after {} s; the last line above is the test that was running (log: {})".format(timeout, log))
+                print(f"   TIMED OUT after {timeout} s; the last line above is the test that was running")
             self.failed.append(name)
         print("   {} in {:.0f}s".format("ok" if ok else "FAILED", secs), flush=True)
         return ok
@@ -211,38 +312,42 @@ class Gate:
         limit = workers or len(steps) or 1
         procs = []
         waiting = 0
-        while waiting < len(steps) or any(p[5] is None for p in procs):
-            while waiting < len(steps) and sum(p[5] is None for p in procs) < limit:
-                name, cmd, timeout, *env = steps[waiting]
-                print("== {} (parallel)".format(name), flush=True)
-                log = REPO / ".pytest_cache" / "prepush-gate-{}.log".format(waiting)
-                log.parent.mkdir(exist_ok=True)
-                fh = open(log, "w", encoding="utf-8", errors="replace")
-                procs.append([name, subprocess.Popen(cmd, cwd=REPO, env=env[0] if env else None, stdout=fh, stderr=subprocess.STDOUT), fh, log,
-                              time.time() + timeout, None])
-                waiting += 1
-            for p in procs:
-                if p[5] is not None:
-                    continue
-                rc = p[1].poll()
-                if rc is not None:
-                    p[5] = rc
-                elif time.time() > p[4]:
-                    p[1].kill()
-                    p[1].wait()
-                    p[5] = 124
-            time.sleep(0.5)
-        for name, proc, fh, log, _, rc in procs:
-            fh.close()
-            out = log.read_text(encoding="utf-8", errors="replace")
-            if rc != 0:
-                print("-- {}:".format(name))
-                print("\n".join("   " + l for l in out.strip().splitlines()[-25:]))
-                if rc == 124:
-                    print("   TIMED OUT; the last line above is the test that was running (log: {})".format(log))
-                self.failed.append(name)
-            m = re.search(r"=+ (.*) in ([0-9.]+)s", out.strip().splitlines()[-1] if out.strip() else "")
-            print("   {}: {} in {}s".format(name, "ok" if rc == 0 else "FAILED", m.group(2) if m else "?"), flush=True)
+        with ExitStack() as logs:
+            try:
+                while waiting < len(steps) or any(p[4] is None for p in procs):
+                    while waiting < len(steps) and sum(p[4] is None for p in procs) < limit:
+                        name, cmd, timeout, *env = steps[waiting]
+                        print("== {} (parallel)".format(name), flush=True)
+                        fh = logs.enter_context(tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace"))
+                        proc = subprocess.Popen(cmd, cwd=REPO, env=env[0] if env else None, stdout=fh,
+                                                stderr=subprocess.STDOUT, creationflags=HIDDEN)
+                        procs.append([name, proc, fh, time.time() + timeout, None])
+                        waiting += 1
+                    for p in procs:
+                        if p[4] is not None:
+                            continue
+                        p[4] = p[1].poll()
+                        if p[4] is None and time.time() > p[3]:
+                            p[1].kill()
+                            p[1].wait()
+                            p[4] = 124
+                    time.sleep(0.5)
+            finally:
+                for _, proc, _, _, status in procs:
+                    if status is None and proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
+            for name, _, fh, _, rc in procs:
+                fh.seek(0)
+                lines = fh.read().strip().splitlines()
+                if rc != 0:
+                    print(f"-- {name}:")
+                    print("\n".join("   " + line for line in lines[-25:]))
+                    if rc == 124:
+                        print("   TIMED OUT; the last line above is the test that was running")
+                    self.failed.append(name)
+                m = re.search(r"=+ (.*) in ([0-9.]+)s", lines[-1] if lines else "")
+                print("   {}: {} in {}s".format(name, "ok" if rc == 0 else "FAILED", m.group(2) if m else "?"), flush=True)
         print("   parallel block done in {:.0f}s".format(time.time() - t), flush=True)
 
 
@@ -250,6 +355,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--base", default="", help="compare against this revision (default: upstream, else origin/master)")
     ap.add_argument("--python", default=sys.executable, help="interpreter that has pytest (default: this one)")
+    ap.add_argument("--no-reuse", action="store_true", help="rerun selected tests even when an exact local pass exists")
     ap.add_argument("--root", type=Path, default=None,
                     help="the checkout to gate (default: this script's repo); the hook passes the tree being pushed")
     a = ap.parse_args(argv)
@@ -265,22 +371,28 @@ def main(argv=None) -> int:
             print("prepush-gate: {} is not a toolkit checkout (no tests/ or .github/ci-leg.json)".format(REPO))
             return 2
     py = a.python
-    probe = subprocess.run([py, "-c", "import pytest"], capture_output=True)
-    if probe.returncode != 0:
-        print("prepush-gate: {} has no pytest; pass --python <interpreter with pytest>".format(py))
+    receipt = REPO / ".pytest_cache" / "prepush-pass"
+    previous = None if a.no_reuse else read_pass(receipt)
+    can_reuse = remove_pass(receipt)
+    try:
+        toolchain = preflight(py)
+        base = base_rev(a.base)
+        if not base_readable(base):
+            raise ValueError(f"cannot read a base revision ({base or 'none'}); pass --base <revision>")
+        base = _git("rev-parse", "--verify", base + "^{commit}")
+        head, dirty = checkout_state()
+        if base is None or head is None or dirty is None:
+            raise ValueError("cannot read the checkout state")
+        changed = changed_files(base)
+    except (OSError, ValueError) as exc:
+        print(f"prepush-gate: {exc}")
         return 2
     spec = json.loads((REPO / ".github" / "ci-leg.json").read_text(encoding="utf-8"))
     floor = spec["collected_floor"] + spec["parts"]["mutations"]["collected_floor"]
-    base = base_rev(a.base)
-    if base and not base_readable(base):
-        print("prepush-gate: cannot read the base revision {}".format(base))
-        return 2
-    changed = changed_files(base)
-    dirty = _git("status", "--porcelain", "--untracked-files=no")
     print("prepush-gate: {} @ {}  base {}  {} changed file(s){}".format(
-        _git("rev-parse", "--abbrev-ref", "HEAD"), _git("rev-parse", "--short", "HEAD"), base or "(none)",
+        _git("rev-parse", "--abbrev-ref", "HEAD"), head[:12], base[:12],
         len(changed), "  [DIRTY TREE: the gate runs on the tree, the push sends the commits]" if dirty else ""))
-    g = Gate(py)
+    g = Gate()
     pyt = [py, "-B", "-m", "pytest", "-p", "no:cacheprovider", "-q"]
 
     def collect_check(r):
@@ -304,7 +416,11 @@ def main(argv=None) -> int:
     g.step("GUARD-FILES.sha256 is fresh", [py, "-B", "scripts/gen-guard-hashes.py", "--check"])
     # CI's blocking lint (ci.yml "ruff" step): an undefined name in a test that was never called reached CI on 6b313f1 because
     # this gate ran no lint. ruff is a declared dev dependency (requirements.txt), so a missing one is a refusal, not a skip.
-    py_files = [f for f in _git("ls-files", "*.py").splitlines() if f]
+    tracked_python = _git("ls-files", "*.py")
+    if not tracked_python:
+        print("prepush-gate: cannot list tracked Python files for lint")
+        return 2
+    py_files = tracked_python.splitlines()
     g.step("ruff blocking rules (E9,F63,F7,F82)", [py, "-m", "ruff", "check", "--select=E9,F63,F7,F82", *py_files])
     extra = [t for t in tests_for(changed) if t not in SENTINELS]
     missing = [s for s in SENTINELS if not (REPO / s).is_file()]
@@ -320,6 +436,11 @@ def main(argv=None) -> int:
         print("   deferred to CI (not run here): " + ", ".join(held))
     # A process per file keeps a slow test from occupying every worker. Verbose output identifies a timed-out test.
     verbose = [py, "-B", "-m", "pytest", "-p", "no:cacheprovider", "-v", "-rfE", "--durations=10"]
+    checked_files = files
+    key = pass_key(base, checked_files, toolchain, head, dirty) if can_reuse else None
+    if key and key == previous and not g.failed and checkout_state() == (head, ""):
+        print("prepush-gate: reusing exact local pass for selected tests")
+        files = [name for name in files if name in ALWAYS_TESTS]
     steps = [(name, verbose + [name], 1200) for name in files]
     g.parallel(steps, workers=8)
     total = time.time() - g.t0
@@ -327,6 +448,20 @@ def main(argv=None) -> int:
         print("prepush-gate: FAILED ({}) in {:.0f}s -- fix before pushing; CI would have gone red on it".format(
             ", ".join(g.failed), total))
         return 1
+    final_head, final_status = checkout_state()
+    if final_head != head or final_status is None or (not dirty and final_status):
+        print("prepush-gate: checkout changed during validation; rerun on a stable tree")
+        return 1
+    if key:
+        try:
+            current_toolchain = preflight(py)
+        except ValueError as exc:
+            print(f"prepush-gate: toolchain changed during validation: {exc}")
+            return 1
+        if key != pass_key(base, checked_files, current_toolchain, final_head, final_status):
+            print("prepush-gate: pass inputs changed during validation; rerun with stable inputs")
+            return 1
+        write_pass(receipt, key)
     print("prepush-gate: passed in {:.0f}s{}".format(total, "  (over 15 min: trim or shard this gate)" if total > 900 else ""))
     return 0
 

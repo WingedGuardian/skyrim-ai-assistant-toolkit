@@ -1,5 +1,14 @@
 # Skyrim toolkit roadmap
 
+## Upcoming releases
+
+| Release | Scope | Completion checks |
+| --- | --- | --- |
+| 4.7 | CI and repository maintenance · #40, #44, #47 | Measure the cold and repeat pre-push gate and verify that changed inputs or failed runs invalidate reuse. Check Skyrim and X4 against the same shared CI policy and retain their required jobs. Review remote branch tips against the landed 4.6 commit and preserve unique work before proposing deletions. |
+| 4.8 | Save Vault startup and recovery · #69, #55, conditional #73 | Distinguish the first sweep from a stalled or stopped watcher. Restore synthetic saves and INIs from an opt-in off-drive mirror with the source unavailable. Exercise corruption detection and an interrupted mirror update while preserving the prior usable version. Adopt the shared snapshot change only after it lands and passes the large-pair, old-journal and interruption cases. Move #73 to 5.0 if it misses that window. |
+| 4.9 | Modding tools and preservation · #57, #70, #49, #76, #56 | Flag confirmed LE animations in game-readable paths and warn on unknown formats. Document versioned fitting tools. Verify headless Blender exports with independent NIF readback. Exercise opt-in Outfit Studio fitting in a scratch workspace and after-exit backups on one designated profile. Keep mod activation with the manager. |
+| 5.0 | Guards, agent hosts, launcher and updater · #34–37, #41, #46, #48, #50, #33, #45, #53, #63, #71, #72 | Fix real-path replay before measuring guard costs. Verify reviewed hook and host behavior, including live Claude Code validation in a Claude Code session. Qualify launcher and recovery changes. Verify release attestation before enabling optional sync. Carry #73 here if its shared dependency misses 4.8. |
+
 ## 4.3.2 closeout
 
 The [4.3.2 GitHub release](https://github.com/WingedGuardian/skyrim-ai-assistant-toolkit/releases/tag/v4.3.2) published from `5b2f86b`. The local Nexus pack passed the GitHub digest and source-commit checks. [#32](https://github.com/WingedGuardian/skyrim-ai-assistant-toolkit/issues/32) closed against the shipped test correction. The daily update check and opt-out shipped in 4.3.0. The previously named 4.4 branch shipped in 4.3.1. The review found no 4.3.3 milestone.
