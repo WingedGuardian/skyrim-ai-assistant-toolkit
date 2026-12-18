@@ -9,6 +9,13 @@
   order through `SKYRIM_RUNTIME_ORDER`. Unsupported VR overlay slot assignments are reported explicitly.
 - cosave-info reports each SKSE plugin block and its chunks while retaining aggregate opcode counts. Named header
   fields replace `headerFields`. Structural damage returns partial JSON with exit 1, even at high byte coverage.
+- Mod-release reviewers reproduce findings on scratch copies and keep installers and deployment tools outside the review.
+- The Nexus pack builder checks changelog and description text for CRLF line endings, HTML breaks and HTML entities
+  before marking a pack ready to paste.
+- The toolchain check verifies optional tools with startup and binding probes. It reports an unknown Spriggit pin
+  when the manifest is missing.
+- Log triage keeps folder warnings when discovery is ambiguous and stays quiet when the configured VR runtime
+  identifies the VR folder.
 - Shared preservation core pinned to 931628c (unchanged).
 
 ## v4.5.1 — 2026-12-17

@@ -1311,7 +1311,7 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
     ),
     pytest.param(
         "tools/skyrim_paths.py",
-        "    if others:",
+        "    if others and not runtime_decided:",
         "    if False:",
         "tests/test_skyrim_paths.py::test_ambiguity_warns_naming_winner_loser_and_the_override",
         id="game-dir-warning-silenced",
