@@ -456,6 +456,41 @@ def test_a_watcher_without_its_first_heartbeat_is_not_reported_stopped(bed):
         assert not healthy and "WAITING FOR FIRST SWEEP" in line and "start it" not in line
 
 
+@pytest.mark.parametrize("previous_age", [10, save_vault.STALE_S + 1])
+def test_watcher_replaces_previous_heartbeat_before_startup_work(bed, monkeypatch, previous_age):
+    from skyguard.vault_watch import running
+
+    vault, root, clock = bed["vault"], bed["root"], bed["clock"]
+    vault.sweep()
+    clock.tick(previous_age)
+    real_cleanup = vault.clean_staging
+
+    def slow_cleanup():
+        healthy, line = save_vault.watcher_status(root, now=clock())
+        assert not healthy and "WAITING FOR FIRST SWEEP" in line and "start it" not in line
+        clock.tick(save_vault.STALE_S + 1)
+        assert running(root, now=clock())
+        healthy, line = save_vault.watcher_status(root, now=clock())
+        assert not healthy and "STALLED" in line and "first sweep incomplete" in line and "start it" not in line
+        real_cleanup()
+
+    monkeypatch.setattr(vault, "clean_staging", slow_cleanup)
+    monkeypatch.setattr(save_vault.time, "sleep", lambda _: None)
+    assert save_vault.watch(lambda: vault, stop=iter([False, True]).__next__) == 0
+    healthy, line = save_vault.watcher_status(root, now=clock())
+    assert healthy and "running" in line and "first sweep incomplete" not in line
+
+
+def test_a_watcher_that_stops_during_startup_is_immediately_reported_stopped(bed):
+    from skyguard.vault_watch import running
+
+    assert save_vault.watch(lambda: bed["vault"], stop=lambda: True) == 0
+    now = bed["clock"]()
+    assert not running(bed["root"], now=now)
+    healthy, line = save_vault.watcher_status(bed["root"], now=now)
+    assert not healthy and "NOT RUNNING" in line and "start it" in line
+
+
 def test_a_second_watcher_exits(bed):
     root = bed["root"]
     from modding_harness.locking import exclusive
@@ -1396,6 +1431,30 @@ def test_a_long_pass_refreshes_the_heartbeat_as_it_goes(bed, monkeypatch):
     monkeypatch.setattr(v, "heartbeat", lambda *a, **k: (beats.append(a), real_beat(*a, **k)))
     v.sweep()
     assert len(beats) >= 3                                     # during the pass, not only at its end
+
+
+def test_first_sweep_progress_does_not_report_completion_early(bed, monkeypatch):
+    vault, clock = bed["vault"], bed["clock"]
+    write_pair(bed["saves"], "FirstSweep", age=3600)
+    capture = vault.capture
+    heartbeat = vault.heartbeat
+    beats = []
+
+    def slow_capture(*args):
+        clock.tick(save_vault.BEAT_S + 1)
+        return capture(*args)
+
+    def inspect_heartbeat(*args, **kwargs):
+        heartbeat(*args, **kwargs)
+        beats.append(save_vault.watcher_status(bed["root"], now=clock()))
+
+    monkeypatch.setattr(vault, "capture", slow_capture)
+    monkeypatch.setattr(vault, "heartbeat", inspect_heartbeat)
+    monkeypatch.setattr(save_vault.time, "sleep", lambda _: None)
+    save_vault.watch(lambda: vault, stop=iter([False, True]).__next__)
+    assert len(beats) == 3
+    assert all(not healthy and "WAITING FOR FIRST SWEEP" in line for healthy, line in beats[:2])
+    assert beats[2][0]
 
 
 def test_the_default_reserve_is_the_stores_own():
