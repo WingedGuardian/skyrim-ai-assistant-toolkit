@@ -16,6 +16,8 @@
   when the manifest is missing.
 - Log triage keeps folder warnings when discovery is ambiguous and stays quiet when the configured VR runtime
   identifies the VR folder.
+- plugin-check warns about active 1.71 plugin headers when the selected runtime lacks support.
+  It reports unknown compatibility when the available runtime evidence cannot establish support.
 - Shared preservation core pinned to 931628c (unchanged).
 
 ## v4.5.1 — 2026-12-17
