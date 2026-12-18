@@ -16,6 +16,7 @@
 set -uo pipefail
 
 ROOT="${CLAUDE_PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+TOOL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FAIL=0
 MISSING=""
 # Test seam: tests/test_toolchain_check.py points this at a fake `dotnet` (the harness shadows the real name).
@@ -41,21 +42,13 @@ check() {
     printf '  %-22s CANNOT START  -- %s\n' "$label" "$(printf '%s' "$out" | grep -iE 'you must install|framework|not found' | head -1 | cut -c1-70)"
     FAIL=1; MISSING="$MISSING $label"; return 1
   fi
-  if [ -n "$expect" ] && ! printf '%s' "$out" | grep -qiE "$expect"; then
+  if { [ -z "$expect" ] && [ "$rc" -ne 0 ]; } ||
+       { [ -n "$expect" ] && ! printf '%s' "$out" | grep -qiE "$expect"; }; then
     printf '  %-22s SUSPECT       -- ran (rc=%s) but output did not look like %s: %s\n' "$label" "$rc" "$label" \
       "$(printf '%s' "$out" | grep -v '^[[:space:]]*$' | head -1 | cut -c1-60)"
     FAIL=1; MISSING="$MISSING $label"; return 1
   fi
   printf '  %-22s ok            %s\n' "$label" "$(printf '%s' "$out" | head -1 | cut -c1-52)"
-}
-
-optional() {
-  local label="$1" path="$2"; shift 2
-  if [ -f "$path" ]; then
-    check "$label" "" "$path" "$@"
-  else
-    printf '  %-22s not installed (optional)\n' "$label"
-  fi
 }
 
 echo "=============================================================="
@@ -68,10 +61,11 @@ echo "=============================================================="
 
 echo "runtimes:"
 if command -v python >/dev/null 2>&1; then
-  check "python"      "Python 3"       python --version
+  PYTHON_CHECK=python
 else
-  check "python3"     "Python 3"       python3 --version
+  PYTHON_CHECK=python3
 fi
+check "$PYTHON_CHECK" "Python 3" "$PYTHON_CHECK" --version
 check "node"          "v[0-9]"         node --version
 check "jq"            "jq-"            jq --version
 check "java"          "version"        java -version
@@ -150,8 +144,9 @@ else
   printf '  %-22s not installed (optional)\n' "spriggit"
 fi
 
-optional "Champollion" "$ROOT/tools/Champollion/Champollion.exe" --help
-optional "Caprica"     "$ROOT/tools/Caprica/Caprica.exe" --help
+if ! "$PYTHON_CHECK" -B "$TOOL_DIR/toolchain_probes.py" "$ROOT"; then
+  FAIL=1; MISSING="$MISSING optional-tool-probes"
+fi
 
 echo "our wrappers (do they reach their dependency?):"
 # wrapper <name> <the dependency the user installs> <what a WORKING wrapper prints for --help>
@@ -208,7 +203,7 @@ fi
 
 echo "--------------------------------------------------------------"
 if [ "$FAIL" -eq 0 ]; then
-  echo "RESULT: OK -- every documented tool starts"
+  echo "RESULT: OK -- required tools and installed optional tools passed their probes"
 else
   echo "RESULT: DEGRADED --$MISSING"
   echo "        A documented tool that cannot start -- or that starts and cannot do"
