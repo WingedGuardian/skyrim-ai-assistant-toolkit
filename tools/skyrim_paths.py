@@ -15,6 +15,7 @@ Warn when there is still a choice after checking the runtime, and say how to ove
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -22,6 +23,34 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # tools/, for the gua
 # The folder names (SE/AE including its GOG and Epic folders, VR, LE). ONE list, owned by the guard: a second copy
 # here would drift from the one the guard uses. game_folders() orders it by the runtime of the game folder.
 from skyguard.paths import GAME_FOLDERS, game_folders, runtime_of  # noqa: E402,F401
+
+
+PRODUCT_VERSION_KEY = "ProductVersion".encode("utf-16-le") + b"\0\0"
+VERSION_TEXT = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+
+
+def exe_version(path: Path):
+    """Return the executable's ProductVersion triple, or None when unreadable.
+
+    SkyrimVR reports its runtime in ProductVersion even when the fixed version
+    resource reports 1.0.0.0.
+    """
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    at = data.find(PRODUCT_VERSION_KEY)
+    if at < 0:
+        return None
+    pos = at + len(PRODUCT_VERSION_KEY)
+    while (pos + 1 < len(data) and data[pos:pos + 2] == b"\0\0"
+           and (pos - at) < len(PRODUCT_VERSION_KEY) + 4):
+        pos += 2
+    end = pos
+    while end + 1 < len(data) and data[end:end + 2] != b"\0\0" and end - pos < 64:
+        end += 2
+    match = VERSION_TEXT.match(data[pos:end].decode("utf-16-le", "replace"))
+    return tuple(int(part) for part in match.groups()) if match else None
 
 
 def _recorded_documents() -> str:

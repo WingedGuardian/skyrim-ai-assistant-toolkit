@@ -14,6 +14,8 @@ header, and reports what would stop the game loading them or make a patch built 
                    full and there are 255 slots
   light-unsupported  a light plugin on Skyrim VR without the Skyrim VR ESL Support plugin
                    (SKSE/Plugins/skyrimvresl.dll): VR has no native ESL support (KNOWLEDGEBASE.md, ESL rules)
+  header-unsupported / header-runtime-unknown  summary for active TES4 1.71 plugins on an older
+                   runtime without its expected support DLL, or when runtime compatibility is unknown
 It is a check for the agent, not a player warning: Wrye Bash and the mod manager already show these to the player.
 It changes nothing and never fixes anything.
 
@@ -38,6 +40,7 @@ from skyguard import paths as sg_paths                           # noqa: E402
 FULL_SLOTS = 254          # load-order indexes 00-FD; FE holds the light plugins
 LIGHT_SLOTS = 4096        # FE:000-FE:FFF
 VR_ESL_SUPPORT = 'SKSE/Plugins/skyrimvresl.dll'   # Skyrim VR ESL Support; the House Carl reader checks the same file
+SE_ESL_BACKPORT = 'SKSE/Plugins/BackportedESLSupport.dll'
 
 
 def is_vr(game: Path, data: Path):
@@ -89,6 +92,31 @@ def locate(name, data: Path, folders):
     return hit if hit.is_file() else None
 
 
+def header_compatibility(headers, data, game, folders):
+    plugins = [name for name, header in headers.items() if header["version"] == 1.71]
+    if not plugins:
+        return None
+    vr = (game / "SkyrimVR.exe").is_file()
+    se = (game / "SkyrimSE.exe").is_file()
+    support = None
+    if vr != se:
+        if vr:
+            support = VR_ESL_SUPPORT
+        else:
+            version = skyrim_paths.exe_version(game / "SkyrimSE.exe")
+            if version is not None and version >= (1, 6, 1130):
+                return None
+            if version is not None and version < (1, 6, 1126):
+                support = SE_ESL_BACKPORT
+    if support and locate(support, data, folders) is not None:
+        return None
+    kind = "header-unsupported" if support else "header-runtime-unknown"
+    detail = (f"expected support DLL is missing: {support}" if support
+              else "could not establish runtime support for TES4 header 1.71")
+    return {"kind": kind, "plugin": "(load order)", "plugins": plugins,
+            "detail": f"{len(plugins)} active plugin(s) with TES4 header 1.71; {detail}: {', '.join(plugins)}"}
+
+
 def check(plugins_txt: Path, data: Path, game: Path, folders):
     rows = parse_plugins(plugins_txt.read_bytes())
     listed_active = [n for n, active in rows if active]
@@ -107,7 +135,7 @@ def check(plugins_txt: Path, data: Path, game: Path, folders):
             findings.append({'kind': 'missing', 'plugin': name})
             continue
         try:
-            headers[name] = plugin_header(path)
+            headers[name] = plugin_header(path, include_version=True)
         except (OSError, Refusal) as exc:
             findings.append({'kind': 'unreadable', 'plugin': name, 'detail': str(exc)})
     # The engine loads every master-flagged plugin (the ESM flag, or an .esm/.esl name) before the others, whatever
@@ -150,6 +178,9 @@ def check(plugins_txt: Path, data: Path, game: Path, folders):
         for name in light:
             findings.append({'kind': 'light-unsupported', 'plugin': name,
                              'detail': 'Skyrim VR has no native ESL support and %s is not installed' % VR_ESL_SUPPORT})
+    compatibility = header_compatibility(headers, data, game, folders)
+    if compatibility:
+        findings.append(compatibility)
     return {'plugins_txt': str(plugins_txt), 'data': str(data), 'active': len(order), 'findings': findings}
 
 

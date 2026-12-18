@@ -219,30 +219,7 @@ def dll_markers(sevenz, arc, inner, runtime):
     return len(b), markers, exports
 
 
-PRODUCT_VERSION_KEY = "ProductVersion".encode("utf-16-le") + b"\0\0"
-VERSION_TEXT = re.compile(r"(\d+)\.(\d+)\.(\d+)")
-
-
-def exe_version(path: Path):
-    """(major, minor, build) from the exe's ProductVersion string, or None when it cannot be read.
-
-    The string, not VS_FIXEDFILEINFO: SkyrimVR.exe 1.4.15 carries 1.0.0.0 in its fixed info and "1.4.15.0" only in
-    the strings (measured on one install), and CommonLibSSE reads the ProductVersion string for the same reason."""
-    try:
-        b = path.read_bytes()
-    except OSError:
-        return None
-    at = b.find(PRODUCT_VERSION_KEY)
-    if at < 0:
-        return None
-    pos = at + len(PRODUCT_VERSION_KEY)
-    while pos + 1 < len(b) and b[pos:pos + 2] == b"\0\0" and (pos - at) < len(PRODUCT_VERSION_KEY) + 4:
-        pos += 2                                     # the value is padded to a 4-byte boundary
-    end = pos
-    while end + 1 < len(b) and b[end:end + 2] != b"\0\0" and end - pos < 64:
-        end += 2
-    m = VERSION_TEXT.match(b[pos:end].decode("utf-16-le", "replace"))
-    return tuple(int(x) for x in m.groups()) if m else None
+exe_version = skyrim_paths.exe_version
 
 
 def detect_runtime(game: Path) -> str:

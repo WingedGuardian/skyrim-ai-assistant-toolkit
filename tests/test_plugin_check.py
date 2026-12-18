@@ -13,9 +13,11 @@ pc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pc)
 
 
-def header(masters=(), flags=0):
+def header(masters=(), flags=0, version=None):
     body = b"".join(b"MAST" + struct.pack("<H", len(m) + 1) + m.encode() + b"\0"
                     + b"DATA" + struct.pack("<H", 8) + b"\0" * 8 for m in masters)
+    if version is not None:
+        body = b"HEDR" + struct.pack("<HfII", 12, version, 0, 0) + body
     return b"TES4" + struct.pack("<II", len(body), flags) + b"\0" * 12 + body
 
 
@@ -39,6 +41,40 @@ def test_a_clean_order_has_no_findings(game):
     (game[1] / "A.esp").write_bytes(header(["Skyrim.esm"]))
     (game[1] / "B.esp").write_bytes(header(["Skyrim.esm", "A.esp"]))
     assert run(game, ["*A.esp", "*B.esp"]) == []
+
+
+@pytest.mark.parametrize(("runtime", "support", "expected"), [
+    ("1.6.640.0", None, "header-unsupported"),
+    ("1.6.640.0", pc.SE_ESL_BACKPORT, None),
+    ("1.6.1130.0", None, None),
+    ("1.6.1126.0", None, "header-runtime-unknown"),
+    ("unknown", None, "header-runtime-unknown"),
+    ("VR", None, "header-unsupported"),
+    ("VR", pc.VR_ESL_SUPPORT, None),
+])
+def test_header_171_warning_respects_runtime_and_support(game, tmp_path, runtime, support, expected):
+    root, data = game
+    exe = root / ("SkyrimVR.exe" if runtime == "VR" else "SkyrimSE.exe")
+    exe.write_bytes(pc.skyrim_paths.PRODUCT_VERSION_KEY + runtime.encode("utf-16-le") + b"\0\0")
+    names = ["Full.esp", "Light.esl"]
+    for name in names:
+        (data / name).write_bytes(header(version=1.71))
+    (data / "Old.esp").write_bytes(header(version=1.70))
+    mod = tmp_path / "enabled-mod"
+    if support:
+        dll = mod / support
+        dll.parent.mkdir(parents=True)
+        dll.write_bytes(b"fixture")
+    txt = root / "plugins.txt"
+    txt.write_text("*Full.esp\n*Light.esl\n*Old.esp\n")
+    report = pc.check(txt, data, root, [mod])
+    findings = [finding for finding in report["findings"] if finding["kind"].startswith("header-")]
+    if expected is None:
+        assert findings == []
+    else:
+        [finding] = findings
+        assert finding["kind"] == expected
+        assert finding["plugins"] == names
 
 
 def test_each_finding_kind(game):

@@ -17,7 +17,7 @@ BASE = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonb
 VR_OVERLAY = 1 << 20
 
 
-def plugin_header(path):
+def plugin_header(path, *, include_version=False):
     with Path(path).open("rb") as stream:
         raw = stream.read(24)
         if len(raw) != 24 or raw[:4] != b"TES4":
@@ -29,6 +29,7 @@ def plugin_header(path):
     if len(body) != size:
         raise Refusal("Truncated TES4 header: " + str(path))
     masters, pos, extended = [], 0, None
+    version = None
     while pos < len(body):
         if pos + 6 > len(body):
             raise Refusal("Truncated TES4 subrecord: " + str(path))
@@ -46,12 +47,17 @@ def plugin_header(path):
             raise Refusal("Truncated TES4 subrecord payload: " + str(path))
         if sig == b"MAST":
             masters.append(plain_plugin(body[pos:pos + length].rstrip(b"\0").decode("cp1252")))
+        elif include_version and sig == b"HEDR" and length >= 4:
+            version = round(struct.unpack_from("<f", body, pos)[0], 2)
         pos += length
     if extended is not None:
         raise Refusal("Dangling extended TES4 subrecord: " + str(path))
-    return {"flags": flags, "masters": masters,
-            "master": bool(flags & 1) or Path(path).suffix.lower() in (".esm", ".esl"),
-            "light": bool(flags & 0x200) or Path(path).suffix.lower() == ".esl"}
+    header = {"flags": flags, "masters": masters,
+              "master": bool(flags & 1) or Path(path).suffix.lower() in (".esm", ".esl"),
+              "light": bool(flags & 0x200) or Path(path).suffix.lower() == ".esl"}
+    if include_version:
+        header["version"] = version
+    return header
 
 
 def parse_plugins(raw):
