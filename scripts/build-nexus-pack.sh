@@ -67,6 +67,45 @@ fi
 
 DEST="$ROOT/_CLAUDE_OUTPUT/nexus-$TAG"
 ZIP_NAME="$RELEASE_SLUG-$VERSION.zip"
+CHANGELOG_OUT="$DEST/NEXUS-CHANGELOG-$TAG.txt"
+DESC_OUT="$DEST/NEXUS-DESCRIPTION-$TAG.txt"
+
+check_paste_text() {
+    "${PYTHON:-python}" - "$@" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+checks = (
+    (rb"\r\n", "CRLF line endings"),
+    (rb"<br\b", "HTML break tags"),
+    (rb"&(?:[a-z][a-z0-9]*|#[0-9]+|#x[0-9a-f]+);", "HTML entities"),
+)
+failed = False
+for path in map(Path, sys.argv[1:]):
+    try:
+        data = path.read_bytes()
+        data.decode("utf-8")
+    except (OSError, UnicodeError) as exc:
+        print(f"{path.name}: cannot read UTF-8 paste text ({exc})", file=sys.stderr)
+        failed = True
+        continue
+    for pattern, problem in checks:
+        if match := re.search(pattern, data, re.IGNORECASE):
+            line = data.count(b"\n", 0, match.start()) + 1
+            print(f"{path.name}:{line}: {problem}; use Nexus paste-form text", file=sys.stderr)
+            failed = True
+sys.exit(int(failed))
+PY
+}
+
+paste_inputs=()
+for input in "$CHANGELOG_SRC" "$DESCRIPTION_SRC"; do
+    [ -z "$input" ] || paste_inputs+=("$input")
+done
+if [ "${#paste_inputs[@]}" -gt 0 ]; then
+    check_paste_text "${paste_inputs[@]}" || die "authored Nexus text did not pass paste validation"
+fi
 
 mkdir -p "$DEST" || die "cannot create $DEST"
 printf 'pack home: %s\n' "$DEST"
@@ -100,7 +139,6 @@ SIZE=$(wc -c < "$DEST/$ZIP_NAME" | tr -d ' ')
 # eleven releases. It does not pretend to own the prose. Pass the authored file;
 # with no argument it drops the raw block as a .DRAFT to edit, and REFUSES to call
 # the pack complete.
-CHANGELOG_OUT="$DEST/NEXUS-CHANGELOG-$TAG.txt"
 if [ -n "$CHANGELOG_SRC" ]; then
     [ -f "$CHANGELOG_SRC" ] || die "changelog source not found: $CHANGELOG_SRC"
     cp "$CHANGELOG_SRC" "$CHANGELOG_OUT" || die "could not copy changelog into the pack"
@@ -117,7 +155,6 @@ fi
 # This CANNOT be generated: it is the live Nexus page, re-read and edited by hand,
 # and every count in it rots between releases. The script therefore refuses to call
 # a pack complete without one, rather than quietly shipping a pack that looks whole.
-DESC_OUT="$DEST/NEXUS-DESCRIPTION-$TAG.txt"
 if [ -n "$DESCRIPTION_SRC" ]; then
     [ -f "$DESCRIPTION_SRC" ] || die "description source not found: $DESCRIPTION_SRC"
     cp "$DESCRIPTION_SRC" "$DESC_OUT" || die "could not copy description into the pack"
@@ -171,6 +208,7 @@ for f in "$ZIP_NAME" "NEXUS-CHANGELOG-$TAG.txt" "NEXUS-DESCRIPTION-$TAG.txt" "RE
     fi
 done
 [ "$missing" -eq 0 ] || die "$missing required file(s) missing from $DEST -- the changelog and description are AUTHORED, not generated: build-nexus-pack.sh <tag> <changelog.txt> <description.txt>"
+check_paste_text "$CHANGELOG_OUT" "$DESC_OUT" || die "staged Nexus text did not pass paste validation"
 
 # The previous form tested ZIP_NAME against the VERSION it was constructed from,
 # so it could never fail, while its comment claimed it would have caught
