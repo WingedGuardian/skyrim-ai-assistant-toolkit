@@ -15,6 +15,7 @@ from modding_harness.durable import identity
 BASE = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
 # SkyrimVRESL DataHandler.h and tesfilehooks.h define this as a separate file type.
 VR_OVERLAY = 1 << 20
+MO2_PLUGINS_ENCODING = "mbcs" if os.name == "nt" else "cp1252"
 
 
 def plugin_header(path, *, include_version=False):
@@ -60,8 +61,8 @@ def plugin_header(path, *, include_version=False):
     return header
 
 
-def parse_plugins(raw):
-    text = raw.decode("utf-8-sig") if raw.startswith(b"\xef\xbb\xbf") else raw.decode("cp1252")
+def parse_plugins(raw, *, encoding="cp1252"):
+    text = raw.decode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else encoding)
     rows, seen = [], set()
     for line in text.splitlines():
         line = line.strip()
@@ -215,14 +216,15 @@ def read_order(config, *, hash_contents=False):
     data = Path(config["data_dir"])
     source = Path(config["plugins_txt"])
     raw = source.read_bytes()
-    rows = parse_plugins(raw)
+    provider = config.get("asset_provider")
+    mo2 = provider in ("mo2", "mo2-vfs")
+    rows = parse_plugins(raw, encoding=MO2_PLUGINS_ENCODING) if mo2 else parse_plugins(raw)
     priority = config.get("asset_roots", [])
     disk = {p.name.casefold(): p for p in data.iterdir()
             if p.is_file() and p.suffix.lower() in (".esp", ".esm", ".esl")}
     extra = b""
-    provider = config.get("asset_provider")
     profile = source.parent
-    if provider in ("mo2", "mo2-vfs"):
+    if mo2:
         mods_raw = (profile / "modlist.txt").read_bytes()
         extra += mods_raw
         priority = [str(Path(config["mods_dir"]) / line[1:].strip())
@@ -240,7 +242,12 @@ def read_order(config, *, hash_contents=False):
         order_raw = (profile / "loadorder.txt").read_bytes()
         extra += order_raw
         active_set = {n.casefold() for n, enabled in rows if enabled}
-        order_names = [n for n, _ in parse_plugins(order_raw)]
+        # MO2 writes loadorder.txt in UTF-8 and plugins.txt in the Windows code page.
+        try:
+            order_rows = parse_plugins(order_raw, encoding="utf-8-sig")
+        except UnicodeDecodeError:
+            order_rows = parse_plugins(order_raw, encoding=MO2_PLUGINS_ENCODING)
+        order_names = [name for name, _ in order_rows]
         missing = active_set - {n.casefold() for n in order_names}
         if missing:
             raise Refusal("MO2 profile order omits checked plugins: " + ", ".join(sorted(missing)))
@@ -304,7 +311,7 @@ def read_order(config, *, hash_contents=False):
             raise Refusal(name + " loads before one of its masters; resolve the order in its authority.")
     if source.read_bytes() != raw:
         raise Refusal("Authoritative plugins.txt changed during capture; retry.")
-    if provider in ("mo2", "mo2-vfs"):
+    if mo2:
         if ((profile / "loadorder.txt").read_bytes() != order_raw
                 or (profile / "modlist.txt").read_bytes() != mods_raw):
             raise Refusal("MO2 profile changed during capture; retry.")

@@ -314,6 +314,21 @@ def test_mo2_uses_checked_membership_and_highest_supplier(install):
         order.capture(install)
 
 
+@pytest.mark.parametrize("list_encoding", ["utf-8", "utf-8-sig", "cp1252"])
+def test_mo2_preserves_localized_plugin_names(install, monkeypatch, list_encoding):
+    data = Path(install["data_dir"])
+    source = Path(install["plugins_txt"])
+    mods = Path(install["root"]) / "mods"
+    mods.mkdir()
+    plugin(data / "Épée.esp", masters=["Skyrim.esm"])
+    source.write_bytes("*Épée.esp\n".encode("cp1252"))
+    source.with_name("modlist.txt").write_bytes(b"")
+    source.with_name("loadorder.txt").write_bytes("Skyrim.esm\nÉpée.esp\n".encode(list_encoding))
+    install.update(asset_provider="mo2", authority="mo2-profile", mods_dir=str(mods))
+    monkeypatch.setattr(order, "MO2_PLUGINS_ENCODING", "cp1252")
+    assert order.capture(install).paths["Épée.esp"] == data / "Épée.esp"
+
+
 def test_dependency_after_dependent_refuses_instead_of_sorting(install):
     data = Path(install["data_dir"])
     plugin(data / "Sword.esp", masters=["After.esp"])
