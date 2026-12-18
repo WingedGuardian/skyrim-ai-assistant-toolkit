@@ -11518,9 +11518,10 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
      "python-path-module-alias"),
     # v4.0.0 line-by-line review, guard gaps: one twin per clause.
     # v4.0.0 line-by-line review, tools.
-    ('scripts/prepush-gate.py', 'sum(p[5] is None for p in procs) < limit:', 'True:',
+    ('scripts/prepush-gate.py', 'sum(p[4] is None for p in procs) < limit:', 'True:',
      'tests/test_prepush_gate.py::test_the_pool_runs_every_step_and_never_more_than_its_workers', 'gate-pool-holds-its-workers'),
-    ('scripts/prepush-gate.py', '                              time.time() + timeout, None])\n', '                              t + timeout, None])\n',
+    ('scripts/prepush-gate.py', 'procs.append([name, proc, fh, time.time() + timeout, None])',
+     'procs.append([name, proc, fh, t + timeout, None])',
      'tests/test_prepush_gate.py::test_a_step_times_out_from_when_it_starts_not_from_when_the_pool_did', 'gate-pool-timeout-from-start'),
     ('scripts/prepush-gate.py', '        limit = workers or len(steps) or 1\n', '        limit = 1\n',
      'tests/test_prepush_gate.py::test_the_pool_runs_every_step_and_never_more_than_its_workers', 'gate-pool-uses-its-workers'),
