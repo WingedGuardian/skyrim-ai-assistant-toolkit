@@ -89,6 +89,12 @@ def bootstrap_vcpkg(vcpkg):
     run_build_command([*command, '-disableMetrics'], cwd=vcpkg)
 
 
+def verify_vcpkg_baseline(repo, baseline):
+    if (git(repo, 'cat-file', '-t', baseline).strip() != b'commit'
+            or git(repo, 'cat-file', '-t', f'{baseline}:versions/baseline.json').strip() != b'blob'):
+        raise ValueError('the vcpkg baseline must identify a Git commit with a registry baseline')
+
+
 def verify_inputs(inputs, pins, members, vcpkg_hash):
     if not plain_path(inputs):
         raise ValueError('build input snapshot cannot be a link')
@@ -110,13 +116,17 @@ def verify_inputs(inputs, pins, members, vcpkg_hash):
         raise ValueError('committed ToolkitProbe snapshot changed')
     verify_dependency(inputs / 'commonlib', pins['commonlib'])
     verify_dependency(inputs / 'vcpkg', pins['vcpkg'])
+    verify_vcpkg_baseline(inputs / 'vcpkg', pins['vcpkgBaseline'])
     if vcpkg_digest(inputs / 'vcpkg') != vcpkg_hash:
         raise ValueError('vcpkg executable differs from the bootstrapped snapshot')
 
 
 def prepare_inputs(workspace, repo, sha, commonlib, commonlib_sha, vcpkg, vcpkg_sha):
     members = source_members(repo, sha)
-    pins = {'toolkit': sha, 'commonlib': commonlib_sha, 'vcpkg': vcpkg_sha}
+    baseline = json.loads(members['tools/toolkit-probe/vcpkg.json'])['builtin-baseline']
+    if not isinstance(baseline, str) or not re.fullmatch(r'[0-9a-f]{40}', baseline):
+        raise ValueError('the vcpkg baseline must be a full Git commit ID')
+    pins = {'toolkit': sha, 'commonlib': commonlib_sha, 'vcpkg': vcpkg_sha, 'vcpkgBaseline': baseline}
     inputs = workspace / 'inputs'
     if not inputs.exists():
         with tempfile.TemporaryDirectory(prefix='prepare-', dir=workspace) as scratch:
@@ -129,6 +139,7 @@ def prepare_inputs(workspace, repo, sha, commonlib, commonlib_sha, vcpkg, vcpkg_
                 path.write_bytes(data)
             copy_dependency(commonlib, stage / 'commonlib', commonlib_sha)
             copy_dependency(vcpkg, stage / 'vcpkg', vcpkg_sha)
+            verify_vcpkg_baseline(stage / 'vcpkg', baseline)
             bootstrap_vcpkg(stage / 'vcpkg')
             (stage / 'vcpkg.sha256').write_text(vcpkg_digest(stage / 'vcpkg'), encoding='ascii')
             (stage / 'pins.json').write_text(json.dumps(pins), encoding='utf-8')

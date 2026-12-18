@@ -135,20 +135,23 @@ def _repository(root, files):
 
 
 def _build_fixture(tmp_path, monkeypatch, relative='ToolkitProbe.dll', ctest_failed=False,
-                   on_build=None, submodule=False):
+                   on_build=None, submodule=False, tag_baseline=False):
     m = module()
     root, _, *_ = fixture(tmp_path)
-    (root / 'tools/toolkit-probe/vcpkg.json').write_text('{"builtin-baseline": "fixture"}', encoding='utf-8')
-    git(root, 'add', '--', 'tools/toolkit-probe/vcpkg.json')
-    git(root, 'commit', '-qm', 'fixture manifest')
     commonlib = _repository(tmp_path / 'commonlib', {'input.h': b'committed CommonLib\n'})
     if submodule:
         child = _repository(tmp_path / 'child', {'child.h': b'committed submodule\n'})
         git(commonlib, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', str(child), 'deps/child')
         git(commonlib, 'commit', '-qm', 'pinned submodule')
     upstream_vcpkg = _repository(tmp_path / 'upstream-vcpkg', {'.gitignore': b'/vcpkg\n/vcpkg.exe\n',
-                                                             'scripts/buildsystems/vcpkg.cmake': b'fixture toolchain\n'})
+                                                             'scripts/buildsystems/vcpkg.cmake': b'fixture toolchain\n',
+                                                             'versions/baseline.json': b'{"default": {}}\n'})
     git(upstream_vcpkg, 'commit', '--allow-empty', '-qm', 'shallow tip')
+    git(upstream_vcpkg, 'tag', '-am', 'registry release', 'registry-release')
+    baseline = git(upstream_vcpkg, 'rev-parse', 'registry-release' if tag_baseline else 'HEAD')
+    (root / 'tools/toolkit-probe/vcpkg.json').write_text(json.dumps({'builtin-baseline': baseline}), encoding='utf-8')
+    git(root, 'add', '--', 'tools/toolkit-probe/vcpkg.json')
+    git(root, 'commit', '-qm', 'fixture manifest')
     vcpkg = tmp_path / 'vcpkg'
     git(tmp_path, 'clone', '--quiet', '--no-local', '--depth', '1', str(upstream_vcpkg), str(vcpkg))
     assert git(vcpkg, 'rev-parse', '--is-shallow-repository') == 'true'
@@ -327,8 +330,17 @@ def test_the_receipt_names_the_vcpkg_checkout_actually_used(tmp_path, monkeypatc
     stage = work / '.toolkitprobe/inputs/vcpkg'
     record = json.loads(receipt.read_text(encoding='utf-8'))
     assert record['dependencies']['vcpkgCommit'] == git(stage, 'rev-parse', 'HEAD')
+    assert record['dependencies']['vcpkgBaseline'] == git(stage, 'rev-parse', 'HEAD')
     assert record['dependencies']['vcpkgExeSha256'] == hashlib.sha256(b'fixture vcpkg').hexdigest()
     (stage / ('vcpkg.exe' if sys.platform == 'win32' else 'vcpkg')).write_bytes(b'changed vcpkg')
     next_receipt = tmp_path / 'second-receipt.json'
     assert invoke(next_receipt) == 2
     assert not next_receipt.exists()
+
+
+def test_tag_object_cannot_be_used_as_a_vcpkg_baseline(tmp_path, monkeypatch, capsys):
+    _, _, calls, invoke = _build_fixture(tmp_path, monkeypatch, tag_baseline=True)
+    receipt = tmp_path / 'build-receipt.json'
+    assert invoke(receipt) == 2
+    assert 'the vcpkg baseline must identify a Git commit' in capsys.readouterr().err
+    assert not calls and not receipt.exists()

@@ -141,13 +141,12 @@ def qualified_build(args, workspace):
         atomic_json(staged_stamp, {'path': dll.relative_to(build).as_posix(), 'sha256': dll_hash})
         staged_stamp.replace(build / 'qualified-artifact.json')
 
-    manifest = json.loads(members['tools/toolkit-probe/vcpkg.json'])
     versions = []
     for info in (build / 'CMakeFiles').glob('*/CMakeCXXCompiler.cmake'):
         versions.extend(re.findall(r'set\(CMAKE_CXX_COMPILER_VERSION "([^"]+)"\)', info.read_text()))
     record = {'schemaVersion': 1, 'sourceCommit': sha,
               'dllSha256': dll_hash, 'dllPath': dll.relative_to(args.build_dir).as_posix(),
-              'dependencies': {'commonlibCommit': pins['commonlib'], 'vcpkgBaseline': manifest['builtin-baseline'],
+              'dependencies': {'commonlibCommit': pins['commonlib'], 'vcpkgBaseline': pins['vcpkgBaseline'],
                                'vcpkgCommit': pins['vcpkg'], 'vcpkgExeSha256': vcpkg_hash},
               'toolchain': {'cmake': subprocess.check_output([args.cmake, '--version'], text=True,
                                                             creationflags=NO_WINDOW).splitlines()[0],
