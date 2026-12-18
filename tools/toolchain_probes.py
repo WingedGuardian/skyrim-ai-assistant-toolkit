@@ -60,7 +60,8 @@ def probes(root):
         bsarch = executable("bsarch", bin_root / "bsarch.exe")
         ok.append(optional("BSArch", bsarch, [], r"^\s*BSArch\s+v?\d[^\r\n]*", root))
         packages = root / "node_modules"
-        if (packages / "xeditlib").exists() or (packages / "koffi").exists():
+        if ((packages / "xeditlib").exists() or (packages / "koffi").exists()
+                or (tools / "xelib/xelib.js").is_file()):
             check = Path(__file__).with_name("xelib") / "probe-binding.js"
             ok.append(probe("XEditLib / koffi", ["node", str(check), str(root)],
                             r"^XEditLib / koffi ready$", root))

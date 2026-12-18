@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 import sys
 
@@ -38,13 +39,19 @@ def test_missing_and_unsupported_tools_have_distinct_rows(tmp_path, monkeypatch,
     assert "PyFFI                  not installed (optional)" in rows
 
 
-def test_installed_bindings_use_read_only_commands(tmp_path, monkeypatch):
+@pytest.mark.parametrize("xedit_binding", ["node_modules/xeditlib", "tools/xelib/xelib.js"])
+def test_installed_bindings_use_read_only_commands(tmp_path, monkeypatch, xedit_binding):
     monkeypatch.setattr(probes, "WINDOWS", True)
     monkeypatch.setattr(probes, "executable", lambda *args: None)
     monkeypatch.setattr(probes, "find_7zip", lambda: (None, "not installed"))
     monkeypatch.setattr(probes.importlib.util, "find_spec", lambda _: object())
     monkeypatch.delenv("SEVENZIP", raising=False)
-    (tmp_path / "node_modules/xeditlib").mkdir(parents=True)
+    binding = tmp_path / xedit_binding
+    if binding.suffix == ".js":
+        binding.parent.mkdir(parents=True)
+        binding.touch()
+    else:
+        binding.mkdir(parents=True)
     (tmp_path / "tools/pynifly/io_scene_nifly").mkdir(parents=True)
     calls = {}
 
@@ -58,6 +65,27 @@ def test_installed_bindings_use_read_only_commands(tmp_path, monkeypatch):
     assert calls["XEditLib / koffi"][1].endswith("probe-binding.js")
     assert "from pyn import pynifly" in calls["PyNifly"][-2]
     assert "time.clock = time.perf_counter" in calls["PyFFI"][-1]
+
+
+def test_binding_probe_uses_installed_local_fallback(tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is unavailable")
+    binding = tmp_path / "tools/xelib/xelib.js"
+    binding.parent.mkdir(parents=True)
+    binding.write_text("require('koffi'); exports.init = () => { throw Error('must not initialize'); };\n",
+                       encoding="utf-8")
+    npm = tmp_path / "node_modules/xeditlib/index.js"
+    npm.parent.mkdir(parents=True)
+    npm.write_text("throw Error('bad npm binding');\n", encoding="utf-8")
+    koffi = tmp_path / "node_modules/koffi/index.js"
+    koffi.parent.mkdir()
+    koffi.write_text("module.exports = {};\n", encoding="utf-8")
+    probe = REPO / "tools/xelib/probe-binding.js"
+    result = subprocess.run([node, str(probe), str(tmp_path)], capture_output=True, text=True, timeout=15,
+                            creationflags=probes.NO_WINDOW)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "XEditLib / koffi ready"
 
 
 def test_broken_explicit_sevenzip_is_not_treated_as_optional(tmp_path, monkeypatch, capsys):
