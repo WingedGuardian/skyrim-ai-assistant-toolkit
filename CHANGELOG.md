@@ -2,6 +2,8 @@
 
 ## v4.6.0 — unreleased
 
+- ToolkitProbe build receipts, packages, and attestations use the Release DLL reported by CMake.
+  Builds use committed source and a pinned vcpkg registry revision. CI reports native build failures.
 - Housekeep gives daily planning its own time budget and resumes completed directory and hash work on later runs.
   A budget or game-start pause keeps the previous complete plan. Apply verifies the current files and game status.
 - skyrim-winner and House Carl share the active runtime plugin order. Full and light runtime FormIDs resolve through
