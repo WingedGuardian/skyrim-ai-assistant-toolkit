@@ -1876,11 +1876,11 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
            "test_apply_refuses_a_file_changed_since_the_plan"),
           # apply recycles a fixture after the live file moved on -- now the only copy of those bytes.
           ("apply-skips-live-recheck",
-           '        if not Path(action["live"]).is_file() or memo.hash(action["live"]) != action["hash"]:',
+           '        if not resolved.is_file() or resolved.samefile(p) or memo.hash(resolved) != action["hash"]:',
            "        if False:", "test_apply_refuses_when_the_live_file_changed"),
           # A live database counts as a reference copy: its snapshots are recycled and lost at its next write.
-          ("state-file-as-reference", "            if os.path.splitext(name)[1].lower() in state:",
-           "            if False:", "test_a_snapshot_of_a_live_database_is_not_recreatable_but_still_deduplicated"),
+          ("state-file-as-reference", "    return os.path.splitext(name)[1].lower() in state_extensions",
+           "    return False", "test_a_snapshot_of_a_live_database_is_not_recreatable_but_still_deduplicated"),
           # A gzip that does not reproduce the log still sends the original to the bin.
           ("gzip-no-round-trip", '    if gzip_digest(gz, action["bytes"]) != action["hash"] or ', "    if False or ",
            "test_a_gzip_that_does_not_round_trip_keeps_the_original"),

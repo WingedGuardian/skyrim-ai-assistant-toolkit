@@ -198,6 +198,44 @@ def test_live_index_rechecks_directory_identity_before_reusing_listing(daily):
     assert daily_index()[4] == [str(child)]
 
 
+def test_incomplete_live_listing_is_not_cached(daily, monkeypatch):
+    cfg, _ = daily
+    collect = h._live_listing
+    calls = []
+
+    def listing(directory, files, control):
+        calls.append(control is not None)
+        if len(calls) == 1:
+            raise OSError("temporary metadata error")
+        return collect(directory, files, control)
+
+    monkeypatch.setattr(h, "_live_listing", listing)
+    control = hd.PlanningControl(cfg, hd.code_sha256())
+    token = h.daily_planning.set(control)
+    try:
+        with control:
+            assert h.live_index(cfg)
+            assert control.cache.execute("SELECT count(*) FROM inventory WHERE kind='live-listing'").fetchone() == (0,)
+            assert h.live_index(cfg)
+            assert control.cache.execute("SELECT count(*) FROM inventory WHERE kind='live-listing'").fetchone() == (1,)
+    finally:
+        h.daily_planning.reset(token)
+    assert calls == [True, False, True]
+
+
+def test_apply_rejects_state_files_as_live_references(daily, monkeypatch):
+    cfg, _ = daily
+    candidate = cfg["root"] / "saved.ini"
+    live = cfg["root"] / "live" / "state.INI"
+    candidate.write_bytes(b"important history")
+    live.write_bytes(candidate.read_bytes())
+    action = {"class": "recreatable", "path": str(candidate), "live": str(live),
+              "task": str(cfg["root"]), "bytes": candidate.stat().st_size, "hash": h.blake(candidate)}
+    guard = SimpleNamespace(why_protected=lambda path: "")
+    memo = SimpleNamespace(task_newest=lambda path: 0)
+    assert h.check(action, cfg, guard, h.time.time(), memo) == "state files cannot serve as live references"
+
+
 def test_live_index_excludes_symlinked_subdirectories(daily):
     cfg, _ = daily
     outside = cfg["root"] / "outside"

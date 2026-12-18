@@ -798,22 +798,36 @@ def _live_listing(directory, collect_rows, control):
                 try:
                     is_dir = entry.is_dir()
                 except OSError:
+                    if control is not None:
+                        raise
                     is_dir = False
                 if is_dir:
                     children.append(entry.name)
                 else:
                     files[entry.name] = entry
     except OSError:
+        if control is not None:
+            raise
         return None  # An unreadable reference directory supplies no hints.
-    rows = (collect_rows(files, files) if control is None else
-            list(control.directory(directory, files, lambda batch: collect_rows(files, batch))))
+    rows = (collect_rows(files, files, strict=False) if control is None else
+            list(control.directory(directory, files, lambda batch: collect_rows(files, batch, strict=True))))
     return children, rows
 
 
-def _live_child(directory, name):
-    if not name or name in (".", "..") or os.path.basename(name) != name:
-        raise ValueError("invalid name in live reference inventory")
-    return directory / name
+def _live_listing_valid(listing):
+    def name_is_valid(name):
+        if not isinstance(name, str) or name in ("", ".", "..") or chr(0) in name:
+            return False
+        return (os.path.basename(name) == name
+                and (os.name != "nt" or (":" not in name and name == name.rstrip(" ."))))
+
+    if not isinstance(listing, (list, tuple)) or len(listing) != 2:
+        return False
+    children, rows = listing
+    return (isinstance(children, list) and isinstance(rows, list)
+            and all(name_is_valid(name) for name in children)
+            and all(isinstance(row, (list, tuple)) and len(row) == 2 and type(row[0]) is int
+                    and row[0] >= 0 and name_is_valid(row[1]) for row in rows))
 
 
 def _live_directory_entries(root, collect_rows, control):
@@ -822,16 +836,25 @@ def _live_directory_entries(root, collect_rows, control):
     while pending:
         planning_checkpoint()
         directory = pending.pop()
-        if directory != root and directory.is_symlink():
+        if directory != root and os.path.islink(directory):
             continue  # As with os.walk, skip symlinked subdirectories.
         if control is None:
-            listing = _live_listing(directory, collect_rows, control)
+            listing = _live_listing(directory, collect_rows, None)
         else:
-            listing = control.live_listing(directory, lambda: _live_listing(directory, collect_rows, control))
+            try:
+                listing = control.live_listing(directory, lambda: _live_listing(directory, collect_rows, control),
+                                               _live_listing_valid)
+            except OSError:
+                # Use the available hints now, but let another run retry an incomplete listing.
+                listing = _live_listing(directory, collect_rows, None)
         if listing is not None:
             children, rows = listing
-            pending.extend(_live_child(directory, name) for name in reversed(children))
+            pending.extend(directory / name for name in reversed(children))
             yield directory, rows
+
+
+def _state_reference(name, state_extensions):
+    return os.path.splitext(name)[1].lower() in state_extensions
 
 
 def live_index(cfg):
@@ -844,15 +867,17 @@ def live_index(cfg):
     state = {e.lower() for e in cfg["state_exts"]}
     control = daily_planning.get()
 
-    def files(entries, names):
+    def files(entries, names, *, strict):
         rows = []
         for name in names:
             planning_checkpoint()
-            if os.path.splitext(name)[1].lower() in state:
+            if _state_reference(name, state):
                 continue
             try:
                 size = entries[name].stat().st_size
             except OSError:
+                if strict:
+                    raise
                 continue
             if size >= cfg["min_bytes"]:
                 rows.append((size, name))
@@ -866,7 +891,8 @@ def live_index(cfg):
         for directory, rows in _live_directory_entries(root, files, control):
             for size, name in rows:
                 planning_checkpoint()
-                idx.setdefault(size, []).append(str(_live_child(directory, name)))
+                if size >= cfg["min_bytes"] and not _state_reference(name, state):
+                    idx.setdefault(size, []).append(str(directory / name))
     return idx
 
 
@@ -1157,6 +1183,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
     planning_phase("live reference inventory")
     live = live_index(cfg) if tasks else {}
     live_hash = {}
+    reference_state = {ext.lower() for ext in cfg["state_exts"]}
     by_size = {}
 
     def queue_duplicate(f, task, size, digest=None):
@@ -1220,9 +1247,10 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
                     planning_checkpoint()
                     if lp not in live_hash:
                         try:
-                            live_hash[lp] = blake(lp)
-                        except FileNotFoundError:
-                            continue  # a discovery hint can disappear before its bytes are checked
+                            resolved = Path(lp).resolve(strict=True)
+                            live_hash[lp] = None if _state_reference(resolved, reference_state) else blake(resolved)
+                        except OSError:
+                            live_hash[lp] = None  # an unavailable reference supplies no content proof
                     if live_hash[lp] == h:
                         match = lp
                         break
@@ -1627,7 +1655,14 @@ def check(action, cfg, guard: Guard, now: float, memo: _Memo | None = None) -> s
         if memo.task_newest(action["task"]) > now - cfg["active_hours"] * 3600:
             return "task folder written to since the plan (active)"
     if action["class"] == "recreatable":
-        if not Path(action["live"]).is_file() or memo.hash(action["live"]) != action["hash"]:
+        live = Path(action["live"])
+        if os.name == "nt" and (":" in live.name or live.name != live.name.rstrip(" .")):
+            return "invalid live reference name"
+        resolved = live.resolve()
+        state_extensions = {ext.lower() for ext in cfg["state_exts"]}
+        if _state_reference(live, state_extensions) or _state_reference(resolved, state_extensions):
+            return "state files cannot serve as live references"
+        if not resolved.is_file() or resolved.samefile(p) or memo.hash(resolved) != action["hash"]:
             return "live file no longer identical"
     if action["class"] == "derived":
         source = Path(action["source"])

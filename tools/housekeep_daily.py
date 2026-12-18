@@ -174,7 +174,7 @@ class PlanningControl:
         st = path.stat()
         return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
-    def remember(self, kind, path, identity, collect):
+    def remember(self, kind, path, identity, collect, *, validate=None):
         self.check()
         if self.cache is None:
             return collect()
@@ -183,8 +183,13 @@ class PlanningControl:
         row = self.cache.execute("SELECT result FROM inventory WHERE kind=? AND path=? AND identity=?",
                                  (kind, key, identity)).fetchone()
         if row is not None:
-            self.reused += 1
-            return json.loads(row[0])
+            try:
+                result = json.loads(row[0])
+            except (TypeError, ValueError):
+                result = None
+            if result is not None and (validate is None or validate(result)):
+                self.reused += 1
+                return result
         result = collect()
         if result is None:
             return None  # An unreadable directory supplies no durable inventory.
@@ -207,21 +212,25 @@ class PlanningControl:
 
         return self.remember("hash", path, before, prove)
 
-    def live_listing(self, directory, scan):
+    def live_listing(self, directory, scan, validate):
         try:
             stamp = self.identity(directory)
-        except FileNotFoundError:
+        except OSError:
             return None
 
         def complete():
             listing = scan()
-            if listing is None:
-                return None
-            if self.identity(directory) != stamp:
+            try:
+                unchanged = self.identity(directory) == stamp
+            except OSError:
+                unchanged = False
+            if not unchanged:
                 raise DailyDeferred("live directory changed while being listed: {}".format(directory))
+            if not validate(listing):
+                raise ValueError("invalid live directory listing")
             return listing
 
-        return self.remember("live-listing", directory, stamp, complete)
+        return self.remember("live-listing", directory, stamp, complete, validate=validate)
 
     def directory(self, directory, entries, scan):
         # A live reference index is a size hint. Even a changed size here cannot authorize a cleanup action.
