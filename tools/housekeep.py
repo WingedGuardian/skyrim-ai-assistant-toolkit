@@ -789,32 +789,49 @@ def protected_inside(guard, folder: Path, cls: str = "") -> str:
 
 # --------------------------------------------------------------------------- planning
 
-def _live_directory_entries(root):
-    """Walk reference directories once, retaining the file metadata supplied by the OS."""
-    root = os.fspath(root)
+def _live_listing(directory, collect_rows, control):
+    children, files = [], {}
+    try:
+        with os.scandir(directory) as listing:
+            for entry in listing:
+                planning_checkpoint()
+                try:
+                    is_dir = entry.is_dir()
+                except OSError:
+                    is_dir = False
+                if is_dir:
+                    children.append(entry.name)
+                else:
+                    files[entry.name] = entry
+    except OSError:
+        return None  # An unreadable reference directory supplies no hints.
+    rows = (collect_rows(files, files) if control is None else
+            list(control.directory(directory, files, lambda batch: collect_rows(files, batch))))
+    return children, rows
+
+
+def _live_child(directory, name):
+    if not name or name in (".", "..") or os.path.basename(name) != name:
+        raise ValueError("invalid name in live reference inventory")
+    return directory / name
+
+
+def _live_directory_entries(root, collect_rows, control):
+    """Traverse live roots, reusing identity-checked completed listings for daily plans."""
     pending = [root]
     while pending:
         planning_checkpoint()
         directory = pending.pop()
-        if directory != root and os.path.islink(directory):
+        if directory != root and directory.is_symlink():
             continue  # As with os.walk, skip symlinked subdirectories.
-        children, files = [], {}
-        try:
-            with os.scandir(directory) as listing:
-                for entry in listing:
-                    planning_checkpoint()
-                    try:
-                        is_dir = entry.is_dir()
-                    except OSError:
-                        is_dir = False
-                    if is_dir:
-                        children.append(entry.path)
-                    else:
-                        files[entry.name] = entry
-        except OSError:
-            continue  # An unreadable reference directory supplies no hints.
-        pending.extend(reversed(children))
-        yield directory, files
+        if control is None:
+            listing = _live_listing(directory, collect_rows, control)
+        else:
+            listing = control.live_listing(directory, lambda: _live_listing(directory, collect_rows, control))
+        if listing is not None:
+            children, rows = listing
+            pending.extend(_live_child(directory, name) for name in reversed(children))
+            yield directory, rows
 
 
 def live_index(cfg):
@@ -846,15 +863,10 @@ def live_index(cfg):
         root = _abs(cfg, r)
         if not root.is_dir():
             continue
-        for directory, entries in _live_directory_entries(root):
-            planning_checkpoint()
-            rows = files(entries, entries) if control is None else control.directory(
-                Path(directory), entries, lambda batch: files(entries, batch))
+        for directory, rows in _live_directory_entries(root, files, control):
             for size, name in rows:
                 planning_checkpoint()
-                if name not in entries:
-                    raise ValueError("cached reference is outside the current directory listing")
-                idx.setdefault(size, []).append(os.path.join(directory, name))
+                idx.setdefault(size, []).append(str(_live_child(directory, name)))
     return idx
 
 

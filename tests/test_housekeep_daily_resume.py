@@ -1,6 +1,7 @@
 """Daily planning, restart and apply controls on scratch files."""
 import gzip
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -129,7 +130,7 @@ def test_live_index_sizes_match_across_directory_batches(daily):
         return {size: sorted(paths) for size, paths in h.live_index(cfg).items()}
 
     assert index() == expected
-    for expected_reused in (0, 3):
+    for expected_reused in (0, 2):
         control = hd.PlanningControl(cfg, hd.code_sha256())
         token = h.daily_planning.set(control)
         try:
@@ -138,6 +139,63 @@ def test_live_index_sizes_match_across_directory_batches(daily):
             assert control.reused == expected_reused
         finally:
             h.daily_planning.reset(token)
+
+
+def test_resumed_live_index_skips_completed_listings(daily, monkeypatch):
+    cfg, clock = daily
+    nested = cfg["root"] / "live" / "nested"
+    nested.mkdir()
+    (nested / "more.bin").write_bytes(b"more")
+    expected = h.live_index(cfg)
+    collect = h._live_listing
+    calls = []
+    first_run = True
+
+    def listing(directory, files, control):
+        calls.append(directory.name)
+        if first_run and directory == nested:
+            clock.tick += cfg["daily_plan_minutes"] * 60
+        return collect(directory, files, control)
+
+    monkeypatch.setattr(h, "_live_listing", listing)
+
+    def daily_index():
+        control = hd.PlanningControl(cfg, hd.code_sha256())
+        token = h.daily_planning.set(control)
+        try:
+            with control:
+                return h.live_index(cfg)
+        finally:
+            h.daily_planning.reset(token)
+
+    with pytest.raises(hd.DailyDeferred, match="planning time limit reached"):
+        daily_index()
+    assert calls == ["live", "nested"]
+    first_run = False
+    calls.clear()
+    assert daily_index() == expected
+    assert calls == ["nested"]
+
+
+def test_live_index_rechecks_directory_identity_before_reusing_listing(daily):
+    cfg, _ = daily
+    live = cfg["root"] / "live"
+
+    def daily_index():
+        control = hd.PlanningControl(cfg, hd.code_sha256())
+        token = h.daily_planning.set(control)
+        try:
+            with control:
+                return h.live_index(cfg)
+        finally:
+            h.daily_planning.reset(token)
+
+    assert 4 not in daily_index()
+    last = live.stat()
+    child = live / "new.bin"
+    child.write_bytes(b"more")
+    os.utime(live, ns=(last.st_atime_ns, last.st_mtime_ns + 10_000_000_000))
+    assert daily_index()[4] == [str(child)]
 
 
 def test_live_index_excludes_symlinked_subdirectories(daily):

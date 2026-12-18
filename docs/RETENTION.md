@@ -294,7 +294,8 @@ pacing. Other POSIX hosts use cooperative CPU and metadata pacing with an addres
 
 The daily planner has its own `daily_plan_minutes` limit (10). It checks for the game and SteamVR
 during inventory and hashing. At the limit or on game start, it keeps the previous complete plan and saves completed
-reference inventory and hash work for the next attempt. These are hints for planning. Apply checks the current files
+reference inventory and hash work for the next attempt. A completed directory listing can be reused when its
+directory identity and timestamps are unchanged. These are hints for planning. Apply checks the current files
 and does not use the resume cache. A filesystem call that is already blocked can delay a cooperative stop.
 
 After a complete plan, the apply pass has a separate `daily_minutes` limit (10). It checks the game before

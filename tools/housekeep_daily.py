@@ -186,6 +186,8 @@ class PlanningControl:
             self.reused += 1
             return json.loads(row[0])
         result = collect()
+        if result is None:
+            return None  # An unreadable directory supplies no durable inventory.
         self.cache.execute("INSERT OR REPLACE INTO inventory VALUES (?, ?, ?, ?)",
                            (kind, key, identity, json.dumps(result)))
         self.saved += 1
@@ -205,15 +207,34 @@ class PlanningControl:
 
         return self.remember("hash", path, before, prove)
 
-    def directory(self, directory, names, scan):
+    def live_listing(self, directory, scan):
+        try:
+            stamp = self.identity(directory)
+        except FileNotFoundError:
+            return None
+
+        def complete():
+            listing = scan()
+            if listing is None:
+                return None
+            if self.identity(directory) != stamp:
+                raise DailyDeferred("live directory changed while being listed: {}".format(directory))
+            return listing
+
+        return self.remember("live-listing", directory, stamp, complete)
+
+    def directory(self, directory, entries, scan):
         # A live reference index is a size hint. Even a changed size here cannot authorize a cleanup action.
-        names = sorted(names)
+        names = sorted(entries)
         stamp = self.identity(directory)
         for offset in range(0, len(names), 256):
             batch = names[offset:offset + 256]
             membership = hashlib.sha256(json.dumps(batch).encode()).hexdigest()
-            yield from self.remember("live-directory-{}".format(offset), directory, (stamp, membership),
-                                     lambda: scan(batch))
+            for size, name in self.remember("live-directory-{}".format(offset), directory, (stamp, membership),
+                                            lambda: scan(batch)):
+                if name not in entries:
+                    raise ValueError("cached reference is outside the current directory listing")
+                yield size, name
 
 
 def low_priority():

@@ -136,7 +136,7 @@ def test_junction_holds_entire_task_without_visiting_target(tmp_path, daily):
     write(tmp_path / "_CLAUDE_OUTPUT/healthy/keep.bin", b"kept")
     junction = tmp_path / "_CLAUDE_OUTPUT/held/node_modules"
     subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(outside.parent)],
-                   check=True, capture_output=True)
+                   check=True, capture_output=True, **hk.NO_WINDOW)
     cfg = config(tmp_path)
     control = hk._daily_module().PlanningControl(cfg, "fixture-code-hash", dry=True) if daily else None
     token = hk.daily_planning.set(control)
