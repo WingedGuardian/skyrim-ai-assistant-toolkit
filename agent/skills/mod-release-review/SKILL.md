@@ -15,9 +15,10 @@ Every rule below exists to prevent that.
 
 ## The rules
 
-1. **Read-only review.** While reviewing, change nothing in the mod, the game install or the
-   package — no fixes, cleanups or "while I'm here". Exports and decompiles for reading go to a
-   scratch folder. Reviewer subagents are told not to edit.
+1. **Read-only review.** Keep the mod, game install, user profile and package read-only.
+   Use the scratch folder for exports, decompiles and reports. Reviewer subagents may
+   reproduce a defect only on a scratch copy. Installers, deployment scripts and
+   other tools that write to a real target are outside the review.
 2. **Every finding goes to the author, including definite ones.** No silent fixes. No finding is
    dropped because the agent judged it minor.
 3. **What the author saw in game outranks the agent's reading of the files — for what they actually
