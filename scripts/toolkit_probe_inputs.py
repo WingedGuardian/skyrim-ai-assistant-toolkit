@@ -18,6 +18,18 @@ from package_toolkit_probe import git, source_members
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 
+def run_build_command(command, *, cwd=None):
+    """Relay diagnostics from Windows processes launched without a console."""
+    with subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, encoding='utf-8', errors='replace',
+                          creationflags=NO_WINDOW) as child:
+        for line in child.stdout:
+            print(line, end='', file=sys.stderr, flush=True)
+        status = child.wait()
+        if status:
+            raise subprocess.CalledProcessError(status, command)
+
+
 def revision(repo):
     return git(repo, 'rev-parse', 'HEAD').decode().strip()
 
@@ -74,7 +86,7 @@ def vcpkg_digest(vcpkg):
 def bootstrap_vcpkg(vcpkg):
     command = (['cmd.exe', '/d', '/c', 'bootstrap-vcpkg.bat'] if sys.platform == 'win32'
                else ['sh', 'bootstrap-vcpkg.sh'])
-    subprocess.run([*command, '-disableMetrics'], cwd=vcpkg, check=True, creationflags=NO_WINDOW)
+    run_build_command([*command, '-disableMetrics'], cwd=vcpkg)
 
 
 def verify_inputs(inputs, pins, members, vcpkg_hash):

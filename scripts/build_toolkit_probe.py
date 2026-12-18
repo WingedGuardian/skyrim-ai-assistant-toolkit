@@ -15,7 +15,9 @@ sys.path[:0] = [str(SCRIPT_DIR), str(SCRIPT_DIR.parent / 'tools')]
 
 from modding_harness.durable import atomic_json
 from modding_harness.locking import exclusive
-from toolkit_probe_inputs import NO_WINDOW, build_slot, plain_path, prepare_inputs, revision, verify_inputs
+from toolkit_probe_inputs import (
+    NO_WINDOW, build_slot, plain_path, prepare_inputs, revision, run_build_command, verify_inputs,
+)
 
 COMMONLIB_COMMIT = 'f82241e5daabfaadace7706bea14a202a7916e9c'
 INPUTS = ['tools/toolkit-probe', 'LICENSE', 'scripts/build_toolkit_probe.py', 'scripts/package_toolkit_probe.py',
@@ -95,7 +97,7 @@ def configure(args, inputs, build):
         command += ['-G', args.generator]
     if args.platform:
         command += ['-A', args.platform]
-    subprocess.run(command, check=True, creationflags=NO_WINDOW)
+    run_build_command(command)
     config = verify_cache(toolkit, build)
     if (Path(config['COMMONLIB_SOURCE_DIR']).resolve() != commonlib
             or Path(config['CMAKE_TOOLCHAIN_FILE']).resolve() != toolchain):
@@ -125,12 +127,11 @@ def qualified_build(args, workspace):
         config = configure(args, inputs, build)
         dll = probe_artifact(build)
         verify_previous_artifact(build, dll)
-        subprocess.run([args.cmake, '--build', str(build), '--config', CONFIGURATION, '--parallel', '3',
-                        '--target', 'ToolkitProbe', 'probe_logic_tests', 'probe_contract_tests'],
-                       check=True, creationflags=NO_WINDOW)
+        run_build_command([args.cmake, '--build', str(build), '--config', CONFIGURATION, '--parallel', '3',
+                           '--target', 'ToolkitProbe', 'probe_logic_tests', 'probe_contract_tests'])
         ctest = str(Path(args.cmake).with_name('ctest.exe' if sys.platform == 'win32' else 'ctest')) if Path(args.cmake).is_absolute() else 'ctest'
-        subprocess.run([ctest, '--test-dir', str(build), '-C', CONFIGURATION,
-                        '--output-on-failure', '--no-tests=error'], check=True, creationflags=NO_WINDOW)
+        run_build_command([ctest, '--test-dir', str(build), '-C', CONFIGURATION,
+                           '--output-on-failure', '--no-tests=error'])
         verify_snapshot(args.repo, sha)
         verify_inputs(inputs, pins, members, vcpkg_hash)
         if probe_artifact(build) != dll or not dll.is_file():

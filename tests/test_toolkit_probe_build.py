@@ -19,6 +19,19 @@ def module():
     return result
 
 
+def test_hidden_build_command_reports_child_diagnostics(capsys):
+    m = module()
+    command = [sys.executable, '-c',
+               'import sys; print("configure output"); print("configure error", file=sys.stderr); sys.exit(7)']
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        m.run_build_command(command)
+    assert error.value.returncode == 7
+    output = capsys.readouterr()
+    assert 'configure output' in output.err
+    assert 'configure error' in output.err
+    assert output.out == ''
+
+
 def test_source_snapshot_rejects_changed_file(tmp_path):
     m = module()
     root, sha, *_ = fixture(tmp_path)
@@ -181,6 +194,8 @@ def _build_fixture(tmp_path, monkeypatch, relative='ToolkitProbe.dll', ctest_fai
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(subprocess, 'run', run)
+    monkeypatch.setattr(m, 'run_build_command', run)
+    monkeypatch.setattr(sys.modules['toolkit_probe_inputs'], 'run_build_command', run)
 
     def invoke(receipt):
         return m.main(['--repo', str(root), '--build-dir', str(work), '--receipt', str(receipt),
