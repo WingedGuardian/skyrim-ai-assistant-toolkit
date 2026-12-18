@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an already configured ToolkitProbe tree and bind its receipt before compilation."""
+"""Build ToolkitProbe from pinned snapshots and write a receipt for the Release DLL."""
 from __future__ import annotations
 
 import argparse
@@ -10,12 +10,24 @@ import re
 import subprocess
 import sys
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path[:0] = [str(SCRIPT_DIR), str(SCRIPT_DIR.parent / 'tools')]
+
+from modding_harness.durable import atomic_json
+from modding_harness.locking import exclusive
+from toolkit_probe_inputs import (
+    NO_WINDOW, build_slot, plain_path, prepare_inputs, revision, run_build_command, verify_inputs,
+)
+
 COMMONLIB_COMMIT = 'f82241e5daabfaadace7706bea14a202a7916e9c'
-INPUTS = ['tools/toolkit-probe', 'scripts/build_toolkit_probe.py', 'scripts/package_toolkit_probe.py']
+INPUTS = ['tools/toolkit-probe', 'LICENSE', 'scripts/build_toolkit_probe.py', 'scripts/package_toolkit_probe.py',
+          'scripts/toolkit_probe_inputs.py']
+CONFIGURATION = 'Release'
 
 
 def git(root, *args):
-    return subprocess.check_output(['git', '-C', str(root), *args], text=True, timeout=60).strip()
+    return subprocess.check_output(['git', '-C', str(root), *args], text=True, timeout=60,
+                                   creationflags=NO_WINDOW).strip()
 
 
 def source_snapshot(root):
@@ -47,20 +59,103 @@ def verify_cache(root, build):
     for runtime in ('SE', 'AE', 'VR'):
         if values.get('ENABLE_SKYRIM_' + runtime, '').upper() not in ('ON', 'TRUE', '1'):
             raise ValueError('configured build must support SE, AE and VR')
+    if values.get('PROBE_PLUGIN', '').upper() not in ('ON', 'TRUE', '1'):
+        raise ValueError('a plugin receipt requires PROBE_PLUGIN=ON')
+    configs = values.get('CMAKE_CONFIGURATION_TYPES') or values.get('CMAKE_BUILD_TYPE', '')
+    if CONFIGURATION not in configs.split(';'):
+        raise ValueError('configure the build with a Release configuration')
     return values
 
 
-def vcpkg_commit(config):
-    """The vcpkg checkout the toolchain file actually came from: the manifest baseline pins the port versions,
-    but the tool itself (and the ports it falls back to) is whatever checkout the build used."""
-    toolchain = config.get('CMAKE_TOOLCHAIN_FILE')
-    if not toolchain:
-        return 'not recorded: no vcpkg toolchain file'
-    root = Path(toolchain).resolve().parents[2]
+def probe_artifact(build):
+    """Resolve the primary plugin artifact recorded by CMake for this configuration."""
+    build = build.resolve()
+    descriptor = build / f'ToolkitProbe.{CONFIGURATION}.path'
     try:
-        return git(root, 'rev-parse', 'HEAD')
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return 'not recorded: %s is not a git checkout' % root.name
+        paths = descriptor.read_text(encoding='utf-8').splitlines()
+    except FileNotFoundError as exc:
+        raise ValueError('CMake did not record a Release ToolkitProbe artifact; reconfigure the build') from exc
+    if len(paths) != 1 or not Path(paths[0]).is_absolute():
+        raise ValueError('CMake must record exactly one absolute ToolkitProbe artifact path')
+    artifact = Path(paths[0]).resolve()
+    if not artifact.is_relative_to(build) or artifact.suffix.lower() != '.dll':
+        raise ValueError('the ToolkitProbe artifact must be a DLL inside the build directory')
+    return artifact
+
+
+def configure(args, inputs, build):
+    toolkit = inputs / 'toolkit'
+    commonlib = inputs / 'commonlib'
+    toolchain = inputs / 'vcpkg/scripts/buildsystems/vcpkg.cmake'
+    command = [args.cmake, '-S', str(toolkit / 'tools/toolkit-probe'), '-B', str(build),
+               f'-DCMAKE_BUILD_TYPE={CONFIGURATION}', '-DPROBE_PLUGIN=ON',
+               f'-DCOMMONLIB_SOURCE_DIR={commonlib}', '-DCOMMONLIB_PREBUILT=OFF',
+               f'-DCMAKE_TOOLCHAIN_FILE={toolchain}', '-DVCPKG_TARGET_TRIPLET=x64-windows-static-md',
+               f'-DVCPKG_INSTALLED_DIR={build / "vcpkg_installed"}',
+               '-DENABLE_SKYRIM_SE=ON', '-DENABLE_SKYRIM_AE=ON', '-DENABLE_SKYRIM_VR=ON', '-DBUILD_TESTS=OFF']
+    if args.generator:
+        command += ['-G', args.generator]
+    if args.platform:
+        command += ['-A', args.platform]
+    run_build_command(command)
+    config = verify_cache(toolkit, build)
+    if (Path(config['COMMONLIB_SOURCE_DIR']).resolve() != commonlib
+            or Path(config['CMAKE_TOOLCHAIN_FILE']).resolve() != toolchain):
+        raise ValueError('CMake did not use the pinned dependency snapshots')
+    return config
+
+
+def verify_previous_artifact(build, dll):
+    if not dll.exists():
+        return
+    stamp = build / 'qualified-artifact.json'
+    expected = {'path': dll.relative_to(build).as_posix(),
+                'sha256': hashlib.sha256(dll.read_bytes()).hexdigest()}
+    if not stamp.is_file() or json.loads(stamp.read_text(encoding='utf-8')) != expected:
+        raise ValueError('the existing ToolkitProbe DLL has no matching build record; use a new build directory')
+
+
+def qualified_build(args, workspace):
+    sha = source_snapshot(args.repo)
+    if revision(args.commonlib) != COMMONLIB_COMMIT:
+        raise ValueError('CommonLib source differs from the pinned build input')
+    if args.receipt.exists():
+        raise ValueError('receipt already exists; use a new receipt path')
+    inputs, pins, members, vcpkg_hash = prepare_inputs(workspace, args.repo, sha, args.commonlib, COMMONLIB_COMMIT,
+                                                       args.vcpkg, revision(args.vcpkg))
+    with build_slot(workspace) as build:
+        config = configure(args, inputs, build)
+        dll = probe_artifact(build)
+        verify_previous_artifact(build, dll)
+        run_build_command([args.cmake, '--build', str(build), '--config', CONFIGURATION, '--parallel', '3',
+                           '--target', 'ToolkitProbe', 'probe_logic_tests', 'probe_contract_tests'])
+        ctest = str(Path(args.cmake).with_name('ctest.exe' if sys.platform == 'win32' else 'ctest')) if Path(args.cmake).is_absolute() else 'ctest'
+        run_build_command([ctest, '--test-dir', str(build), '-C', CONFIGURATION,
+                           '--output-on-failure', '--no-tests=error'])
+        verify_snapshot(args.repo, sha)
+        verify_inputs(inputs, pins, members, vcpkg_hash)
+        if probe_artifact(build) != dll or not dll.is_file():
+            raise ValueError('the configured ToolkitProbe artifact is missing or changed path during build')
+        dll_hash = hashlib.sha256(dll.read_bytes()).hexdigest()
+        staged_stamp = build / 'qualified-artifact.new.json'
+        atomic_json(staged_stamp, {'path': dll.relative_to(build).as_posix(), 'sha256': dll_hash})
+        staged_stamp.replace(build / 'qualified-artifact.json')
+
+    versions = []
+    for info in (build / 'CMakeFiles').glob('*/CMakeCXXCompiler.cmake'):
+        versions.extend(re.findall(r'set\(CMAKE_CXX_COMPILER_VERSION "([^"]+)"\)', info.read_text()))
+    record = {'schemaVersion': 1, 'sourceCommit': sha,
+              'dllSha256': dll_hash, 'dllPath': dll.relative_to(args.build_dir).as_posix(),
+              'dependencies': {'commonlibCommit': pins['commonlib'], 'vcpkgBaseline': pins['vcpkgBaseline'],
+                               'vcpkgCommit': pins['vcpkg'], 'vcpkgExeSha256': vcpkg_hash},
+              'toolchain': {'cmake': subprocess.check_output([args.cmake, '--version'], text=True,
+                                                            creationflags=NO_WINDOW).splitlines()[0],
+                            'compilerVersion': sorted(set(versions)), 'configuration': CONFIGURATION,
+                            'runtimes': ['SE', 'AE', 'VR'], 'generator': config.get('CMAKE_GENERATOR', 'not recorded'),
+                            'triplet': config.get('VCPKG_TARGET_TRIPLET', 'not recorded'),
+                            'msvcRuntime': config.get('CMAKE_MSVC_RUNTIME_LIBRARY', 'CMake default')}}
+    atomic_json(args.receipt, record)
+    print(json.dumps({'dll': str(dll), 'receipt': str(args.receipt), 'sourceCommit': sha}))
 
 
 def main(argv=None):
@@ -68,45 +163,27 @@ def main(argv=None):
     p.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[1])
     p.add_argument('--build-dir', type=Path, required=True)
     p.add_argument('--receipt', type=Path, required=True)
+    p.add_argument('--commonlib', type=Path, required=True, help='local CommonLib repository with submodules')
+    p.add_argument('--vcpkg', type=Path, required=True, help='local vcpkg repository for the selected toolchain')
+    p.add_argument('--generator', help='CMake generator, for example Ninja')
+    p.add_argument('--platform', help='CMake generator platform, for example x64 for Visual Studio')
     p.add_argument('--cmake', default='cmake')
     args = p.parse_args(argv)
     try:
-        sha = source_snapshot(args.repo)
-        config = verify_cache(args.repo, args.build_dir)
-        commonlib = Path(config['COMMONLIB_SOURCE_DIR'])
-        commonlib_sha = git(commonlib, 'rev-parse', 'HEAD')
-        if commonlib_sha != COMMONLIB_COMMIT or git(commonlib, 'status', '--porcelain', '--untracked-files=no'):
-            raise ValueError('CommonLib source differs from the pinned build input')
-        manifest = json.loads((args.repo / 'tools/toolkit-probe/vcpkg.json').read_text())
-        # Existing receipts must never masquerade as the result of this invocation.
-        if args.receipt.exists():
-            raise ValueError('receipt already exists; use a new receipt path')
-        subprocess.run([args.cmake, '--build', str(args.build_dir), '--config', 'Release', '--parallel', '3'], check=True)
-        ctest = str(Path(args.cmake).with_name('ctest.exe' if sys.platform == 'win32' else 'ctest')) if Path(args.cmake).is_absolute() else 'ctest'
-        subprocess.run([ctest, '--test-dir', str(args.build_dir), '-C', 'Release', '--output-on-failure', '--no-tests=error'], check=True)
-        verify_snapshot(args.repo, sha)
-        if git(commonlib, 'rev-parse', 'HEAD') != commonlib_sha or git(commonlib, 'status', '--porcelain', '--untracked-files=no'):
-            raise ValueError('CommonLib source changed during build')
-        candidates = [args.build_dir / 'Release/ToolkitProbe.dll', args.build_dir / 'ToolkitProbe.dll']
-        dll = next((p for p in candidates if p.is_file()), None)
-        if dll is None:
-            raise ValueError('build produced no ToolkitProbe.dll at the expected path')
-        versions = []
-        for info in (args.build_dir / 'CMakeFiles').glob('*/CMakeCXXCompiler.cmake'):
-            versions.extend(re.findall(r'set\(CMAKE_CXX_COMPILER_VERSION "([^"]+)"\)', info.read_text()))
-        record = {'schemaVersion': 1, 'sourceCommit': sha,
-                  'dllSha256': hashlib.sha256(dll.read_bytes()).hexdigest(),
-                  'dependencies': {'commonlibCommit': commonlib_sha, 'vcpkgBaseline': manifest['builtin-baseline'],
-                                   'vcpkgCommit': vcpkg_commit(config)},
-                  'toolchain': {'cmake': subprocess.check_output([args.cmake, '--version'], text=True).splitlines()[0],
-                                'compilerVersion': sorted(set(versions)), 'configuration': 'Release', 'runtimes': ['SE', 'AE', 'VR'],
-                                'generator': config.get('CMAKE_GENERATOR', 'not recorded'),
-                                'triplet': config.get('VCPKG_TARGET_TRIPLET', 'not recorded'),
-                                'msvcRuntime': config.get('CMAKE_MSVC_RUNTIME_LIBRARY', 'CMake default')}}
-        with args.receipt.open('x', encoding='utf-8') as f:
-            json.dump(record, f, indent=2, sort_keys=True)
-            f.write('\n')
-        print(json.dumps({'dll': str(dll), 'receipt': str(args.receipt), 'sourceCommit': sha}))
+        args.build_dir = args.build_dir.resolve()
+        args.repo = args.repo.resolve(strict=True)
+        args.commonlib = args.commonlib.resolve(strict=True)
+        args.vcpkg = args.vcpkg.resolve(strict=True)
+        workspace = args.build_dir / '.toolkitprobe'
+        if any(p.is_relative_to(workspace) for p in (args.repo, args.commonlib, args.vcpkg)):
+            raise ValueError('source repositories must be outside the managed build workspace')
+        if args.receipt.resolve().is_relative_to(workspace):
+            raise ValueError('receipt must be outside the managed input and CMake directories')
+        workspace.mkdir(parents=True, exist_ok=True)
+        if not plain_path(workspace):
+            raise ValueError('build workspace cannot be a link')
+        with exclusive(workspace / 'build.lock', wait=0):
+            qualified_build(args, workspace)
         return 0
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print('ToolkitProbe build refused: ' + str(exc), file=sys.stderr)

@@ -39,8 +39,26 @@ cmake --build tools/toolkit-probe/build/portable
 ctest --test-dir tools/toolkit-probe/build/portable --output-on-failure
 ```
 
-The parent build/packaging scripts bind a clean source commit to DLL hash before
-creating an optional mod archive. Exact source blobs and all licenses are nested
+The build and packaging scripts bind a clean source commit to the DLL hash
+before creating an optional mod archive. The build script requires an enabled
+Release plugin target and reads the DLL path recorded by CMake for that target.
+From a developer shell with the pinned CommonLib checkout and a vcpkg checkout:
+
+```powershell
+python scripts/build_toolkit_probe.py --build-dir tools/toolkit-probe/build/receipt `
+  --receipt tools/toolkit-probe/build/receipt/probe-receipt.json `
+  --commonlib <absolute-clone-path> --vcpkg <vcpkg> --generator Ninja
+```
+
+The wrapper configures in its build workspace using exact committed ToolkitProbe
+files and private checkouts of the dependency revisions. It keeps that workspace
+exclusive through the tests, artifact hash and receipt. Repeated builds of the
+same inputs can reuse the output directory with a new receipt path. Choose a new
+build directory for different pinned inputs. An existing DLL needs a matching
+build record before it can be reused. After a failed or interrupted native
+build, the wrapper uses a fresh CMake output directory within the same workspace.
+
+Exact source blobs and all licenses are nested
 in `source.zip` to avoid installer option groups or source files under Data.
 Open that archive for `tools/toolkit-probe/README.md` and the repository `LICENSE`;
 install only the outer mod archive. A development DLL is not a release receipt.
