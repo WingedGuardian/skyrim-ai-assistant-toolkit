@@ -233,7 +233,33 @@ def activity(folder: Path) -> tuple:
 
 def newest_activity(folder: Path) -> float:
     """Newest write or read of any file (activity), or newest directory write (newest_mtime; uncertain = active)."""
+    if os.name == "nt" and daily_planning.get() is not None:
+        return _daily_task_activity(folder)
     return max(*activity(folder), newest_mtime(folder))
+
+
+def _daily_task_activity(folder: Path) -> float:
+    """Collect activity from Windows directory-entry metadata in one planning pass."""
+    latest = 0.0
+    pending = [folder]
+    while pending:
+        planning_checkpoint()
+        directory = pending.pop()
+        info = directory.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise OSError(f"symbolic link or reparse point is not a cleanup target: {directory}")
+        latest = max(latest, info.st_mtime)
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                planning_checkpoint()
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                    raise OSError(f"symbolic link or reparse point inside cleanup target: {entry.path}")
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(Path(entry.path))
+                else:
+                    latest = max(latest, info.st_mtime, info.st_atime)
+    return latest
 
 
 _READS_RECORDED = {}

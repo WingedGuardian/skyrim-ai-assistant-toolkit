@@ -11,6 +11,25 @@ def config(root):
     return cfg_for(root, archive_enabled=False, live_roots=[])
 
 
+@pytest.mark.parametrize("latest", ["file read", "file write", "empty directory"])
+def test_daily_task_activity_measures_reads_writes_and_directories(tmp_path, latest):
+    root = tmp_path / "task"
+    child = write(root / "nested" / "input.bin", b"input", days=10)
+    empty = root / "empty"
+    empty.mkdir()
+    when = max(root.stat().st_mtime, child.stat().st_atime, empty.stat().st_mtime) + 60
+    if latest == "file read":
+        os.utime(child, (when, child.stat().st_mtime))
+        expected = child.stat().st_atime
+    elif latest == "file write":
+        os.utime(child, (child.stat().st_atime, when))
+        expected = child.stat().st_mtime
+    else:
+        os.utime(empty, (empty.stat().st_atime, when))
+        expected = empty.stat().st_mtime
+    assert hk._daily_task_activity(root) == hk.newest_activity(root) == expected
+
+
 def test_archive_metadata_single_pass_preserves_fingerprint_and_activity(tmp_path, monkeypatch):
     root = tmp_path / "task"
     write(root / "first.bin", b"first", days=10)
@@ -110,14 +129,21 @@ def test_class_limited_coverage_discloses_unrequested_output(tmp_path, capsys):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="real Windows junction contract")
-def test_junction_holds_entire_task_without_visiting_target(tmp_path):
+@pytest.mark.parametrize("daily", [False, True])
+def test_junction_holds_entire_task_without_visiting_target(tmp_path, daily):
     write(tmp_path / "_CLAUDE_OUTPUT/held/unique.bin", b"unique")
     outside = write(tmp_path / "outside/keep.bin", b"external")
     write(tmp_path / "_CLAUDE_OUTPUT/healthy/keep.bin", b"kept")
     junction = tmp_path / "_CLAUDE_OUTPUT/held/node_modules"
     subprocess.run(["cmd", "/c", "mklink", "/J", str(junction), str(outside.parent)],
                    check=True, capture_output=True)
-    doc = hk.plan(config(tmp_path))
+    cfg = config(tmp_path)
+    control = hk._daily_module().PlanningControl(cfg, "fixture-code-hash", dry=True) if daily else None
+    token = hk.daily_planning.set(control)
+    try:
+        doc = hk.plan(cfg)
+    finally:
+        hk.daily_planning.reset(token)
     assert doc["coverage"]["targets_inspected"] == 1
     assert doc["coverage"]["targets_held"] == 1
     assert str(junction) in doc["coverage"]["held"][0]["reason"]
