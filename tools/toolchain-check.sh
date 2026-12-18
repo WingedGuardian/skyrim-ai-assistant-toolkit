@@ -113,7 +113,7 @@ if [ -n "$SPRIGGIT" ]; then
   # Spriggit.CLI without --version pulls whatever is newest, and an older one (0.40.0 =
   # net9.0) is just as untested, so the INSTALLED version must equal the pin, and the SDK
   # required follows the INSTALLED version.
-  PIN=$(tr -d '\r\n ' < "$ROOT/.config/dotnet-tools.json" 2>/dev/null | sed -n 's/.*"spriggit\.cli":{"version":"\([^"]*\)".*/\1/p')
+  PIN=$(tr -d '\r\n ' 2>/dev/null < "$ROOT/.config/dotnet-tools.json" | sed -n 's/.*"spriggit\.cli":{"version":"\([^"]*\)".*/\1/p')
   INSTALLED=$("$SPRIGGIT" --version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)
   if [ -z "$PIN" ]; then
     printf '  %-22s unknown       no pin readable from .config/dotnet-tools.json\n' "spriggit version"

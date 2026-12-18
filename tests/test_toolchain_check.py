@@ -37,13 +37,16 @@ def _fake(tmp_path: Path, spriggit_version: str, sdks: list[str]) -> Path:
     return b
 
 
-def _run(tmp_path: Path, spriggit_version: str, sdks: list[str]):
+def _run_capture(tmp_path: Path, spriggit_version: str, sdks: list[str]):
     b = _fake(tmp_path, spriggit_version, sdks)
     env = dict(os.environ)
     env["PATH"] = str(b).replace("\\", "/") + os.pathsep + env.get("PATH", "")
     env["TOOLCHAIN_DOTNET"] = str(b / "dotnet").replace("\\", "/")  # the harness shadows `dotnet` by name
-    p = subprocess.run([BASH, str(TOOL)], capture_output=True, text=True, env=env, timeout=120)
-    return p.stdout
+    return subprocess.run([BASH, str(TOOL)], capture_output=True, text=True, env=env, timeout=120)
+
+
+def _run(tmp_path: Path, spriggit_version: str, sdks: list[str]):
+    return _run_capture(tmp_path, spriggit_version, sdks).stdout
 
 
 def _line(out: str, label: str) -> str:
@@ -59,6 +62,19 @@ def test_pinned_version_with_sdk_10_is_ok(tmp_path):
     assert " ok " in _line(out, "spriggit version"), out
     assert " ok " in _line(out, "spriggit entry point"), out
     assert "spriggit-version" not in out and "spriggit-entry-point" not in out
+
+
+def test_missing_spriggit_manifest_reports_an_unknown_pin(tmp_path, monkeypatch):
+    root = tmp_path / "toolkit"
+    root.mkdir()
+    wrapper_bins = _bins(tmp_path)
+    monkeypatch.setenv("PATH", str(wrapper_bins).replace("\\", "/") + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", root.as_posix())
+    result = _run_capture(tmp_path, PIN, ["10.0.100"])
+    assert result.returncode == 1
+    assert "unknown" in _line(result.stdout, "spriggit version")
+    assert "spriggit-pin" in result.stdout.split("RESULT: DEGRADED", 1)[1]
+    assert "dotnet-tools.json" not in result.stderr
 
 
 def test_pinned_version_on_sdk_9_cannot_work(tmp_path):
