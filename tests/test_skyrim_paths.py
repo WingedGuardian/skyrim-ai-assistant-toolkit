@@ -135,6 +135,33 @@ def test_an_unambiguous_choice_stays_silent(tmp_path, capsys):
     assert capsys.readouterr().err == ""
 
 
+@pytest.mark.parametrize("source", ["environment", "paths file"])
+def test_a_configured_vr_runtime_resolves_cross_runtime_ambiguity(tmp_path, monkeypatch, capsys, source):
+    root = game_with(tmp_path, monkeypatch, "SkyrimVR.exe")
+    if source == "paths file":
+        toolkit = toolkit_with_env(tmp_path, f"SKYRIM_GAME_ROOT='{root.as_posix()}'\n")
+        monkeypatch.setattr(skyrim_paths, "TOOLKIT_ROOT", toolkit)
+        monkeypatch.delenv("SKYRIM_GAME_ROOT")
+    base = make_games(tmp_path, "Skyrim VR", "Skyrim Special Edition")
+    chosen, others = skyrim_paths.resolve_dir("PAPYRUS_LOG_DIR", "Logs/Script", base=base)
+    assert chosen == base / "Skyrim VR" / "Logs" / "Script"
+    assert others == [base / "Skyrim Special Edition" / "Logs" / "Script"]
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("exe,games", [
+    ("SkyrimVR.exe", ("Skyrim Special Edition", "Skyrim")),
+    ("SkyrimSE.exe", ("Skyrim Special Edition", "Skyrim Special Edition GOG")),
+])
+def test_known_runtime_still_warns_when_discovery_has_rivals(tmp_path, monkeypatch, capsys, exe, games):
+    game_with(tmp_path, monkeypatch, exe)
+    base = make_games(tmp_path, *games)
+    skyrim_paths.resolve_dir("PAPYRUS_LOG_DIR", "Logs/Script", base=base)
+    err = capsys.readouterr().err
+    assert "PAPYRUS_LOG_DIR" in err
+    assert "SKYRIM_GAME_ROOT" not in err
+
+
 # --------------------------------------------------------------------------
 # game_root(): the guard's tool-lookup precedence, reusing its paths-file reader
 # --------------------------------------------------------------------------
