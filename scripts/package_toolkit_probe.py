@@ -16,10 +16,29 @@ SOURCE = 'tools/toolkit-probe'
 
 
 def git(repo: Path, *args: str) -> bytes:
-    p = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, timeout=60)
+    p = subprocess.run(['git', '-C', str(repo), *args], capture_output=True, timeout=60,
+                       creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     if p.returncode:
         raise ValueError('git: ' + p.stderr.decode('utf-8', errors='replace').strip())
     return p.stdout
+
+
+def source_members(repo: Path, sha: str) -> dict[str, bytes]:
+    members = {}
+    # Read committed blobs directly: git archive may apply local export/eol attributes.
+    entries = git(repo, 'ls-tree', '-rz', sha, '--', SOURCE, 'LICENSE')
+    for entry in entries.split(b'\0'):
+        if not entry:
+            continue
+        meta, name_bytes = entry.split(b'\t', 1)
+        mode, kind, oid = meta.decode().split()
+        if mode not in ('100644', '100755') or kind != 'blob':
+            raise ValueError('source contains a link or unsupported git entry')
+        name = name_bytes.decode('utf-8')
+        members[name] = git(repo, 'cat-file', 'blob', oid)
+    if SOURCE + '/README.md' not in members or 'LICENSE' not in members:
+        raise ValueError('source archive lacks README or license')
+    return members
 
 
 def package(repo: Path, commit: str, dll: Path, receipt: Path, output: Path) -> None:
@@ -45,23 +64,9 @@ def package(repo: Path, commit: str, dll: Path, receipt: Path, output: Path) -> 
             or struct.unpack_from('<H', raw, pe + 4)[0] != 0x8664
             or not struct.unpack_from('<H', raw, pe + 22)[0] & 0x2000):
         raise ValueError('not an x64 PE DLL')
-    source_members = {}
-    # Read committed blobs directly: git archive may apply local export/eol attributes.
-    entries = git(repo, 'ls-tree', '-rz', sha, '--', SOURCE, 'LICENSE')
-    for entry in entries.split(b'\0'):
-        if not entry:
-            continue
-        meta, name_bytes = entry.split(b'\t', 1)
-        mode, kind, oid = meta.decode().split()
-        if mode not in ('100644', '100755') or kind != 'blob':
-            raise ValueError('source contains a link or unsupported git entry')
-        name = name_bytes.decode('utf-8')
-        source_members[name] = git(repo, 'cat-file', 'blob', oid)
-    if SOURCE + '/README.md' not in source_members or 'LICENSE' not in source_members:
-        raise ValueError('source archive lacks README or license')
     # Source/tools are recognized Data roots by mod installers. Keep exact source
     # blobs in an opaque nested archive, so only the DLL maps to game content.
-    members = {'source.zip': zip_bytes(source_members)}
+    members = {'source.zip': zip_bytes(source_members(repo, sha))}
     members['Data/SKSE/Plugins/ToolkitProbe.dll'] = raw
     members['build-receipt.json'] = (json.dumps(record, indent=2, sort_keys=True) + '\n').encode()
     members['README.txt'] = (
