@@ -19,17 +19,16 @@ import sys
 import time
 
 # SLOTS-BEGIN
-# Google Antigravity (antigravity.google/docs/hooks, read 2026-11-21). A PreToolUse hook gets
-# {"toolCall": {"name", "args"}, "workspacePaths": [...], ...} on stdin and answers {"decision": ...} on stdout.
-# NOT MEASURED: the docs show no deny example and do not say what a crash, bad output or a timeout does. The block
-# below is `deny` as the docs' field table defines it; until a live canary (ADAPTING.md section 7) shows Antigravity
-# stopping on it, treat this guard as unproven.
+# PreToolUse uses camelCase protojson. A valid deny is the documented refusal. User/workspace
+# hooks fail open on execution or output failure. The adapter's explicit error verdict covers
+# failures it can report; running-host enforcement remains to be measured (docs/antigravity.md).
 AGENT_NAME = "antigravity"
 STATIC_BLOCK = ('{"decision": "deny", "reason": "GUARD INERT: the toolkit adapter failed, so it checked nothing."}', 0, "")
-ASK_PREFIX = ("NEEDS YOUR CONFIRMATION -- the toolkit cannot ask through Antigravity, so it refuses instead. Stop, "
+ASK_PREFIX = ("NEEDS YOUR CONFIRMATION -- this adapter uses a refusal for confirmations. Stop, "
               "tell the user what you wanted to run and why; if they agree, they run it themselves. ")
 # Every Antigravity tool that writes a file or runs a command (docs "Supported tools"), by its own name.
-WRITE_TOOLS = ("write_to_file", "replace_file_content", "multi_replace_file_content")
+CLI_WRITE_TOOLS = ("write_file", "edit_file")
+WRITE_TOOLS = ("write_to_file", "replace_file_content", "multi_replace_file_content", *CLI_WRITE_TOOLS)
 SHELL_TOOLS = ("run_command", "manage_task")
 
 
@@ -38,13 +37,17 @@ def map_payload(raw):
     call = d["toolCall"]
     tool, args = call["name"], call.get("args") or {}
     workspaces = d.get("workspacePaths") or []
-    cwd = args.get("Cwd") or (workspaces[0] if workspaces and isinstance(workspaces[0], str) else "")
+    cwd = args.get("Cwd") or d.get("cwd") or (workspaces[0] if workspaces and isinstance(workspaces[0], str) else "")
     base = {"v": 1, "agent": "antigravity", "event": "pre_tool", "cwd": cwd, "tool_name": tool,
             "session_id": d.get("conversationId") or ""}
     if tool in WRITE_TOOLS:
         # Creating a new file takes no backup; replacing or editing one does.
-        op = "add" if tool == "write_to_file" and args.get("Overwrite") is False else "update"
-        return dict(base, kind="write", paths=[args["TargetFile"]], ops=[op])
+        path = args["Path" if tool in CLI_WRITE_TOOLS else "TargetFile"]
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError("file tool requires a nonempty path")
+        new_file = args.get("Overwrite") is False and (
+            tool == "write_to_file" or (tool == "write_file" and not args.get("Append")))
+        return dict(base, kind="write", paths=[path], ops=["add" if new_file else "update"])
     if tool == "manage_task":
         # Action send_input types Input into a running task (possibly a shell): judged as a command. Its other
         # actions (list, status, kill) run nothing new.
@@ -52,7 +55,7 @@ def map_payload(raw):
             return dict(base, kind="other")
         return dict(base, kind="shell", shell=None, command=args["Input"])
     if tool in SHELL_TOOLS:
-        # The docs call it "a Bash command"; on Windows the shell is not documented, so both dialects are tried.
+        # The hook launcher shell is separate from the tool's shell. Let the engine infer the command dialect.
         return dict(base, kind="shell", shell=None, command=args["CommandLine"])
     # UNMAPPED TOOLS ARE NOT GUARDED: anything that reaches this line is sent as kind other, which the engine
     # allows unjudged. Only a tool that neither writes nor runs anything may end up here.
@@ -70,6 +73,7 @@ def render_allow(context):
     return (json.dumps(out), 0, "")
 
 
+# The host supports ask and force_ask. Preserve this adapter's explicit refusal for engine asks.
 render_ask = None
 # SLOTS-END
 
