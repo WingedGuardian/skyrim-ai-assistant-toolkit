@@ -4,10 +4,9 @@
     python tools/adapters/antigravity/install.py            # dry run: prints what it would write
     python tools/adapters/antigravity/install.py --apply    # writes it
 
-Antigravity's docs do not say which shell runs a hook command on Windows, and a Skyrim folder usually has spaces
-in its path. So the command is written with nothing to quote: this interpreter and the adapter by their absolute
-paths, each shortened to its 8.3 name on Windows when it contains a space. An existing hooks.json is merged: only the
-toolkit's own entry is added or replaced, and a file this script cannot read is never overwritten.
+The host launches commands with cmd /c on Windows or sh -c on Unix. This interpreter and the adapter use absolute
+paths, with 8.3 names for Windows paths containing spaces when available. The hook starts beside hooks.json;
+the tool's working directory comes from its payload. Only the toolkit's named hook is written.
 NOT MEASURED: no live Antigravity session has run this hook yet (ADAPTING.md section 7 lists the canaries).
 """
 import argparse
@@ -50,8 +49,7 @@ def plan(root, python, adapter=None):
         if not isinstance(current, dict):
             raise ValueError("%s is not a JSON object; not touching it" % target)
     merged = dict(current)
-    # Absolute: the docs do not say which folder a hook starts in, and a relative path that does not resolve
-    # makes Python exit before the adapter's fail-closed code can run.
+    # The hook starts beside hooks.json, so use the adapter's absolute path from the toolkit root.
     merged[ENTRY] = entry(python, adapter or interpreter(str(Path(root) / ADAPTER)))
     return target, merged
 
