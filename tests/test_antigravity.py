@@ -73,6 +73,45 @@ def test_install_merges_and_never_overwrites_an_unreadable_file(tmp_path):
         m.plan(tmp_path, "C:/Py/python.exe")
 
 
+def test_install_refreshes_only_its_hook_and_preserves_explicit_disable(tmp_path):
+    m = _load("install")
+    adapter = tmp_path / m.ADAPTER
+    adapter.parent.mkdir(parents=True)
+    adapter.touch()
+    hooks = tmp_path / ".agents/hooks.json"
+    hooks.parent.mkdir()
+    previous = m.entry(m.interpreter(), m.interpreter(str(adapter)))
+    previous["PreToolUse"][0]["matcher"] = m.matcher(m.LEGACY_TOOLS)
+    previous.update(enabled=False, Stop=[{"command": "echo user note"}])
+    user = {"PreToolUse": [{"matcher": "view_file", "hooks": [{"command": "echo note"}]}]}
+    original = json.dumps({"user-review": user, m.ENTRY: previous}).encode()
+    hooks.write_bytes(original)
+    assert m.main(["--root", str(tmp_path), "--check"]) == 2
+    assert hooks.read_bytes() == original
+    assert m.main(["--root", str(tmp_path), "--apply"]) == 0
+    merged = json.loads(hooks.read_bytes())
+    assert merged["user-review"] == user
+    assert merged[m.ENTRY]["enabled"] is False and merged[m.ENTRY]["Stop"] == previous["Stop"]
+    assert merged[m.ENTRY]["PreToolUse"][0]["matcher"] == m.matcher(m.TOOLS)
+    saved = hooks.stat().st_mtime_ns
+    assert m.main(["--root", str(tmp_path), "--check"]) == 0
+    assert m.main(["--root", str(tmp_path), "--apply"]) == 0
+    assert hooks.stat().st_mtime_ns == saved
+
+
+def test_install_preserves_a_conflicting_named_hook(tmp_path):
+    m = _load("install")
+    adapter = tmp_path / m.ADAPTER
+    adapter.parent.mkdir(parents=True)
+    adapter.touch()
+    hooks = tmp_path / ".agents/hooks.json"
+    hooks.parent.mkdir()
+    original = json.dumps({m.ENTRY: {"PreToolUse": [{"matcher": "view_file", "hooks": [{"command": "echo review"}]}]}})
+    hooks.write_text(original, encoding="utf-8")
+    assert m.main(["--root", str(tmp_path), "--apply"]) == 2
+    assert hooks.read_text(encoding="utf-8") == original
+
+
 def map_call(tool, args, **metadata):
     payload = {"toolCall": {"name": tool, "args": args}, **metadata}
     return _load("adapter").map_payload(json.dumps(payload).encode())

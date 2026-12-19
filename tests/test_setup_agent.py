@@ -758,6 +758,53 @@ def update_rerun(game, tmp_path, stubs=(), hide=""):
                      env_overrides={"PATH": path_with(stubdir, BIN), "FAKE_WHICH_MISSING": hide})
 
 
+def test_explicit_antigravity_setup_installs_its_hook_and_guarded_update_keeps_it(game_dir, tmp_path):
+    hooks = game_dir / ".agents/hooks.json"
+    hooks.write_text(json.dumps({"mine": {"Stop": []}}), encoding="utf-8")
+    codex = (game_dir / ".codex/hooks.json").read_bytes()
+    args = ("--agent", "antigravity")
+    result = run_setup(game_dir, args=args)
+    assert result.returncode == 0, result.stdout + result.stderr
+    saved = hooks.read_bytes()
+    definition = json.loads(saved)
+    assert definition["mine"] == {"Stop": []}
+    matcher = definition["skyrim-toolkit-guard"]["PreToolUse"][0]["matcher"]
+    assert "write_file" in matcher and "edit_file" in matcher
+    assert (game_dir / RECORD).read_text().split() == ["antigravity"]
+    assert configured(game_dir, "AGENTS.md") and not configured(game_dir, "CLAUDE.md")
+    assert (game_dir / ".codex/hooks.json").read_bytes() == codex
+    assert run_setup(game_dir, args=args).returncode == 0
+    assert hooks.read_bytes() == saved
+    result = update_rerun(game_dir, tmp_path, stubs=("agy", "claude", "opencode"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "-> configuring: antigravity (toolkit update)" in result.stdout
+    assert hooks.read_bytes() == saved
+    assert (game_dir / RECORD).read_text().split() == ["antigravity"]
+    assert not configured(game_dir, "CLAUDE.md")
+    assert (game_dir / ".codex/hooks.json").read_bytes() == codex
+
+
+def test_antigravity_setup_refuses_invalid_hooks_without_recording_the_agent(game_dir):
+    hooks = game_dir / ".agents/hooks.json"
+    hooks.write_bytes(b"{invalid")
+    result = run_setup(game_dir, args=("--agent", "antigravity"))
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Antigravity hook registration could not be verified" in result.stdout
+    assert hooks.read_bytes() == b"{invalid"
+    assert not (game_dir / RECORD).exists()
+
+
+def test_setup_auto_and_all_leave_antigravity_unconfigured(game_dir, tmp_path):
+    result = plain_auto(game_dir, tmp_path, stubs=("agy", "opencode"), hide="claude codex")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (game_dir / RECORD).read_text().split() == ["opencode"]
+    assert not (game_dir / ".agents/hooks.json").exists()
+    result = run_setup(game_dir, args=("--agent", "all"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "antigravity" not in (game_dir / RECORD).read_text().split()
+    assert not (game_dir / ".agents/hooks.json").exists()
+
+
 def _applied_upgrade(game):
     """What 4.3.0's `upgrade-apply` leaves: a journal folder per applied operation."""
     j = game / ".modding-agent-harness" / "upgrades" / "0c23581ea66f45b49c165fe0dfa2f25f"

@@ -118,6 +118,7 @@ def write_render_config(root, folder):
 #: hooks start by themselves (the save vault and housekeeping). A release that changes one of them needs the user's
 #: separate go (`--accept-guard-changes`) before it is applied.
 GUARD_GLOBS = (".claude/hooks/*", ".claude/settings*.json", ".codex/*", ".opencode/hooks/*", ".opencode/plugins/*",
+               "tools/adapters/antigravity/adapter.py", "tools/adapters/antigravity/install.py",
                "agent/guards/*", "tools/agent-harness.py", "tools/skyguard/*", "tools/modding_harness/*",
                "tools/modding-harness.lock.json", "tools/resaver_cli_cache.py", "tools/shared_claims.py", "tools/kb-guard.sh",
                "tools/session-charter.sh", "GUARD-FILES.sha256",
