@@ -17,29 +17,9 @@ A modded Skyrim installation. Adapt paths and version-specific notes to your Sky
 - **Mod data**: `Data/` (ESPs, BSAs, meshes, textures, scripts)
 {{MOD_MANAGER_PATHS}}
 
-## Installed Modding Tools
-
-All under `tools/`:
-
-| Tool | Purpose | Usage |
-|------|---------|-------|
-| **Champollion** | Decompile Papyrus `.pex` → `.psc` | `tools/Champollion/Champollion.exe input.pex` |
-| **Caprica** | Compile Papyrus `.psc` → `.pex` | `tools/Caprica/Caprica.exe`; exact command (bare filename, two `-i`) in skill `skyrim-context` |
-| **XEditLib.dll** | Programmatic ESP/ESM reading via FFI | Load with koffi in Node.js (skill `xelib`) |
-| **Spriggit** | ESP ↔ YAML/JSON conversion (.NET) | `spriggit serialize ...` |
-| **AutoMod CLI** | NIF meshes, BSA archives, audio, MCM, ESP one-liners | `bash tools/automod-cli.sh <module> <command> --json` |
-| **PyFFI** | NIF geometry edit — **NiTriShape (LE-format) ONLY** (any modern Python with setuptools) | PyFFI / PyNifly below; skill `skyrim-nif` |
-| **PyNifly** | NIF read/write incl. **BSTriShape (SSE)** + **animation/controller authoring** (Python, prebuilt DLL) | PyFFI / PyNifly below; skill `skyrim-nif` |
-| **ReSaver CLI** | Headless `.ess` save parse / query / cross-reference / clean | `bash tools/resaver-cli.sh <op> <save.ess>`; ops, rules, backends: skill `skyrim-save` (writes are dry-run unless `--apply`, always a NEW file) |
-| **cosave-info** | READ-ONLY structural survey of an SKSE `.skse` co-save → JSON (which mods stashed co-save data + how much) | `bash tools/cosave-cli.sh <cosave.skse>` (Python 3; the cosave sits next to its `.ess`) |
-| **skyrim-winner** | **"Which plugin actually wins this record?"** Loads the FULL active load order and asks xEdit. | `bash tools/skyrim-winner.sh <winner\|chain> <formid> [plugin]` · `... conflicts <plugin>` -- needs **xeditlib**; skill `triage-and-conflicts` |
-| **papyrus-triage** | Turns `Papyrus.N.log` into bucketed, attributed counts. Rows **sum to the entry count**; the not-shown row prints even at zero. | `python tools/papyrus-triage.py [logfile] [--top N] [--all]` |
-| **crash-triage** | Reduces CrashLogger dumps (~5.5k lines each) to ranked signatures and labels the ones your knowledgebase already ruled on. | `python tools/crash-triage.py [dir\|file] [--frames N] [--all]` |
-| **DevBench** | **LIVE in-game** inspect / console / Papyrus / scenario via a localhost REST+MCP server — only while the game is actually running | `bash tools/devbench-cli.sh <verb>`; skill `devbench` |
-
 - Use DevBench for live game work (pausing: skill `devbench`); verify in-game. **Launch only via the queue**, with user approval (VR `vr-headless.sh`, SE/AE `skyrim-launch.py`; exact commands: skill `devbench`); nothing else may start Skyrim or SteamVR.
 
-> **Note**: only papyrus-triage, crash-triage and cosave-info are bundled (Python 3). How to install and verify each one: `docs/installing-tools.md`.
+Commands and tool-specific limits are in [Installed Modding Tools](#installed-modding-tools) below.
 
 ## Where the rest lives
 
@@ -89,46 +69,23 @@ Nexus also has a free API (versions, changelogs, dependencies). `bash tools/nexu
 
 ## Knowledgebase
 
-`KNOWLEDGEBASE.md` (project root) is the master reference for all discovered quirks, gotchas, and cross-version differences. **Always consult it before making changes** to avoid repeating past mistakes.
-
-### Two files, and which one to WRITE to
-
-| file | owner | shipped in the zip? |
-|---|---|---|
-| `KNOWLEDGEBASE.md` | the toolkit | **yes** — replaced on every update |
-| `KNOWLEDGEBASE.local.md` | **you**: your facts AND your instructions | **never** — the release refuses to contain it |
-
-**Standing instruction**: after every debugging session, mod investigation, or web
-research, extract any new facts (engine quirks, VR vs SSE differences, API gotchas,
-tool limitations) and append them to **`KNOWLEDGEBASE.local.md`**, creating it if it
-does not exist. Read both files; write only to the local one. If the install is a git
-repository that does not ignore that file, commit it alone by explicit path (`git add -- <file>`, then
-`git commit -m "KB notes" -- <file>`). Never push.
+**Read both knowledgebase files before making changes.** The toolkit ships and replaces `KNOWLEDGEBASE.md` on
+updates. Move personal notes from that file to `KNOWLEDGEBASE.local.md`, which the release excludes.
 
 ### Your preferences: `## My preferences`, read every session
 
-`KNOWLEDGEBASE.local.md` holds the user's facts AND their standing instructions. Its
-`## My preferences` section is the user's instructions to you: **read it at the start of every
-session and follow it**. Never grant or imply an exception to it; no doc outranks it. On agents with
-session hooks the guards print it at session start; that is the same text. Read the rest of the file before making changes. When the user states a lasting
-preference ("always…", "never…", "from now on…"), add it to that section. When you create the
-file, start it with an empty `## My preferences` section.
-
-**Why the split:** updating extracts the new zip over your install, which *replaces* every
-shipped file, so notes appended to a shipped file are lost silently at the next update.
-
-⚠ If you already have accumulated notes inside `KNOWLEDGEBASE.md` from an older
-version, move them to `KNOWLEDGEBASE.local.md` now. Anything left in the shipped file
-is lost at the next update.
+Follow `## My preferences` in `KNOWLEDGEBASE.local.md` from the start of every session. Session hooks print
+the same instructions. Record lasting preferences there and append findings from each debugging session, mod
+investigation, or web search to the local file. Create it with an empty `## My preferences` section if needed.
+Write to the local file only. If the install uses Git and the file is eligible for tracking, commit it alone by
+explicit path and keep that commit local.
 
 ### The copy that covers the install you already have
 
-At every session start the guards run `tools/kb-guard.sh`. It snapshots the knowledgebase files and
-the generated instruction files into `.claude/backups/kb/<stamp>/` when they change, and alarms if one
-vanishes, empties or loses more than half its bytes. No session hooks on your agent? Run
-`bash tools/kb-guard.sh --verbose` yourself at the start of a session. ⚠ The snapshot is the
-protection and the alarm is a convenience: an update that REPLACES a file with a bigger one raises
-no alarm. Details: `docs/safety-philosophy.md`.
+At session start `tools/kb-guard.sh` snapshots changed knowledgebase and generated instructions to
+`.claude/backups/kb/<stamp>/`. If your host lacks session hooks, run `bash tools/kb-guard.sh --verbose`.
+The alarm catches missing, empty, or more than half-shrunk files. The snapshot also protects against
+replacement by a larger file. See `docs/safety-philosophy.md`.
 
 ## Top Gotchas (Always In Context)
 
@@ -306,6 +263,29 @@ After every session, near-miss or surprise, ask whether a new guard rule, protec
 The confidence scale (95-100% verified, 80-94% strong, 60-79% research more, < 60% do not proceed) is in `docs/safety-philosophy.md`.
 
 ---
+
+## Installed Modding Tools
+
+All under `tools/`:
+
+| Tool | Purpose | Usage |
+|------|---------|-------|
+| **Champollion** | Decompile Papyrus `.pex` → `.psc` | `tools/Champollion/Champollion.exe input.pex` |
+| **Caprica** | Compile Papyrus `.psc` → `.pex` | `tools/Caprica/Caprica.exe`; exact command (bare filename, two `-i`) in skill `skyrim-context` |
+| **XEditLib.dll** | Programmatic ESP/ESM reading via FFI | Load with koffi in Node.js (skill `xelib`) |
+| **Spriggit** | ESP ↔ YAML/JSON conversion (.NET) | `spriggit serialize ...` |
+| **AutoMod CLI** | NIF meshes, BSA archives, audio, MCM, ESP one-liners | `bash tools/automod-cli.sh <module> <command> --json` |
+| **PyFFI** | NIF geometry edit — **NiTriShape (LE-format) ONLY** (any modern Python with setuptools) | PyFFI / PyNifly below; skill `skyrim-nif` |
+| **PyNifly** | NIF read/write incl. **BSTriShape (SSE)** + **animation/controller authoring** (Python, prebuilt DLL) | PyFFI / PyNifly below; skill `skyrim-nif` |
+| **ReSaver CLI** | Headless `.ess` save parse / query / cross-reference / clean | `bash tools/resaver-cli.sh <op> <save.ess>`; ops, rules, backends: skill `skyrim-save` (writes are dry-run unless `--apply`, always a NEW file) |
+| **cosave-info** | READ-ONLY structural survey of an SKSE `.skse` co-save → JSON (which mods stashed co-save data + how much) | `bash tools/cosave-cli.sh <cosave.skse>` (Python 3; the cosave sits next to its `.ess`) |
+| **skyrim-winner** | **"Which plugin actually wins this record?"** Loads the FULL active load order and asks xEdit. | `bash tools/skyrim-winner.sh <winner\|chain> <formid> [plugin]` · `... conflicts <plugin>` -- needs **xeditlib**; skill `triage-and-conflicts` |
+| **papyrus-triage** | Turns `Papyrus.N.log` into bucketed, attributed counts. Rows **sum to the entry count**; the not-shown row prints even at zero. | `python tools/papyrus-triage.py [logfile] [--top N] [--all]` |
+| **crash-triage** | Reduces CrashLogger dumps (~5.5k lines each) to ranked signatures and labels the ones your knowledgebase already ruled on. | `python tools/crash-triage.py [dir\|file] [--frames N] [--all]` |
+| **DevBench** | **LIVE in-game** inspect / console / Papyrus / scenario via a localhost REST+MCP server — only while the game is actually running | `bash tools/devbench-cli.sh <verb>`; skill `devbench` |
+
+
+> **Note**: only papyrus-triage, crash-triage and cosave-info are bundled (Python 3). How to install and verify each one: `docs/installing-tools.md`.
 
 ## Core Modding Principle: Vanilla Game as Frame of Reference
 
