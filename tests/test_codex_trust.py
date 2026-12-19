@@ -212,8 +212,11 @@ def test_narrow_reader_reads_the_shapes_codex_writes(tmp_path):
 
 
 def test_narrow_reader_agrees_with_tomllib(tmp_path):
-    """A separate test, so a Python without tomllib reports a SKIP here instead of passing silently."""
-    tomllib = pytest.importorskip("tomllib")
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib
+
     root = _install(tmp_path)
     exp = _expected(root)
     cfg = _config(tmp_path, {k: {"trusted_hash": h, "enabled": True} for k, h in exp.items()}, root,
