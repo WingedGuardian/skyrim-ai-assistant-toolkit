@@ -2,7 +2,7 @@
 
 > For a development clone: `tests/` and `scripts/prepush-gate.py` are not in the release zip.
 
-CI uses the [core-owned policy](https://github.com/WingedGuardian/modding-agent-harness/blob/6d11bb7d54827c7f67d8cde6a92da9fbc6c0b1a7/CONTRIBUTING.md),
+CI uses the [core-owned policy](https://github.com/WingedGuardian/modding-agent-harness/blob/43aa26ab84bd5eb0906ecfc6f097b29afa3a8575/CONTRIBUTING.md),
 pinned independently of the runtime harness revision.
 
 ## Pull request and issue text
