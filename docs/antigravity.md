@@ -32,10 +32,11 @@ Until then, get user approval before changing game files.
 
 ## Set up
 
-1. Run `bash setup.sh --agent generic` (portable instructions and skills).
-2. Dry-run, then register the guard:
-   `python tools/adapters/antigravity/install.py` then `python tools/adapters/antigravity/install.py --apply`.
-   It merges into an existing `.agents/hooks.json` and never overwrites one it cannot read.
+1. Run `bash setup.sh --agent antigravity` for the portable instructions and workspace hook. This target is
+   opt-in. It records `antigravity` in the setup journal for future guarded updates.
+2. Use `python tools/adapters/antigravity/install.py` to preview hook registration or add `--check` to verify
+   an existing registration. Setup preserves other hooks and a disabled toolkit entry. When a guarded update
+   reports hook drift, repair it with explicit Antigravity setup before retrying the update.
 3. Qualify the host in a disposable scratch install. Confirm explicit refusals on the decoy plugin and allowed
    operations on ordinary fixtures. Check host failure reporting separately with a benign control. Record the
    client version, surface and outcomes. See [live verification](../ADAPTING.md#7-required-proof-before-any-claim).
