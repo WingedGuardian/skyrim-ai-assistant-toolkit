@@ -27,8 +27,9 @@ Until then, get user approval before changing game files.
 - **Interactive confirmations.** The host supports `ask` and `force_ask`. This adapter renders engine asks as explicit
   refusals and shows the reason. The toolkit registers `PreToolUse`. The host also documents `SessionStart`,
   `PreInvocation`, `PostInvocation`, `PostToolUse`, and `Stop`.
-- **Coverage.** The matcher covers the tools in the table. MCP calls, delegation, workflows, and tool calls made
-  by subagents still need live verification. Use `python tools/agent-harness.py update-check` for the manual update check.
+- **Coverage.** The guard checks the tools in the table. Other tools, including `generate_image` on hosts that
+  expose it, run outside this matcher. MCP calls, delegation, workflows, and tool calls made by subagents still
+  need live verification. Use `python tools/agent-harness.py update-check` for the manual update check.
 
 ## Set up
 
