@@ -58,11 +58,17 @@ def test_exact_pass_reuse_preserves_always_checks(tmp_path, monkeypatch):
 
     monkeypatch.setattr(gate.Gate, "step", step)
     monkeypatch.setattr(gate.Gate, "parallel", parallel)
+    monkeypatch.setenv("RB_PRESSURE_FILE", str(tmp_path / "first-run.json"))
+    monkeypatch.setenv("RB_PARENT_CPU_CAP", "24")
     assert gate.main(["--base", "base-1"]) == 0
     cold_checks = checks.copy()
+    monkeypatch.setenv("RB_PRESSURE_FILE", str(tmp_path / "repeat-run.json"))
     assert gate.main(["--base", "base-1"]) == 0
     assert runs == [[always, selected], [always]]
     assert len(cold_checks) == 4 and checks == cold_checks * 2
+    monkeypatch.setenv("RB_PARENT_CPU_CAP", "18")
+    assert gate.main(["--base", "base-1"]) == 0
+    assert runs[-1] == [always, selected]
 
     for change in ({"head": "commit-2"}, {"toolchain": ["python-2"]}, {"status": "?? stray.py"}):
         state.update(change)

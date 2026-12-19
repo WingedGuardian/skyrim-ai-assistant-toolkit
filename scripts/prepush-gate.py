@@ -169,9 +169,10 @@ def preflight(py):
 def pass_key(base, files, toolchain, head, status):
     if status != "" or not head or not all(toolchain or ()):
         return None
-    # Hash the complete process environment without writing it to disk. Shell bookkeeping
-    # varies between the manual command and the hook without changing toolkit test behavior.
-    env = {name: value for name, value in os.environ.items() if name not in {"_", "SHLVL", "PROMPT"}}
+    # The resource budget gives each run a fresh pressure file for worker dispatch.
+    # The path is bookkeeping. Keep the resource cap and test environment in the key.
+    bookkeeping = {"_", "SHLVL", "PROMPT", "RB_PRESSURE_FILE"}
+    env = {name: value for name, value in os.environ.items() if name not in bookkeeping}
     binding = [1, hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), head, base, files, toolchain, env]
     return hashlib.sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
 
