@@ -85,11 +85,24 @@ def registration(current, wanted):
     if (group.get("matcher") not in (matcher(LEGACY_TOOLS), matcher(TOOLS)) or not isinstance(handlers, list)
             or len(handlers) != 1 or not isinstance(handlers[0], dict)):
         raise ValueError(f"{ENTRY} contains a custom PreToolUse handler; review it before setup")
-    command = handlers[0].get("command")
-    script = command.rpartition(" -B ")[2] if isinstance(command, str) else ""
+    handler = handlers[0]
+    command = handler.get("command", "")
+    program, separator, script = command.rpartition(" -B ") if isinstance(command, str) else ("", "", "")
     expected = wanted["PreToolUse"][0]["hooks"][0]["command"].rpartition(" -B ")[2]
-    # On Windows an existing registration can use the short path for the adapter directory too.
-    if script != expected and not script.rstrip("'\"").replace("\\", "/").casefold().endswith("/" + ADAPTER):
+    if handler.get("type") != "command" or not (program and separator):
+        raise ValueError(f"{ENTRY} contains a custom PreToolUse handler; review it before setup")
+    if os.name == "nt":
+        shell_word(program)
+        shell_word(script)
+        # Resolve short Windows paths when the existing registration uses another spelling.
+        same_script = script == expected or (
+            Path(script).is_absolute() and Path(script).resolve() == Path(expected).resolve())
+    else:
+        program_args = shlex.split(program)
+        if len(program_args) != 1 or program != shell_word(program_args[0]):
+            raise ValueError(f"{ENTRY} contains a custom PreToolUse handler; review it before setup")
+        same_script = script == expected
+    if not same_script:
         raise ValueError(f"{ENTRY} points to a different hook; review it before setup")
     if "enabled" in existing and type(existing["enabled"]) is not bool:
         raise ValueError(f"{ENTRY} enabled must be a boolean")

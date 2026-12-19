@@ -112,6 +112,22 @@ def test_install_preserves_a_conflicting_named_hook(tmp_path):
     assert hooks.read_text(encoding="utf-8") == original
 
 
+def test_install_preserves_a_named_hook_for_a_different_checkout(tmp_path):
+    installer = _load("install")
+    root, other = (tmp_path / name for name in ("target", "other"))
+    for folder in (root, other):
+        adapter = folder / installer.ADAPTER
+        adapter.parent.mkdir(parents=True)
+        adapter.touch()
+    hooks = root / ".agents/hooks.json"
+    hooks.parent.mkdir()
+    previous = installer.entry(installer.interpreter(), installer.interpreter(str(other / installer.ADAPTER)))
+    original = json.dumps({installer.ENTRY: previous}).encode()
+    hooks.write_bytes(original)
+    assert installer.main(["--root", str(root), "--apply"]) == 2
+    assert hooks.read_bytes() == original
+
+
 def map_call(tool, args, **metadata):
     payload = {"toolCall": {"name": tool, "args": args}, **metadata}
     return _load("adapter").map_payload(json.dumps(payload).encode())
