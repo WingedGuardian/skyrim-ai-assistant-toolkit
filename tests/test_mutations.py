@@ -6719,11 +6719,13 @@ MUTATIONS += [
 _TC = "tests/test_toolchain_check.py::"
 _AM = "tests/test_automod_cli.py::"
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
+    # Accept any nonempty output so these mutations still exercise the wrapper's output check.
+    # An empty pattern selects the exit-code check, which also rejects these failing wrappers.
     ("tools/toolchain-check.sh", '''wrapper automod-cli "$ROOT/tools/automod" "Spooky's AutoMod Toolkit"''',
-     'wrapper automod-cli "$ROOT/tools/automod" ""', _TC + "test_automod_cloned_but_not_built_is_not_ok",
+     'wrapper automod-cli "$ROOT/tools/automod" "."', _TC + "test_automod_cloned_but_not_built_is_not_ok",
      "t6b-toolchain-automod-identity"),
     ("tools/toolchain-check.sh", 'wrapper resaver-cli "$ROOT/tools/resaver-cli/ReSaver.jar" "need <op>"',
-     'wrapper resaver-cli "$ROOT/tools/resaver-cli/ReSaver.jar" ""',
+     'wrapper resaver-cli "$ROOT/tools/resaver-cli/ReSaver.jar" "."',
      _TC + "test_resaver_whose_driver_cannot_compile_is_not_ok", "t6b-toolchain-resaver-identity"),
     ("tools/toolchain-check.sh", '  elif [ ! -e "$dep" ]; then', "  elif false; then",
      _TC + "test_resaver_without_its_jar_is_optional_not_ok", "t6b-toolchain-absent-dependency-is-optional"),
