@@ -69,23 +69,27 @@ Nexus also has a free API (versions, changelogs, dependencies). `bash tools/nexu
 
 ## Knowledgebase
 
-**Read both knowledgebase files before making changes.** The toolkit ships and replaces `KNOWLEDGEBASE.md` on
-updates. Move personal notes from that file to `KNOWLEDGEBASE.local.md`, which the release excludes.
+**Read both knowledgebase files before making changes to avoid repeating past mistakes.** The project-root `KNOWLEDGEBASE.md` is the reference
+for engine quirks, gotchas and cross-version differences. Each update replaces it, silently losing anything
+added there. **Move personal notes to `KNOWLEDGEBASE.local.md` now.** The release refuses to include this
+file, which contains your facts AND your standing instructions.
 
 ### Your preferences: `## My preferences`, read every session
 
-Follow `## My preferences` in `KNOWLEDGEBASE.local.md` from the start of every session. Session hooks print
-the same instructions. Record lasting preferences there and append findings from each debugging session, mod
-investigation, or web search to the local file. Create it with an empty `## My preferences` section if needed.
-Write to the local file only. If the install uses Git and the file is eligible for tracking, commit it alone by
-explicit path and keep that commit local.
+**Read and follow `## My preferences` at every session start.** Session guards print the same text.
+Never grant or imply an exception to these instructions. They take precedence over all other docs.
+Record lasting preferences there (“always…”, “never…”, “from now on…”). After every debugging session,
+mod investigation or web search, append new facts (engine quirks, VR vs SSE differences, API gotchas,
+tool limitations) to the local file. Create it with an empty `## My preferences` if needed.
+**Write only to the local file.** If the install uses Git and the local file is eligible for tracking, commit it alone by explicit path
+(`git add -- <file>`, then `git commit -m "KB notes" -- <file>`). Never push it.
 
 ### The copy that covers the install you already have
 
-At session start `tools/kb-guard.sh` snapshots changed knowledgebase and generated instructions to
-`.claude/backups/kb/<stamp>/`. If your host lacks session hooks, run `bash tools/kb-guard.sh --verbose`.
-The alarm catches missing, empty, or more than half-shrunk files. The snapshot also protects against
-replacement by a larger file. See `docs/safety-philosophy.md`.
+At every session start `tools/kb-guard.sh` snapshots changed knowledgebase files and generated instructions to
+`.claude/backups/kb/<stamp>/`. If your host lacks session hooks, run `bash tools/kb-guard.sh --verbose` yourself
+at session start. The alarm catches missing files, empty files or files that lose more than half their bytes.
+**The snapshots provide recovery.** A larger replacement raises no alarm. See `docs/safety-philosophy.md`.
 
 ## Top Gotchas (Always In Context)
 
