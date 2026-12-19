@@ -17,6 +17,10 @@ import hashlib
 import importlib.util
 import io
 import json
+import math
+import os
+import sqlite3
+import uuid
 import subprocess
 import sys
 import time
@@ -33,7 +37,7 @@ if "housekeep" not in sys.modules:
 # Every file lives under the CONFIG's root, never this module's: a test with its own config can never touch -- or
 # trigger a run against -- the real install's state. last-plan.json is overwritten each run, never a series.
 NAMES = {"LOG": "daily.log", "PLAN": "last-plan.json", "REVIEW": "REVIEW-NEEDED.md", "ALERTS": "alerts.txt",
-         "SIZES": "agent-output-size.json", "STAMP": "last-daily.json"}
+         "SIZES": "agent-output-size.json", "STAMP": "last-daily.json", "PROGRESS": "daily-inventory.sqlite3"}
 
 
 def f(cfg, name) -> Path:
@@ -43,19 +47,203 @@ CODE_FILES = ("housekeep.py", "housekeep_archive.py", "housekeep_archive_policy.
               "housekeep_backups.py", "modding_harness/housekeep_budget.py", "modding_harness/windows_recycle.py")
 
 
-def running_games(names):
-    if sys.platform != "win32":
+class DailyDeferred(RuntimeError):
+    """The daily run must yield at the next safe boundary."""
+
+
+class GameProbeUnavailable(RuntimeError):
+    pass
+
+
+def running_games(names, *, strict=False):
+    if sys.platform != "win32" or not names:
         return []
-    # A tasklist that fails or hangs cannot say the game is closed: treat them all as running, and the cleanup waits.
+    # A failed process query never grants permission to start an action.
     try:
-        got = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace", timeout=60,
-                             **housekeep.NO_WINDOW)
-    except (OSError, subprocess.SubprocessError):
+        got = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace",
+                             timeout=housekeep.planning_timeout(5), **housekeep.NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as exc:
+        if strict:
+            raise GameProbeUnavailable("game status could not be checked") from exc
         return list(names)
     if got.returncode != 0 or not got.stdout.strip():
+        if strict:
+            raise GameProbeUnavailable("game status could not be checked")
         return list(names)
     out = got.stdout.lower()
     return [g for g in names if '"{}"'.format(g.lower()) in out]
+
+
+def atomic_text(path, text):
+    part = path.with_name(".{}-{}.tmp".format(path.name, uuid.uuid4().hex))
+    try:
+        with part.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+        os.replace(part, path)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+class PlanningControl:
+    """Persist inventory hints after complete units. The apply pass never sees these hints."""
+
+    def __init__(self, cfg, sha, *, dry=False):
+        self.games = [] if dry else cfg.get("pause_while_running", housekeep.DEFAULTS["pause_while_running"])
+        minutes = cfg.get("daily_plan_minutes", housekeep.DEFAULTS["daily_plan_minutes"])
+        self.deadline = time.monotonic() + minutes * 60
+        self.next_probe = 0
+        self.reason = ""
+        self.scope = hashlib.sha256((sha + "\0" + json.dumps(cfg, sort_keys=True, default=str)).encode()).hexdigest()
+        self.path = None if dry else f(cfg, "PROGRESS")
+        self.cache = None
+        self.saved = self.reused = 0
+        self.phase_name = "preflight"
+        self.phase_start = time.monotonic()
+        self.timings = []
+
+    def phase(self, name):
+        now = time.monotonic()
+        self.timings.append((self.phase_name, now - self.phase_start))
+        self.phase_name = name
+        self.phase_start = now
+        self.check()
+
+    def timing_note(self):
+        entries = self.timings + [(self.phase_name, time.monotonic() - self.phase_start)]
+        return ", ".join("{} {:.1f}s".format(phase, seconds) for phase, seconds in entries)
+
+    def pause(self, *, force=False):
+        if self.games and not self.reason and (force or time.monotonic() >= self.next_probe):
+            try:
+                games = running_games(self.games, strict=True)
+                if games:
+                    self.reason = "game or VR runtime running: " + ", ".join(games)
+            except GameProbeUnavailable as exc:
+                self.reason = str(exc)
+            self.next_probe = time.monotonic() + 10
+        return self.reason
+
+    def remaining(self):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise DailyDeferred("planning time limit reached")
+        return remaining
+
+    def check(self, *, force=False):
+        self.remaining()
+        reason = self.pause(force=force)
+        if reason:
+            raise DailyDeferred(reason)
+        self.remaining()
+
+    def __enter__(self):
+        self.check(force=True)
+        if self.path is not None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            db = sqlite3.connect(self.path, timeout=1)
+            try:
+                with db:
+                    db.execute("CREATE TABLE IF NOT EXISTS scope (value TEXT)")
+                    db.execute("CREATE TABLE IF NOT EXISTS inventory (kind TEXT, path TEXT, identity TEXT, "
+                               "result TEXT, PRIMARY KEY (kind, path))")
+                    if db.execute("SELECT value FROM scope").fetchone() != (self.scope,):
+                        db.execute("DELETE FROM inventory")
+                        db.execute("DELETE FROM scope")
+                        db.execute("INSERT INTO scope VALUES (?)", (self.scope,))
+            except BaseException:
+                db.close()
+                raise
+            self.cache = db
+        return self
+
+    def __exit__(self, exc_type, *_):
+        if self.cache is not None:
+            try:
+                if exc_type is None or issubclass(exc_type, DailyDeferred):
+                    self.cache.commit()
+            finally:
+                self.cache.close()
+
+    def finish(self):
+        if self.cache is not None:
+            with self.cache:
+                self.cache.execute("DELETE FROM inventory")
+
+    @staticmethod
+    def identity(path):
+        st = path.stat()
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+    def remember(self, kind, path, identity, collect, *, validate=None):
+        self.check()
+        if self.cache is None:
+            return collect()
+        key = os.path.normcase(os.path.abspath(path))
+        identity = json.dumps(identity)
+        row = self.cache.execute("SELECT result FROM inventory WHERE kind=? AND path=? AND identity=?",
+                                 (kind, key, identity)).fetchone()
+        if row is not None:
+            try:
+                result = json.loads(row[0])
+            except (TypeError, ValueError):
+                result = None
+            if result is not None and (validate is None or validate(result)):
+                self.reused += 1
+                return result
+        result = collect()
+        if result is None:
+            return None  # An unreadable directory supplies no durable inventory.
+        self.cache.execute("INSERT OR REPLACE INTO inventory VALUES (?, ?, ?, ?)",
+                           (kind, key, identity, json.dumps(result)))
+        self.saved += 1
+        if self.saved % 32 == 0:
+            self.cache.commit()
+        return result
+
+    def hash_file(self, path, collect):
+        # Metadata is only a cache key here. No saved hash can replace a proof before mutation.
+        before = self.identity(path)
+
+        def prove():
+            result = collect()
+            if self.identity(path) != before:
+                raise OSError("file changed while being inventoried: {}".format(path))
+            return result
+
+        return self.remember("hash", path, before, prove)
+
+    def live_listing(self, directory, scan, validate):
+        try:
+            stamp = self.identity(directory)
+        except OSError:
+            return None
+
+        def complete():
+            listing = scan()
+            try:
+                unchanged = self.identity(directory) == stamp
+            except OSError:
+                unchanged = False
+            if not unchanged:
+                raise DailyDeferred("live directory changed while being listed: {}".format(directory))
+            if not validate(listing):
+                raise ValueError("invalid live directory listing")
+            return listing
+
+        return self.remember("live-listing", directory, stamp, complete, validate=validate)
+
+    def directory(self, directory, entries, scan):
+        # A live reference index is a size hint. Even a changed size here cannot authorize a cleanup action.
+        names = sorted(entries)
+        stamp = self.identity(directory)
+        for offset in range(0, len(names), 256):
+            batch = names[offset:offset + 256]
+            membership = hashlib.sha256(json.dumps(batch).encode()).hexdigest()
+            for size, name in self.remember("live-directory-{}".format(offset), directory, (stamp, membership),
+                                            lambda: scan(batch)):
+                if name not in entries:
+                    raise ValueError("cached reference is outside the current directory listing")
+                yield size, name
 
 
 def low_priority():
@@ -97,7 +285,10 @@ def due(cfg, now=None) -> str:
     if not cfg["daily_enabled"]:
         return "daily run disabled"
     try:
-        last = json.loads(f(cfg, "STAMP").read_text(encoding="utf-8")).get("started", 0)
+        stamp = json.loads(f(cfg, "STAMP").read_text(encoding="utf-8"))
+        last = stamp.get("finished", stamp.get("started", 0))
+        if isinstance(last, bool) or not isinstance(last, (int, float)) or not math.isfinite(last):
+            last = 0
     except (OSError, ValueError, AttributeError):
         last = 0
     if now - last < cfg["daily_every_hours"] * 3600:
@@ -142,7 +333,7 @@ def write_review(cfg, doc, sha):
     if held:
         lines += ["", "## Held targets", "", "Their byte sizes are unknown and excluded from totals.", ""]
         lines += ["- {} ({})".format(item["path"], item["reason"]) for item in held]
-    f(cfg, "REVIEW").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    atomic_text(f(cfg, "REVIEW"), "\n".join(lines) + "\n")
 
 
 def write_alerts(doc, cfg):
@@ -171,41 +362,75 @@ def write_alerts(doc, cfg):
 
 
 def run(cfg, dry=False, now=None) -> str:
-    """Plan, then (approved code only) apply within daily_minutes, counted from the end of planning (a plan longer
-    than the box once left every action deferred, day after day). Returns the one-line summary for the next session."""
+    """Build a complete plan within its own budget, then check before starting a separate apply budget."""
     now = time.time() if now is None else now
     stamp = datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M")
     f(cfg, "STAMP").parent.mkdir(parents=True, exist_ok=True)
-    if not dry:
-        f(cfg, "STAMP").write_text(json.dumps({"started": now}), encoding="utf-8")
     low_priority()
     sha = code_sha256()
     ok = approved(cfg)
     buf = io.StringIO()
+    control = PlanningControl(cfg, sha, dry=dry)
+    outcome = "failed"
+    doc = None
     done = None
-    with redirect_stdout(buf):
-        doc = housekeep.plan(cfg)
-        housekeep.print_coverage(doc)
-        housekeep.print_rows(doc["rows"], "plan", doc["actions"])
-        f(cfg, "PLAN").write_text(json.dumps(doc, indent=1), encoding="utf-8")
+    started = time.monotonic()
+    try:
+        with redirect_stdout(buf):
+            token = housekeep.daily_planning.set(control)
+            try:
+                with control:
+                    complete = housekeep.plan(cfg)
+                    control.phase("publish plan")
+                    housekeep.print_coverage(complete)
+                    housekeep.print_rows(complete["rows"], "plan", complete["actions"])
+                    encoded = json.dumps(complete, indent=1)
+                    control.check(force=True)
+                    atomic_text(f(cfg, "PLAN"), encoded)
+                    doc = complete
+                    control.finish()
+                    # Publication is complete. The next phase uses its own apply deadline.
+                    control.timings.append((control.phase_name, time.monotonic() - control.phase_start))
+                    control.phase_name = "review and apply"
+                    control.phase_start = time.monotonic()
+            finally:
+                housekeep.daily_planning.reset(token)
+            if not ok:
+                write_review(cfg, doc, sha)
+            elif not dry and doc["actions"]:
+                reason = control.pause(force=True)
+                if reason:
+                    raise DailyDeferred(reason)
+                done = housekeep.apply(doc, cfg, deadline=time.time() + cfg["daily_minutes"] * 60,
+                                       summary=True, pause=control.pause)
         if not ok:
-            write_review(cfg, doc, sha)
+            summary = "today's run only PLANNED ({} actions, {:.1f} GiB) because the code changed; review {}".format(
+                len(doc["actions"]), sum(a["bytes"] for a in doc["actions"]) / GIB, f(cfg, "REVIEW"))
+        elif dry or done is None:
+            summary = "today's run planned {} action(s), {:.1f} GiB{}".format(
+                len(doc["actions"]), sum(a["bytes"] for a in doc["actions"]) / GIB, " (dry run)" if dry else "")
         else:
-            # Keep the previous review receipt: approval does not prove its notes obsolete.
-            if not dry and doc["actions"]:
-                done = housekeep.apply(doc, cfg, deadline=time.time() + cfg["daily_minutes"] * 60, summary=True)
-    if not dry:                     # the docstring's "plan and report only": a dry run must not move the growth baseline
+            summary = "today's run ({}): {:.2f} GiB done; {} refused/failed; {} left for the next run".format(
+                stamp, done["gib"], done["failed"], done["deferred"])
+            if done.get("paused"):
+                summary += " (apply paused because {})".format(done["paused"])
+        outcome = "paused" if done and done.get("paused") else "completed"
+    except DailyDeferred as exc:
+        outcome = "paused"
+        if doc is None:
+            summary = "planning deferred during {} because {}; previous plan retained".format(control.phase_name, exc)
+        else:
+            summary = "apply deferred because {}; complete plan retained".format(exc)
+    except Exception as exc:
+        log(cfg, "{} FAILED ({}: {})".format(stamp, type(exc).__name__, exc))
+        raise
+    finally:
+        if not dry:
+            atomic_text(f(cfg, "STAMP"), json.dumps({"started": now, "finished": time.time(), "outcome": outcome}))
+    if doc is not None and not dry:
         write_alerts(doc, cfg)
-    if not ok:
-        summary = "today's run only PLANNED ({} actions, {:.1f} GiB) because the code changed; review {}".format(
-            len(doc["actions"]), sum(a["bytes"] for a in doc["actions"]) / GIB, f(cfg, "REVIEW"))
-    elif dry or done is None:
-        summary = "today's run planned {} action(s), {:.1f} GiB{}".format(
-            len(doc["actions"]), sum(a["bytes"] for a in doc["actions"]) / GIB, " (dry run)" if dry else "")
-    else:
-        summary = "today's run ({}): {:.2f} GiB done; {} refused/failed; {} left for the next run".format(
-            stamp, done["gib"], done["failed"], done["deferred"])
-    log(cfg, "{} {}\n{}".format(stamp, summary, buf.getvalue()))
+    log(cfg, "{} {} ({:.1f}s, inventory units saved {}, reused {})\nStages: {}\n{}".format(
+        stamp, summary, time.monotonic() - started, control.saved, control.reused, control.timing_note(), buf.getvalue()))
     return "housekeep: " + summary + " -- " + str(f(cfg, "LOG"))
 
 

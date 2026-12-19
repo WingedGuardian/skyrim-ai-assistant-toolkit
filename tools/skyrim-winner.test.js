@@ -3,16 +3,11 @@
 // the xelib require was made lazy: before that, importing this file on a machine
 // without the DLL threw, so none of this could be covered at all.
 //
-// What cannot be covered here is the who-wins answer itself. That needs a real
-// 659-plugin load order and the DLL, so it stays oracle-tested on a real install
-// (a known FormID with a known winner). Pretending otherwise with mocks would
-// test the mock.
-
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
 
-const { parseTarget, ensureTrailingSep } = require('./skyrim-winner.js');
+const { parseTarget, ensureTrailingSep, runtimeTarget, rankChain, verifyLoaded } = require('./skyrim-winner.js');
 
 test('a bare hex FormID parses', () => {
   assert.deepStrictEqual(parseTarget('0003418E'), { formID: 0x0003418E, plugin: null });
@@ -70,4 +65,49 @@ test('an already-terminated game path is left exactly as it is', () => {
   assert.strictEqual(ensureTrailingSep('C:/Games/Skyrim/'), 'C:/Games/Skyrim/');
   const backslashed = 'C:' + String.fromCharCode(92) + 'Games' + String.fromCharCode(92);
   assert.strictEqual(ensureTrailingSep(backslashed), backslashed);
+});
+
+test('full and FE runtime IDs use different plugin slot tables', () => {
+  // xEdit can use one sequential list. Slot 02 here is Dragonborn in the editor
+  // fixture and HearthFires in the engine.
+  const slots = {
+    names: ['Skyrim.esm', 'Update.esm', 'Dragonborn.esm', 'Light.esl', 'HearthFires.esm'],
+    full: ['Skyrim.esm', 'Update.esm', 'HearthFires.esm', 'Dragonborn.esm'],
+    light: ['Light.esl'],
+    lightSupported: true,
+  };
+  assert.deepStrictEqual(runtimeTarget(0x02000801, slots), { plugin: 'HearthFires.esm', localID: 0x801 });
+  assert.deepStrictEqual(runtimeTarget(0xfe000801, slots), { plugin: 'Light.esl', localID: 0x801 });
+  assert.throws(() => runtimeTarget(0xff000801, slots), /runtime-created/);
+  assert.throws(() => runtimeTarget(0x05000801, slots), /unset runtime plugin slot/);
+  assert.throws(() => runtimeTarget(0xfe001801, slots), /unset runtime plugin slot/);
+  assert.throws(() => runtimeTarget(0xfe000801, { ...slots, lightSupported: false }), /light-plugin support/);
+  const vrFull = Array(255);
+  vrFull[254] = 'Full.esp';
+  assert.deepStrictEqual(runtimeTarget(0xfe12f801, { full: vrFull, lightSupported: false }),
+    { plugin: 'Full.esp', localID: 0x12f801 });
+});
+
+test('the runtime order decides all three reported VR disagreements', () => {
+  const order = [
+    'Skyrim.esm', 'Update.esm', 'HearthFires.esm', 'Dragonborn.esm', 'Dawnguard.esm',
+    'SkyrimVR.esm', 'ccQDRSSE001-SurvivalMode.esl', 'LegacyoftheDragonborn.esm',
+  ];
+  const ranks = new Map(order.map((name, i) => [name.toLowerCase(), i]));
+  for (const [xelibOverrides, expected] of [
+    [['LegacyoftheDragonborn.esm', 'SkyrimVR.esm'], ['SkyrimVR.esm', 'LegacyoftheDragonborn.esm']],
+    [['Dawnguard.esm', 'Dragonborn.esm'], ['Dragonborn.esm', 'Dawnguard.esm']],
+    [['ccQDRSSE001-SurvivalMode.esl', 'SkyrimVR.esm'], ['SkyrimVR.esm', 'ccQDRSSE001-SurvivalMode.esl']],
+  ]) {
+    assert.deepStrictEqual(rankChain('Skyrim.esm', xelibOverrides, ranks), ['Skyrim.esm', ...expected]);
+  }
+  assert.throws(() => rankChain('Skyrim.esm', ['Unknown.esp'], ranks), /unexpected file/);
+  assert.throws(() => rankChain('Dawnguard.esm', ['Dragonborn.esm'], ranks), /inconsistent/);
+});
+
+test('xEdit must load the complete plugin set before any result', () => {
+  verifyLoaded(['Skyrim.esm', 'Patch.esp'], ['Patch.esp', 'skyrim.esm']);
+  assert.throws(() => verifyLoaded(['Skyrim.esm', 'Patch.esp'], ['Skyrim.esm']), /different plugin set/);
+  assert.throws(() => verifyLoaded(['Skyrim.esm'], ['Skyrim.esm', 'skyrim.esm']), /different plugin set/);
+  assert.throws(() => verifyLoaded(['Skyrim.esm'], ['Other.esm']), /different plugin set/);
 });

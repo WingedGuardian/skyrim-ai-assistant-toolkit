@@ -285,14 +285,23 @@ Claude Code session, the session-start hook checks whether the daily run is due 
 `daily_every_hours`, 20; not while a process in `pause_while_running` runs, such as the game or SteamVR). If it is,
 the hook prints one line into the session **before anything starts** -- what will run, which approved version, where
 the log is -- and then starts `housekeep.py session` in the background without a window. One worker per install runs at a
-time. On Windows the worker and its children have a 0.75% machine CPU cap and a 384 MiB committed-memory cap.
-Foreground commands use the same budget. The worker paces its own reads and writes
+time. On Windows the background worker and its children have a CPU cap and a 384 MiB committed-memory cap.
+A directed command waits for the worker slot and then runs at below-normal priority without those background caps.
+The background worker paces its own reads and writes
 toward 4 MiB/s combined and 400 I/O operations/s. Native calls and OS cache activity may
 burst between checkpoints. Linux uses an address-space limit and cooperative CPU and I/O
 pacing. Other POSIX hosts use cooperative CPU and metadata pacing with an address-space limit.
 
-After planning, the apply pass stops starting actions after `daily_minutes` (10). Whatever is left waits for the
-next run. The run's summary is the next session's start note.
+The daily planner has its own `daily_plan_minutes` limit (10). It checks for the game and SteamVR
+during inventory and hashing. At the limit or on game start, it keeps the previous complete plan and saves completed
+reference inventory and hash work for the next attempt. A completed directory listing can be reused when its
+directory identity and timestamps are unchanged. These are hints for planning. Apply checks the current files
+and does not use the resume cache. A filesystem call that is already blocked can delay a cooperative stop.
+
+After a complete plan, the apply pass has a separate `daily_minutes` limit (10). It checks the game before
+applying or starting a new recycle batch. An in-progress operation can finish and a verified archive may retain its
+local payload. The interval before the next run starts when the attempt finishes. The next session note shows
+whether the run completed or yielded.
 
 It **applies only when the housekeep code matches `approved_sha256`** in your config. The first run, and the first
 run after any toolkit update that changes housekeep, only plans: it writes `.claude/diag/housekeep/REVIEW-NEEDED.md`

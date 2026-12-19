@@ -1144,13 +1144,11 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
     ),
 
     pytest.param(
-        # Gate the coverage check on resyncs again. The chunk walk breaks out without
-        # incrementing resyncs when it finds nothing, so this suppressed the guard on
-        # exactly the degenerate input it exists for.
+        # A high-coverage file may still contain a structurally invalid block.
         "tools/cosave-info.py",
-        '    if _r.get("coveragePct", 0) < 90 or _r.get("chunkCount", 0) == 0:',
-        '    if _r.get("resyncs", 0) and _r.get("coveragePct", 100) < 90:',
-        "tests/test_cosave.py::test_cosave_degrades_on_a_stub_that_parses_no_chunks",
+        '    if not result["complete"]:',
+        '    if result["coveragePct"] < 90:',
+        "tests/test_cosave.py::test_cosave_degrades_and_keeps_the_next_plugin",
         id="cosave-coverage-guard-self-suppressing",
     ),
 
@@ -1158,8 +1156,8 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
         # Drop the try/except around survey(). A missing file then exits 1, which this
         # tool's own contract defines as "parsed but degraded".
         "tools/cosave-info.py",
-        "    except Exception as e:",
-        "    except ZeroDivisionError as e:",
+        "    except OSError as error:",
+        "    except ZeroDivisionError as error:",
         "tests/test_cosave.py::test_cosave_refuses_a_missing_file",
         id="cosave-survey-exceptions-unhandled",
     ),
@@ -1176,13 +1174,10 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
     ),
 
     pytest.param(
-        # Remove the not-ok refusal entirely, so a file that is not a cosave stops
-        # being reported as one. (Anchored on the `if`, not on `sys.exit(2)` --
-        # that line appears twice and str.replace would revert the survey()
-        # try/except as well, crediting one mutation with two reverted fixes.)
+        # A rejected file must keep the distinct refusal exit code.
         "tools/cosave-info.py",
-        '    if not _r.get("ok"):',
-        "    if False:",
+        '    if not result["ok"]:\n        return 2',
+        '    if not result["ok"]:\n        return 0',
         "tests/test_cosave.py::test_cosave_refuses_a_file_that_is_not_a_cosave",
         id="cosave-non-cosave-exits-zero",
     ),
@@ -1316,7 +1311,7 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
     ),
     pytest.param(
         "tools/skyrim_paths.py",
-        "    if others:",
+        "    if others and not runtime_decided:",
         "    if False:",
         "tests/test_skyrim_paths.py::test_ambiguity_warns_naming_winner_loser_and_the_override",
         id="game-dir-warning-silenced",
@@ -1881,13 +1876,13 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
            "test_apply_refuses_a_file_changed_since_the_plan"),
           # apply recycles a fixture after the live file moved on -- now the only copy of those bytes.
           ("apply-skips-live-recheck",
-           '        if not Path(action["live"]).is_file() or memo.hash(action["live"]) != action["hash"]:',
+           '        if not resolved.is_file() or resolved.samefile(p) or memo.hash(resolved) != action["hash"]:',
            "        if False:", "test_apply_refuses_when_the_live_file_changed"),
           # A live database counts as a reference copy: its snapshots are recycled and lost at its next write.
-          ("state-file-as-reference", "                if os.path.splitext(f)[1].lower() in state:",
-           "                if False:", "test_a_snapshot_of_a_live_database_is_not_recreatable_but_still_deduplicated"),
+          ("state-file-as-reference", "    return os.path.splitext(name)[1].lower() in state_extensions",
+           "    return False", "test_a_snapshot_of_a_live_database_is_not_recreatable_but_still_deduplicated"),
           # A gzip that does not reproduce the log still sends the original to the bin.
-          ("gzip-no-round-trip", '    if d.hexdigest() != action["hash"] or ', "    if False or ",
+          ("gzip-no-round-trip", '    if gzip_digest(gz, action["bytes"]) != action["hash"] or ', "    if False or ",
            "test_a_gzip_that_does_not_round_trip_keeps_the_original"),
           # Review L3 LOW-3 / L2 LOW-7: the retired guard-store batches reach the bin, and only settled ones do.
           ("retired-never-swept",
@@ -1981,14 +1976,25 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
           ("daily-no-window", "tools/housekeep_daily.py",
            '    if now - last < cfg["daily_every_hours"] * 3600:', "    if False:",
            "tests/test_housekeep_rules.py::DailyRunGovernance::test_a_run_is_due_only_once_per_window"),
-          ("daily-ignores-running-game", "tools/housekeep_daily.py", "    if games:\n", "    if False:\n",
+          ("daily-ignores-running-game", "tools/housekeep_daily.py", '    if games:\n        return "waiting:', '    if False:\n        return "waiting:',
            "tests/test_housekeep_rules.py::DailyRunGovernance::test_a_running_game_postpones_it"),
+          ("ignore-plan-deadline", "tools/housekeep_daily.py", "        if remaining <= 0:", "        if False:",
+           "tests/test_housekeep_daily_resume.py::test_budget_deferral_keeps_prior_outputs_and_resumes_inventory"),
+          ("discard-resume-hit", "tools/housekeep_daily.py", "        if row is not None:", "        if False:",
+           "tests/test_housekeep_daily_resume.py::test_budget_deferral_keeps_prior_outputs_and_resumes_inventory"),
+          ("link-game-start-recheck", "tools/housekeep.py",
+           'paused(force=cls in ("link", "gzip"))', 'paused(force=False)',
+           "tests/test_housekeep_daily_resume.py::test_game_started_between_recheck_and_link_defers_the_write"),
+          ("archive-recycle-at-game-start", "tools/housekeep.py",
+           "            for i in range(0, len(victims), RECYCLE_BATCH):\n                if paused(force=True):",
+           "            for i in range(0, len(victims), RECYCLE_BATCH):\n                if False:",
+           "tests/test_housekeep_daily_resume.py::test_archive_payload_left_when_game_starts_gets_a_receipt"),
           ("apply-ignores-deadline", "tools/housekeep.py",
            "            if deadline is not None and time.time() > deadline:", "            if False:",
            "tests/test_housekeep_rules.py::DailyRunGovernance::test_the_deadline_defers_instead_of_running_long"),
           ("recycle-one-call-per-item", "tools/housekeep.py",
-           "            for i in range(0, len(paths), RECYCLE_BATCH):\n                res.update(_recycle_batch(recycler, paths[i:i + RECYCLE_BATCH], recycle_deadline))",
-           "            for i in range(0, len(paths), 1):\n                res.update(_recycle_batch(recycler, paths[i:i + 1], recycle_deadline))",
+           "            for i in range(0, len(paths), RECYCLE_BATCH):\n                if paused(force=True):\n                    break\n                res.update(_recycle_batch(recycler, paths[i:i + RECYCLE_BATCH], recycle_deadline))",
+           "            for i in range(0, len(paths), 1):\n                if paused(force=True):\n                    break\n                res.update(_recycle_batch(recycler, paths[i:i + 1], recycle_deadline))",
            "tests/test_housekeep_rules.py::DailyRunGovernance::test_recycling_is_batched_not_one_shell_call_per_item"),
           ("session-skips-daily", "tools/housekeep.py", "    if daily_due:\n        try:", "    if False:\n        try:",
            "tests/test_housekeep_rules.py::DailyRunGovernance::test_session_runs_the_daily_only_when_due_and_leaves_its_summary_as_the_next_note"),
@@ -6713,11 +6719,13 @@ MUTATIONS += [
 _TC = "tests/test_toolchain_check.py::"
 _AM = "tests/test_automod_cli.py::"
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
+    # Accept any nonempty output so these mutations still exercise the wrapper's output check.
+    # An empty pattern selects the exit-code check, which also rejects these failing wrappers.
     ("tools/toolchain-check.sh", '''wrapper automod-cli "$ROOT/tools/automod" "Spooky's AutoMod Toolkit"''',
-     'wrapper automod-cli "$ROOT/tools/automod" ""', _TC + "test_automod_cloned_but_not_built_is_not_ok",
+     'wrapper automod-cli "$ROOT/tools/automod" "."', _TC + "test_automod_cloned_but_not_built_is_not_ok",
      "t6b-toolchain-automod-identity"),
     ("tools/toolchain-check.sh", 'wrapper resaver-cli "$ROOT/tools/resaver-cli/ReSaver.jar" "need <op>"',
-     'wrapper resaver-cli "$ROOT/tools/resaver-cli/ReSaver.jar" ""',
+     'wrapper resaver-cli "$ROOT/tools/resaver-cli/ReSaver.jar" "."',
      _TC + "test_resaver_whose_driver_cannot_compile_is_not_ok", "t6b-toolchain-resaver-identity"),
     ("tools/toolchain-check.sh", '  elif [ ! -e "$dep" ]; then', "  elif false; then",
      _TC + "test_resaver_without_its_jar_is_optional_not_ok", "t6b-toolchain-absent-dependency-is-optional"),
@@ -12885,9 +12893,9 @@ MUTATIONS += [pytest.param(path, anchor, replacement, test, id="opus-" + name)
     ("tools/migrate-3x.py", '        snaps.remove(snap)\n        cands.append(_set_from_dir(snap.relative_to(root).as_posix(), snap))\n',
      '        snaps = []\n        cands.append(_set_from_dir(snap.relative_to(root).as_posix(), snap))\n',
      _OT + "test_a_later_4x_snapshot_does_not_hide_a_3x_one", "migrate-every-snapshot"),
-    ("tools/housekeep_daily.py", '    if got.returncode != 0 or not got.stdout.strip():\n        return list(names)\n', '',
+    ("tools/housekeep_daily.py", '    if got.returncode != 0 or not got.stdout.strip():', '    if False:',
      _OT + "test_a_failed_tasklist_is_not_no_game_for_the_daily_run", "daily-failed-tasklist"),
-    ("tools/housekeep_daily.py", '    if not dry:                     # the docstring', '    if True:                     # the docstring',
+    ("tools/housekeep_daily.py", '    if doc is not None and not dry:\n        write_alerts', '    if doc is not None:\n        write_alerts',
      _OT + "test_a_dry_run_does_not_move_the_growth_baseline", "daily-dry-run-baseline"),
     ("tools/skyguard/backup.py", '        if low and low[-1].endswith((".ess", ".skse")):\n', '        if False:\n',
      _OT + "test_restore_from_backup_refuses_half_a_save_pair[Saves/a.ess]", "restore-half-a-pair"),

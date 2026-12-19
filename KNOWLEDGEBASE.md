@@ -1055,12 +1055,11 @@ to stock parsing automatically (basic ops unaffected).
 
 The `.ess` is only half the save state — SKSE mods stash their own data in a sibling **co-save**
 (`SaveN_....skse`, same basename as the `.ess`). `bash tools/cosave-cli.sh <cosave.skse>` emits a
-**read-only** JSON survey: the header fields plus a per-opcode chunk inventory (count + total bytes),
-so you can see **which** plugins stashed co-save data (StorageUtil/PapyrusUtil, JContainers, per-mod
-blobs) and **how much** — the mod-state landscape the `.ess` never exposes. It surveys chunk
-*structure* (the `{u32 type, u32 version, u32 length}` walk, validated on real VR cosaves) and
-resyncs on a desync, reporting coverage — it does **not** decode each chunk's plugin-internal format
-(those are undocumented per-plugin). No install beyond Python 3; it never writes the cosave.
+**read-only** JSON survey of the SKSE header, plugin blocks, and their chunks. Each block
+reports its SKSE serialization UID. The aggregate inventory groups actual chunk opcodes by
+count and payload bytes. Exit 0 indicates complete structure, exit 1 comes with partial
+results and diagnostics, and exit 2 indicates an invalid header, unsupported format, or
+unreadable file. Plugin payloads are opaque to the survey. No install beyond Python 3.
 
 ### Decoding co-save chunks: `PLGN` and 8-byte counts
 
