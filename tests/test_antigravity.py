@@ -13,7 +13,7 @@ CUT = 24000      # antigravity.google/docs/rules: each instruction file is trunc
 CUT_HEADING = b"## Confidence Levels (Mandatory)"
 # setup.sh fills {{GAME_ROOT}}, {{CONFIG_DIR}}, {{LOADORDER_DIR}} and {{MOD_MANAGER_PATHS}} near the top, so a real
 # install's file is longer than this template: keep the named cut this far inside the limit.
-MARGIN = 1024
+MARGIN = 3000
 MUST_ARRIVE = [b"## Safety Rules", b"### DENIED", b"### ASKS THE USER", b"### Saves:", b"### The file lock",
                b"### General rules", b"### Iteration snapshots", b"Use DevBench for live game work"]
 
@@ -25,16 +25,35 @@ def _load(name):
     return mod
 
 
-def test_everything_that_protects_the_install_is_inside_antigravitys_cut():
-    agents = (REPO / "AGENTS.md").read_bytes()
+def assert_safety_before_cut(agents, margin):
     cut_at = agents.find(CUT_HEADING)
-    assert 0 < cut_at < CUT - MARGIN, "the section .agents/rules/antigravity.md names as the cut is too close to 24,000 bytes"
+    assert 0 < cut_at <= CUT - margin, "the Antigravity instructions leave too little room before the cut"
     for heading in MUST_ARRIVE:
         at = agents.find(heading)
         assert 0 < at < cut_at, heading
+
+
+def test_everything_that_protects_the_install_is_inside_antigravitys_cut():
+    assert_safety_before_cut((REPO / "AGENTS.md").read_bytes(), MARGIN)
     rules = (REPO / ".agents/rules/antigravity.md").read_text(encoding="utf-8")
     assert rules.startswith("---\ntrigger: always_on\n---\n")        # without a valid trigger it is discarded
     assert CUT_HEADING.decode()[len("## "):] in rules.replace("\n  ", " ")
+
+
+def test_rendered_mo2_paths_leave_room_before_antigravitys_cut(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "tools"))
+    from skyguard import upgrade_render
+
+    long_root = "C:/Fixture/" + "/".join(["Long workspace folder " + "x" * 35] * 4)
+    profile_dir = long_root + "/profiles/Modded Skyrim"
+    config = {"v": 1, "game_root": long_root + "/Skyrim VR", "config_dir": profile_dir,
+              "loadorder_dir": profile_dir, "skyrim_folder": "Skyrim VR", "python": "C:/Fixture/python.exe",
+              "bash": "C:/Fixture/bash.exe", "mod_manager": {"kind": "mo2", "instance": long_root,
+              "profile": "Modded Skyrim", "profile_dir": profile_dir, "mods": long_root + "/mods",
+              "overwrite": long_root + "/overwrite"}}
+    rendered = upgrade_render.prepare(tmp_path, REPO, ["AGENTS.md"], config)["AGENTS.md"]
+    assert len(rendered) > (REPO / "AGENTS.md").stat().st_size
+    assert_safety_before_cut(rendered, 1000)
 
 
 def test_install_merges_and_never_overwrites_an_unreadable_file(tmp_path):
