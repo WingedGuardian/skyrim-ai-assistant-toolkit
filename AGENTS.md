@@ -70,10 +70,11 @@ Nexus also has a free API (versions, changelogs, dependencies). `bash tools/nexu
 
 ## Knowledgebase
 
-**Read both knowledgebase files before making changes to avoid repeating past mistakes.** The project-root `KNOWLEDGEBASE.md` is the reference
-for engine quirks, gotchas and cross-version differences. Each update replaces it, silently losing anything
-added there. **Move personal notes to `KNOWLEDGEBASE.local.md` now.** The release refuses to include this
-file, which contains your facts AND your standing instructions.
+**Read both knowledgebase files before making changes to avoid repeating past mistakes.** The project-root
+`KNOWLEDGEBASE.md` is the reference for engine quirks, gotchas and cross-version differences. Updating extracts
+a fresh copy of every shipped file and silently discards notes added to those files. **Move personal notes to
+`KNOWLEDGEBASE.local.md` now.** The release refuses to include this file, which holds your facts AND your
+standing instructions.
 
 ### Your preferences: `## My preferences`, read every session
 
