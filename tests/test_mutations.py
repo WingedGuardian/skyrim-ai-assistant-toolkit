@@ -8495,7 +8495,7 @@ _T7 = [
     ("setup.sh", '    if [ -n "$CODEX_WIN" ] && which codex >/dev/null 2>&1; then', "    if false; then",
      _T7S + "test_auto_configures_the_agents_found_on_path[codex-only]", "t7-auto-detects-codex"),
     # an unselected agent's files are kept as extracted
-    ("setup.sh", '    *) DOC_ON="${DO_CODEX}${DO_PORTABLE}${DO_OPENCODE}" ;;', "    *) DOC_ON=1 ;;",
+    ("setup.sh", '    *) DOC_ON="${DO_CODEX}${DO_PORTABLE}${DO_OPENCODE}${DO_ANTIGRAVITY}" ;;', "    *) DOC_ON=1 ;;",
      _T7S + "test_each_value_configures_exactly_its_agents[claude]", "t7-agents-md-only-for-codex"),
     ("setup.sh", '    CLAUDE.md) DOC_ON="$DO_CLAUDE" ;;', "    CLAUDE.md) DOC_ON=1 ;;",
      _T7S + "test_each_value_configures_exactly_its_agents[codex]", "t7-claude-md-only-for-claude"),
