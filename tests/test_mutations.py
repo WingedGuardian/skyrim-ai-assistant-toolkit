@@ -13591,8 +13591,11 @@ MUTATIONS += [pytest.param(path, anchor, replacement, "tests/test_setup_agent.py
     ("setup.sh", '        && [ -n "$(ls -A "$GAME_DIR/.modding-agent-harness/upgrades" 2>/dev/null)" ]; then',
      "        ; then",
      "test_setup_by_hand_on_an_older_install_never_updated_still_follows_path", "journal-required"),
-    ("setup.sh", 'THIS_RUN="${DO_CLAUDE:+claude} ${DO_CODEX:+codex} ${DO_PORTABLE:+generic} ${DO_OPENCODE:+opencode}"\n',
-     'THIS_RUN="${DO_CLAUDE:+claude} ${DO_CODEX:+codex} ${DO_PORTABLE:+generic} ${DO_OPENCODE:+opencode}"\n'
+    ("setup.sh",
+     'THIS_RUN="${DO_CLAUDE:+claude} ${DO_CODEX:+codex} ${DO_PORTABLE:+generic} '
+     '${DO_OPENCODE:+opencode} ${ANTIGRAVITY_READY:+antigravity}"\n',
+     'THIS_RUN="${DO_CLAUDE:+claude} ${DO_CODEX:+codex} ${DO_PORTABLE:+generic} '
+     '${DO_OPENCODE:+opencode} ${ANTIGRAVITY_READY:+antigravity}"\n'
      '[ "$UPDATE_AGENTS_FROM" = "read from an install set up before 4.4.1" ] && THIS_RUN=""\n',
      "test_only_the_first_setup_by_hand_after_a_4_3_0_update_guesses", "guess-recorded"),
     ("setup.sh", '[ "$AGENT_ARG" = "auto" ] && [ -z "$UPDATE_AGENTS_FROM" ] && THIS_RUN="$AGENTS_FOUND"',
