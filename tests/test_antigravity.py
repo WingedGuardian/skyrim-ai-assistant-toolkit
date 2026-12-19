@@ -157,3 +157,19 @@ def test_the_adapter_passes_conformance():
                          capture_output=True, text=True, timeout=900,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert "CONFORMANCE PASS" in out.stdout, out.stdout[-3000:] + out.stderr[-2000:]
+
+
+def test_allowed_cli_write_returns_a_valid_host_decision(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "tools"))
+    from adapter_conformance import make_install
+
+    adapter_dir = REPO / "tools/adapters/antigravity"
+    root = make_install(adapter_dir, tmp_path)
+    payload = {"cwd": str(root), "toolCall": {"name": "write_file", "args": {"Path": "notes.txt"}}}
+    result = subprocess.run(
+        [sys.executable, "-B", str(root / "tools/adapters/antigravity/adapter.py")],
+        cwd=root, input=json.dumps(payload), capture_output=True, text=True, timeout=40,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["decision"] == "allow"
