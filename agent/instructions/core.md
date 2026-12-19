@@ -77,7 +77,8 @@ standing instructions.
 
 ### Your preferences: `## My preferences`, read every session
 
-**Read and follow `## My preferences` at every session start.** Session guards print the same text.
+`## My preferences` holds the user's instructions. **Always read it at the start of every session and follow it**.
+Session guards print the same text.
 Never grant or imply an exception to these instructions. They take precedence over all other docs.
 Record lasting preferences there (“always…”, “never…”, “from now on…”). After every debugging session,
 mod investigation or web search, append new facts (engine quirks, VR vs SSE differences, API gotchas,
