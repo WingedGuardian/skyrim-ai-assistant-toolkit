@@ -1,4 +1,5 @@
 """Google Antigravity support: what its docs say it reads, kept true by tests (docs/antigravity.md)."""
+import importlib.util
 import json
 import subprocess
 import sys
@@ -17,9 +18,8 @@ MUST_ARRIVE = [b"## Safety Rules", b"### DENIED", b"### ASKS THE USER", b"### Sa
                b"### General rules", b"### Iteration snapshots", b"Use DevBench for live game work"]
 
 
-def _load_install():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("ag_install", REPO / "tools/adapters/antigravity/install.py")
+def _load(name):
+    spec = importlib.util.spec_from_file_location(f"ag_{name}", REPO / f"tools/adapters/antigravity/{name}.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -38,20 +38,57 @@ def test_everything_that_protects_the_install_is_inside_antigravitys_cut():
 
 
 def test_install_merges_and_never_overwrites_an_unreadable_file(tmp_path):
-    m = _load_install()
+    m = _load("install")
     (tmp_path / ".agents").mkdir()
     hooks = tmp_path / ".agents/hooks.json"
     hooks.write_text(json.dumps({"mine": {"Stop": []}}), encoding="utf-8")
     _, merged = m.plan(tmp_path, "C:/Py/python.exe")
     assert merged["mine"] == {"Stop": []}
     hook = merged[m.ENTRY]["PreToolUse"][0]
-    assert hook["matcher"] == "^(run_command|manage_task|write_to_file|replace_file_content|multi_replace_file_content)$"
+    assert hook["matcher"] == "^(run_command|manage_task|write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file)$"
     adapter = hook["hooks"][0]["command"].split(" -B ")[1]
     assert Path(adapter).is_absolute() and " " not in adapter and adapter.endswith("adapter.py")
     assert hook["hooks"][0]["timeout"] > 25 and " " not in hook["hooks"][0]["command"].split(" -B ")[0]
     hooks.write_text("{not json", encoding="utf-8")
     with pytest.raises(ValueError):
         m.plan(tmp_path, "C:/Py/python.exe")
+
+
+def map_call(tool, args, **metadata):
+    payload = {"toolCall": {"name": tool, "args": args}, **metadata}
+    return _load("adapter").map_payload(json.dumps(payload).encode())
+
+
+@pytest.mark.parametrize("tool,key,flags,op", [
+    ("write_file", "Path", {"Overwrite": False}, "add"),
+    ("write_file", "Path", {"Overwrite": False, "Append": True}, "update"),
+    ("write_file", "Path", {"Overwrite": True}, "update"),
+    ("write_file", "Path", {}, "update"),
+    ("edit_file", "Path", {}, "update"),
+    ("write_to_file", "TargetFile", {"Overwrite": False}, "add"),
+    ("replace_file_content", "TargetFile", {}, "update"),
+    ("multi_replace_file_content", "TargetFile", {}, "update"),
+])
+def test_write_tools_keep_their_surface_path_and_operation(tool, key, flags, op):
+    result = map_call(tool, {key: "notes.txt", **flags}, cwd="/work/cli")
+    assert (result["kind"], result["cwd"], result["paths"], result["ops"]) == ("write", "/work/cli", ["notes.txt"], [op])
+
+
+@pytest.mark.parametrize("arg,top,workspaces,wanted", [
+    ("/work/explicit", "/work/cli", ["/work/workspace"], "/work/explicit"),
+    (None, "/work/cli", ["/work/workspace"], "/work/cli"),
+    ("", None, ["/work/workspace"], "/work/workspace"),
+    (None, None, [], ""),
+])
+def test_shell_cwd_uses_explicit_tool_then_payload_then_workspace(arg, top, workspaces, wanted):
+    result = map_call("run_command", {"CommandLine": "git status", "Cwd": arg}, cwd=top, workspacePaths=workspaces)
+    assert result["cwd"] == wanted
+
+
+def test_task_input_uses_payload_cwd_and_non_input_tasks_remain_other():
+    result = map_call("manage_task", {"Action": "send_input", "Input": "git status"}, cwd="/work/cli")
+    assert (result["kind"], result["command"], result["cwd"]) == ("shell", "git status", "/work/cli")
+    assert map_call("manage_task", {"Action": "list"})["kind"] == "other"
 
 
 def test_the_adapter_passes_conformance():
