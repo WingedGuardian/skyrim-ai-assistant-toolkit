@@ -1,4 +1,5 @@
 """Daily planning, restart and apply controls on scratch files."""
+from contextlib import contextmanager
 import gzip
 import json
 import os
@@ -143,9 +144,18 @@ def test_live_index_sizes_match_across_directory_batches(daily):
 
 def test_resumed_live_index_skips_completed_listings(daily, monkeypatch):
     cfg, clock = daily
-    nested = cfg["root"] / "live" / "nested"
+    live = cfg["root"] / "live"
+    nested = live / "nested"
     nested.mkdir()
     (nested / "more.bin").write_bytes(b"more")
+    scandir = os.scandir
+
+    @contextmanager
+    def reverse_reference_listing(path):
+        with scandir(path) as entries:
+            yield sorted(entries, key=lambda entry: entry.name, reverse=True) if path == live else entries
+
+    monkeypatch.setattr(h.os, "scandir", reverse_reference_listing)
     expected = h.live_index(cfg)
     collect = h._live_listing
     calls = []
@@ -173,7 +183,9 @@ def test_resumed_live_index_skips_completed_listings(daily, monkeypatch):
     assert calls == ["live", "nested"]
     first_run = False
     calls.clear()
-    assert daily_index() == expected
+    assert daily_index() == expected == {
+        3: [str(live / "first.bin"), str(live / "second.bin")], 4: [str(nested / "more.bin")],
+    }
     assert calls == ["nested"]
 
 

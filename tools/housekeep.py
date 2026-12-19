@@ -809,7 +809,10 @@ def _live_listing(directory, collect_rows, control):
         if control is not None:
             raise
         return None  # An unreadable reference directory supplies no hints.
-    rows = (collect_rows(files, files, strict=False) if control is None else
+    # The daily cache batches files by name. Give direct scans the same order, and keep
+    # traversal stable so fresh and resumed plans pick the same first matching reference.
+    children.sort()
+    rows = (collect_rows(files, sorted(files), strict=False) if control is None else
             list(control.directory(directory, files, lambda batch: collect_rows(files, batch, strict=True))))
     return children, rows
 
