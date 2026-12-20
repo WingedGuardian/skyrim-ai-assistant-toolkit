@@ -8,7 +8,7 @@
 The host launches commands with cmd /c on Windows or sh -c on Unix. This interpreter and the adapter use absolute
 paths. Windows paths with spaces need an 8.3 name. The hook starts beside hooks.json and the tool's working
 directory comes from its payload. Setup writes the toolkit's named registration and preserves other hooks.
-NOT MEASURED: no live Antigravity session has run this hook yet (ADAPTING.md section 7 lists the canaries).
+MEASURED on CLI 1.6.1 (docs/antigravity.md): the hook fires and its refusals hold. A hook that fails lets the call run.
 """
 import argparse
 import json
@@ -20,7 +20,8 @@ from pathlib import Path
 
 ENTRY = "skyrim-toolkit-guard"
 LEGACY_TOOLS = ("run_command", "manage_task", "write_to_file", "replace_file_content", "multi_replace_file_content")
-TOOLS = (*LEGACY_TOOLS, "write_file", "edit_file")
+PREVIOUS_TOOLS = (*LEGACY_TOOLS, "write_file", "edit_file")
+TOOLS = (*PREVIOUS_TOOLS, "call_mcp_tool")
 ADAPTER = "tools/adapters/antigravity/adapter.py"
 TIMEOUT_S = 40          # must exceed the adapter's own 25 s deadline, or a hung engine lets the call run
 
@@ -82,7 +83,8 @@ def registration(current, wanted):
         raise ValueError(f"{ENTRY} contains an unrecognized PreToolUse registration")
     group = groups[0]
     handlers = group.get("hooks")
-    if (group.get("matcher") not in (matcher(LEGACY_TOOLS), matcher(TOOLS)) or not isinstance(handlers, list)
+    known = (matcher(LEGACY_TOOLS), matcher(PREVIOUS_TOOLS), matcher(TOOLS))
+    if (group.get("matcher") not in known or not isinstance(handlers, list)
             or len(handlers) != 1 or not isinstance(handlers[0], dict)):
         raise ValueError(f"{ENTRY} contains a custom PreToolUse handler; review it before setup")
     handler = handlers[0]
