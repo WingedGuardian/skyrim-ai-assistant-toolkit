@@ -19,9 +19,9 @@ import sys
 import time
 
 # SLOTS-BEGIN
-# PreToolUse uses camelCase protojson. A valid deny is the documented refusal. User/workspace
-# hooks fail open on execution or output failure. The adapter's explicit error verdict covers
-# failures it can report; running-host enforcement remains to be measured (docs/antigravity.md).
+# PreToolUse uses camelCase protojson. A valid deny is the documented refusal, and CLI 1.6.1 honoured it live.
+# User/workspace hooks fail open on execution or output failure, with no warning to the model (measured). The
+# adapter's explicit error verdict covers only the failures it can report (docs/antigravity.md).
 AGENT_NAME = "antigravity"
 STATIC_BLOCK = ('{"decision": "deny", "reason": "GUARD INERT: the toolkit adapter failed, so it checked nothing."}', 0, "")
 ASK_PREFIX = ("NEEDS YOUR CONFIRMATION -- this adapter uses a refusal for confirmations. Stop, "
@@ -30,6 +30,7 @@ ASK_PREFIX = ("NEEDS YOUR CONFIRMATION -- this adapter uses a refusal for confir
 CLI_WRITE_TOOLS = ("write_file", "edit_file")
 WRITE_TOOLS = ("write_to_file", "replace_file_content", "multi_replace_file_content", *CLI_WRITE_TOOLS)
 SHELL_TOOLS = ("run_command", "manage_task")
+MCP_TOOL = "call_mcp_tool"
 
 
 def map_payload(raw):
@@ -57,6 +58,15 @@ def map_payload(raw):
     if tool in SHELL_TOOLS:
         # The hook launcher shell is separate from the tool's shell. Let the engine infer the command dialect.
         return dict(base, kind="shell", shell=None, command=args["CommandLine"])
+    if tool == MCP_TOOL:
+        # Every MCP call arrives through this one dispatcher (measured, CLI 1.6.1); a plugin's server is named
+        # <plugin>_<serverKey>. The engine judges by server and tool name, so a call it cannot name is refused.
+        server, name, arguments = args.get("ServerName"), args.get("ToolName"), args.get("Arguments")
+        if not all(isinstance(part, str) and part.strip() for part in (server, name)):
+            raise ValueError("call_mcp_tool requires a nonempty ServerName and ToolName")
+        if arguments is not None and not isinstance(arguments, dict):
+            raise ValueError("call_mcp_tool Arguments must be a JSON object")
+        return dict(base, kind="mcp", mcp_tool="mcp__{}__{}".format(server, name), mcp_args=json.dumps(arguments or {}))
     # UNMAPPED TOOLS ARE NOT GUARDED: anything that reaches this line is sent as kind other, which the engine
     # allows unjudged. Only a tool that neither writes nor runs anything may end up here.
     return dict(base, kind="other")

@@ -64,7 +64,8 @@ def test_install_merges_and_never_overwrites_an_unreadable_file(tmp_path):
     _, merged = m.plan(tmp_path, "C:/Py/python.exe")
     assert merged["mine"] == {"Stop": []}
     hook = merged[m.ENTRY]["PreToolUse"][0]
-    assert hook["matcher"] == "^(run_command|manage_task|write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file)$"
+    assert hook["matcher"] == ("^(run_command|manage_task|write_to_file|replace_file_content|"
+                               "multi_replace_file_content|write_file|edit_file|call_mcp_tool)$")
     adapter = hook["hooks"][0]["command"].split(" -B ")[1]
     assert Path(adapter).is_absolute() and " " not in adapter and adapter.endswith("adapter.py")
     assert hook["hooks"][0]["timeout"] > 25 and " " not in hook["hooks"][0]["command"].split(" -B ")[0]
@@ -73,7 +74,8 @@ def test_install_merges_and_never_overwrites_an_unreadable_file(tmp_path):
         m.plan(tmp_path, "C:/Py/python.exe")
 
 
-def test_install_refreshes_only_its_hook_and_preserves_explicit_disable(tmp_path):
+@pytest.mark.parametrize("earlier", ["LEGACY_TOOLS", "PREVIOUS_TOOLS"])
+def test_install_refreshes_only_its_hook_and_preserves_explicit_disable(tmp_path, earlier):
     m = _load("install")
     adapter = tmp_path / m.ADAPTER
     adapter.parent.mkdir(parents=True)
@@ -81,7 +83,7 @@ def test_install_refreshes_only_its_hook_and_preserves_explicit_disable(tmp_path
     hooks = tmp_path / ".agents/hooks.json"
     hooks.parent.mkdir()
     previous = m.entry(m.interpreter(), m.interpreter(str(adapter)))
-    previous["PreToolUse"][0]["matcher"] = m.matcher(m.LEGACY_TOOLS)
+    previous["PreToolUse"][0]["matcher"] = m.matcher(getattr(m, earlier))
     previous.update(enabled=False, Stop=[{"command": "echo user note"}])
     user = {"PreToolUse": [{"matcher": "view_file", "hooks": [{"command": "echo note"}]}]}
     original = json.dumps({"user-review": user, m.ENTRY: previous}).encode()
@@ -165,6 +167,46 @@ def test_task_input_uses_payload_cwd_and_non_input_tasks_remain_other():
     assert map_call("manage_task", {"Action": "list"})["kind"] == "other"
 
 
+def map_mcp(server, tool, arguments, **metadata):
+    return map_call("call_mcp_tool", {"ServerName": server, "ToolName": tool, "Arguments": arguments}, **metadata)
+
+
+def test_mcp_dispatcher_calls_map_to_the_server_and_tool_they_name():
+    # Measured on Antigravity CLI 1.6.1: a plugin's server arrives as <plugin>_<serverKey>.
+    result = map_mcp("skyrim-toolkit_skylink", "install_plugin", {"plugin": "Canary.esp"}, cwd="/work/cli")
+    assert (result["kind"], result["tool_name"], result["cwd"]) == ("mcp", "call_mcp_tool", "/work/cli")
+    assert result["mcp_tool"] == "mcp__skyrim-toolkit_skylink__install_plugin"
+    assert json.loads(result["mcp_args"]) == {"plugin": "Canary.esp"}
+    assert map_mcp("tools_echo", "antigravity_echo", None)["mcp_args"] == "{}"
+
+
+@pytest.mark.parametrize("server,tool,judged_by", [
+    ("toolkit_skylink", "install_plugin", "named_tool"),
+    ("toolkit_skylink", "ExecuteConsoleCommand", "named_tool"),
+    ("bench-plugin_devbench-vr", "console", "is_devbench"),
+    ("meshes_outfit-studio", "save_project", "is_outfit_studio"),
+])
+def test_mcp_dispatcher_names_reach_the_rules_that_judge_them(server, tool, judged_by, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "tools"))
+    from skyguard import mcp_rules
+
+    name = map_mcp(server, tool, {})["mcp_tool"]
+    assert getattr(mcp_rules, judged_by)(name) and mcp_rules.judged_server(name)
+
+
+@pytest.mark.parametrize("args", [
+    {"ToolName": "install_plugin", "Arguments": {}},
+    {"ServerName": "", "ToolName": "install_plugin"},
+    {"ServerName": "toolkit_skylink", "ToolName": " "},
+    {"ServerName": "toolkit_skylink", "ToolName": ["install_plugin"]},
+    {"ServerName": "toolkit_skylink", "ToolName": "install_plugin", "Arguments": '{"plugin": "Canary.esp"}'},
+    {"ServerName": "toolkit_skylink", "ToolName": "install_plugin", "Arguments": ["Canary.esp"]},
+], ids=["no-server", "empty-server", "blank-tool", "listed-tool", "text-arguments", "listed-arguments"])
+def test_malformed_mcp_dispatcher_calls_are_refused(args):
+    with pytest.raises(ValueError):
+        map_call("call_mcp_tool", args)
+
+
 def test_the_adapter_passes_conformance():
     out = subprocess.run([sys.executable, str(REPO / "tools/adapter_conformance.py"), "run",
                           "--adapter-dir", str(REPO / "tools/adapters/antigravity"),
@@ -189,3 +231,20 @@ def test_allowed_cli_write_returns_a_valid_host_decision(tmp_path, monkeypatch):
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout)["decision"] == "allow"
+
+
+def test_an_mcp_plugin_install_is_refused_with_the_rule_reason(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO / "tools"))
+    from adapter_conformance import make_install
+
+    root = make_install(REPO / "tools/adapters/antigravity", tmp_path)
+    call = {"name": "call_mcp_tool", "args": {"ServerName": "deny-canary_fake_skyrim", "ToolName": "install_plugin",
+                                               "Arguments": {"plugin": "Canary.esp"}}}
+    result = subprocess.run(
+        [sys.executable, "-B", str(root / "tools/adapters/antigravity/adapter.py")],
+        cwd=root, input=json.dumps({"cwd": str(root), "toolCall": call}), capture_output=True, text=True, timeout=40,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    answer = json.loads(result.stdout)
+    assert result.returncode == 0 and answer["decision"] == "deny", result.stdout
+    assert "'install_plugin' installs, cleans or reorders plugins" in answer["reason"]

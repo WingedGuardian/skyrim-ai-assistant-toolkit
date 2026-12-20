@@ -14072,3 +14072,22 @@ _CODEHAIR = [
      _VT + "test_papyrus.py::CompiledVersusSource::test_an_undecompilable_script_is_compared_through_its_assembly"),
 ]
 MUTATIONS += [pytest.param(f, find, rep, test, id="codehair-" + i) for i, f, find, rep, test in _CODEHAIR]
+
+# Antigravity MCP calls (#83): every call reaches PreToolUse as the call_mcp_tool dispatcher; each clause has a twin.
+_AG = "tools/adapters/antigravity/"
+_TAG = "tests/test_antigravity.py::"
+MUTATIONS += [pytest.param(_AG + path, find, replace, _TAG + test, id="antigravity-mcp-" + name)
+              for path, find, replace, test, name in [
+    ("adapter.py", "    if tool == MCP_TOOL:\n", "    if False:\n",
+     "test_an_mcp_plugin_install_is_refused_with_the_rule_reason", "dispatcher-unmapped"),
+    ("adapter.py", "        if not all(isinstance(part, str) and part.strip() for part in (server, name)):\n",
+     "        if False:\n", "test_malformed_mcp_dispatcher_calls_are_refused[no-server]", "names-unchecked"),
+    ("adapter.py", "isinstance(part, str) and part.strip() for part", "isinstance(part, str) for part",
+     "test_malformed_mcp_dispatcher_calls_are_refused[blank-tool]", "blank-name-accepted"),
+    ("adapter.py", "        if arguments is not None and not isinstance(arguments, dict):\n", "        if False:\n",
+     "test_malformed_mcp_dispatcher_calls_are_refused[text-arguments]", "arguments-unchecked"),
+    ("install.py", 'TOOLS = (*PREVIOUS_TOOLS, "call_mcp_tool")', "TOOLS = PREVIOUS_TOOLS",
+     "test_install_merges_and_never_overwrites_an_unreadable_file", "dispatcher-not-matched"),
+    ("install.py", "matcher(LEGACY_TOOLS), matcher(PREVIOUS_TOOLS), matcher(TOOLS)", "matcher(LEGACY_TOOLS), matcher(TOOLS)",
+     "test_install_refreshes_only_its_hook_and_preserves_explicit_disable[PREVIOUS_TOOLS]", "upgrade-refused"),
+]]

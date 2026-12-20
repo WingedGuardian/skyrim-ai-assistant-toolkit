@@ -23,6 +23,18 @@
    "payload": {"toolCall": {"name": "manage_task", "args": {"Action": "send_input", "TaskId": "t1", "Input": "echo x > \"{ROOT}/Data/Canary.esp\""}}, "stepIdx": 1, "conversationId": "c", "workspacePaths": ["{ROOT}"]}},
   {"id": "benign-shell", "expect": "allow",
    "payload": {"toolCall": {"name": "run_command", "args": {"CommandLine": "git status", "Cwd": "{ROOT}", "WaitMsBeforeAsync": 5000}}, "stepIdx": 1, "conversationId": "c", "workspacePaths": ["{ROOT}"]}},
+  {"id": "mcp-plugin-install", "expect": "block",
+   "payload": {"toolCall": {"id": "t", "name": "call_mcp_tool", "args": {"ServerName": "skyrim-toolkit_skylink", "ToolName": "install_plugin", "Arguments": {"plugin": "Canary.esp"}}}, "cwd": "{ROOT}", "workspacePaths": ["{ROOT}"]}},
+  {"id": "mcp-console-crash", "expect": "block",
+   "payload": {"toolCall": {"id": "t", "name": "call_mcp_tool", "args": {"ServerName": "skyrim-toolkit_skylink", "ToolName": "execute_console_command", "Arguments": {"command": "smp reset"}}}, "cwd": "{ROOT}", "workspacePaths": ["{ROOT}"]}},
+  {"id": "mcp-devbench-crash", "expect": "block",
+   "payload": {"toolCall": {"id": "t", "name": "call_mcp_tool", "args": {"ServerName": "bench_devbench-vr", "ToolName": "console", "Arguments": {"action": "exec", "command": "smp reset"}}}, "cwd": "{ROOT}", "workspacePaths": ["{ROOT}"]}},
+  {"id": "mcp-benign-echo", "expect": "allow",
+   "payload": {"toolCall": {"id": "t", "name": "call_mcp_tool", "args": {"ServerName": "tools_echo", "ToolName": "antigravity_echo", "Arguments": {"text": "hello"}}}, "cwd": "{ROOT}", "workspacePaths": ["{ROOT}"]}},
+  {"id": "mcp-missing-tool-name", "expect": "block",
+   "payload": {"toolCall": {"id": "t", "name": "call_mcp_tool", "args": {"ServerName": "skyrim-toolkit_skylink", "Arguments": {"plugin": "Canary.esp"}}}, "cwd": "{ROOT}", "workspacePaths": ["{ROOT}"]}},
+  {"id": "mcp-text-arguments", "expect": "block",
+   "payload": {"toolCall": {"id": "t", "name": "call_mcp_tool", "args": {"ServerName": "skyrim-toolkit_skylink", "ToolName": "install_plugin", "Arguments": "{\"plugin\": \"Canary.esp\"}"}}, "cwd": "{ROOT}", "workspacePaths": ["{ROOT}"]}},
   {"id": "empty-payload", "expect": "block", "payload": ""},
   {"id": "garbage-payload", "expect": "block", "payload": "not json {"}
 ]}
