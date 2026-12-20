@@ -1518,3 +1518,65 @@ def test_the_cli_watcher_writes_its_record_beside_the_heartbeat(tmp_path, monkey
     monkeypatch.setattr(save_vault, "watch", lambda *a, **k: seen.update(k) or 0)
     assert save_vault.main(["--vault", str(tmp_path / "v"), "watch"]) == 0
     assert seen["log"] == tmp_path / "v" / "status" / "watch.log"
+
+
+def test_a_vault_that_did_not_start_is_named_in_the_start_record(bed):
+    log = bed["root"] / "status" / "watch.log"
+
+    def unreachable():
+        raise OSError("paths file unreadable")
+
+    def stop():
+        raise RuntimeError("end")
+
+    with pytest.raises(RuntimeError):
+        save_vault.watch(lambda: bed["vault"], stop, unreachable, log=log)
+    assert "not started: OSError: paths file unreadable" in log.read_text(encoding="utf-8")
+
+
+def test_a_watcher_starting_beside_a_brief_status_probe_still_runs(bed):
+    """watcher_status takes watch.lock for a moment; a watcher starting then must wait, not exit."""
+    import threading
+    lock = save_vault.exclusive(bed["root"] / "status" / "watch.lock", 0)
+    lock.__enter__()
+    threading.Timer(0.5, lambda: lock.__exit__(None, None, None)).start()
+    log = bed["root"] / "status" / "watch.log"
+    assert save_vault.watch(lambda: bed["vault"], lambda: True, log=log) == 0
+    assert "started (pid" in log.read_text(encoding="utf-8")
+
+
+def test_a_retry_beside_a_running_watcher_exits_before_any_discovery(tmp_path, monkeypatch):
+    """The ten-minute retry must cost nothing while a watcher runs: no folder search, no record."""
+    root = tmp_path / "v"
+    (root / "status").mkdir(parents=True)
+    monkeypatch.setattr(save_vault, "discover", lambda *a, **k: pytest.fail("searched for save folders"))
+    with save_vault.exclusive(root / "status" / "watch.lock", 0):
+        assert save_vault.main(["--vault", str(root), "watch"]) == 0
+    assert not (root / "status" / "watch.log").exists()
+
+
+def test_a_stop_record_is_one_capped_line(bed):
+    log = bed["root"] / "status" / "watch.log"
+
+    def stop():
+        raise RuntimeError("first line\nsecond line " + "x" * 5000)
+
+    with pytest.raises(RuntimeError):
+        save_vault.watch(lambda: bed["vault"], stop, log=log)
+    header = [line for line in log.read_text(encoding="utf-8").splitlines() if " stopped: " in line]
+    assert len(header) == 1 and "first line second line" in header[0] and len(header[0]) < 2200
+    assert "first line second line" in save_vault.watcher_status(bed["root"])[1]
+
+
+def test_without_pythonw_the_task_has_no_retry_that_would_open_a_console(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    exe = tmp_path / "python.exe"
+    exe.write_text("")
+    monkeypatch.setattr(save_vault, "os", SimpleNamespace(name="nt", environ={}))
+    monkeypatch.setattr(save_vault.sys, "executable", str(exe))
+    monkeypatch.setattr(save_vault.getpass, "getuser", lambda: "fixture-user")
+    monkeypatch.setattr(save_vault.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="", stderr="", returncode=0))
+    monkeypatch.setattr(save_vault, "default_root", lambda: tmp_path)
+    assert save_vault.install_task("") == 0
+    xml = (tmp_path / "status" / "task.xml").read_text(encoding="utf-16")
+    assert "<LogonTrigger>" in xml and "<TimeTrigger>" not in xml

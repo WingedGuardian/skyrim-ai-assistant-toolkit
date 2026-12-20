@@ -42,8 +42,9 @@ python tools/save_vault.py status
 Windows: `bash setup.sh --save-vault-task` (or answering yes at setup) adds a sign-in task, so the watcher also runs
 while no agent session is open. It needs no administrator rights; `python tools/save_vault.py uninstall-task` removes
 it. The task also retries every ten minutes, so a watcher that did not start at sign-in, or stopped later, is back
-within ten minutes; a retry does nothing while the watcher runs. A task registered before this retry existed gets it
-from `python tools/save_vault.py install-task`. Linux: run `python tools/save_vault.py watch` from a `systemd --user`
+within ten minutes. While a watcher runs, a retry exits at once without searching for save folders. A task registered
+before this retry existed gets it from `python tools/save_vault.py install-task`. Without `pythonw.exe` the task has no
+retry, because `python.exe` would open a console window each time. Linux: run `python tools/save_vault.py watch` from a `systemd --user`
 unit, with `Restart=always`.
 
 The watcher writes one line to `status/watch.log` in the vault folder each time it starts, and one when it stops on an

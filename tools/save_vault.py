@@ -931,6 +931,7 @@ class Vault:
 
 TASK = "SkyrimSaveVault"
 WATCH_LOG_MAX = 64 * 1024   # status/watch.log: one line per watcher start or stop, trimmed to its newest half past this
+WATCH_LOCK_WAIT_S = 2.0     # a status probe holds watch.lock for a moment; a starting watcher waits it out, not exits
 START_HINT = ("start it: python tools/save_vault.py watch (or, with the Windows logon task installed: "
               "schtasks /Run /TN " + TASK + ")")
 
@@ -950,6 +951,10 @@ def record_watch(log, text):
             _atomic_text(log, tail[tail.find("\n") + 1:])
     except Exception:  # noqa: BLE001
         pass
+
+
+def _one_line(text, cap=2000):
+    return " ".join(str(text).split())[:cap]
 
 
 def _last_watch_record(root):
@@ -1008,7 +1013,7 @@ def watch(vault_factory, stop=None, *more_factories, log=None):
         try:
             vaults.append(f())
         except Exception as exc:  # e.g. Documents briefly unreachable: the other vaults still run
-            failures.append("{}: {}".format(type(exc).__name__, exc))
+            failures.append(_one_line("{}: {}".format(type(exc).__name__, exc), 500))
             print("save vault: one vault could not start: " + failures[-1])
             vaults.append(None)
     if all(v is None for v in vaults):
@@ -1018,17 +1023,22 @@ def watch(vault_factory, stop=None, *more_factories, log=None):
         try:
             for vault in vaults:
                 if vault is not None:
-                    locks.enter_context(exclusive(vault.root / "status" / "watch.lock", 0))
+                    locks.enter_context(exclusive(vault.root / "status" / "watch.lock", WATCH_LOCK_WAIT_S))
         except TimeoutError:
             print("save vault: a watcher is already running")
             return 0
-        record_watch(log, "started (pid {})".format(os.getpid()))
+        record_watch(log, "started (pid {}){}".format(
+            os.getpid(), "; not started: " + "; ".join(failures) if failures else ""))
         try:
             _watch_loop(vaults, factories, locks, stop)
         except BaseException as exc:  # recorded, then raised as before
-            import traceback
-            detail = "".join("    " + line + "\n" for line in traceback.format_exc().splitlines()[-30:])
-            record_watch(log, "stopped: {}: {}\n{}".format(type(exc).__name__, exc, detail).rstrip("\n"))
+            try:
+                import traceback
+                detail = "".join("    " + line[:500] + "\n" for line in traceback.format_exc().splitlines()[-30:])
+                record_watch(log, "stopped: {}\n{}".format(_one_line("{}: {}".format(type(exc).__name__, exc)),
+                                                           detail).rstrip("\n"))
+            except Exception:  # noqa: BLE001 - the original exception is the one to raise
+                pass
             raise
     return 0
 
@@ -1069,17 +1079,21 @@ def _watch_loop(vaults, factories, locks, stop):
         time.sleep(POLL_S)
 
 
-def task_xml(python, script, args, user):
+def task_xml(python, script, args, user, retry=True):
     """The logon task. Its time trigger retries every ten minutes with no end, so a watcher that did not start at logon
     or died later is back within ten minutes (MEASURED 2026-12: one install's watcher did not come up after a logon and
-    stayed down six hours). IgnoreNew makes a retry a no-op while the watcher runs."""
+    stayed down six hours). IgnoreNew keeps a retry from starting while the task's own watcher runs; beside a watcher
+    started another way, the retry finds the watch lock held and exits before any folder search. retry=False (no
+    pythonw.exe) leaves the retry out: python.exe would open a console window every ten minutes."""
+    timer = ("""
+    <TimeTrigger><Enabled>true</Enabled><StartBoundary>2026-01-01T00:00:00</StartBoundary>
+      <Repetition><Interval>PT10M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>"""
+             if retry else "")
     return """<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>Keeps every version of every Skyrim save (save_vault.py watch).</Description></RegistrationInfo>
   <Triggers>
-    <LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger>
-    <TimeTrigger><Enabled>true</Enabled><StartBoundary>2026-01-01T00:00:00</StartBoundary>
-      <Repetition><Interval>PT10M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>
+    <LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger>{timer}
   </Triggers>
   <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
@@ -1093,7 +1107,7 @@ def task_xml(python, script, args, user):
   </Settings>
   <Actions Context="Author"><Exec><Command>{py}</Command><Arguments>-I "{script}" {args}watch</Arguments></Exec></Actions>
 </Task>
-""".format(user=escape(user), py=escape(python), script=escape(script), args=escape(args))
+""".format(user=escape(user), py=escape(python), script=escape(script), args=escape(args), timer=timer)
 
 
 def task_command(*args, **options):
@@ -1108,7 +1122,10 @@ def install_task(args_text):
     py = Path(sys.executable)
     pyw = py.with_name("pythonw.exe")
     user = (os.environ.get("USERDOMAIN", "") + "\\" if os.environ.get("USERDOMAIN") else "") + getpass.getuser()
-    xml = task_xml(str(pyw if pyw.exists() else py), str(Path(__file__).resolve()), args_text, user)
+    xml = task_xml(str(pyw if pyw.exists() else py), str(Path(__file__).resolve()), args_text, user, retry=pyw.exists())
+    if not pyw.exists():
+        print("save vault: no pythonw.exe beside {}; the task starts the watcher at sign-in only (a ten-minute retry "
+              "would open a console window).".format(py))
     path = default_root() / "status" / "task.xml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(xml, encoding="utf-16")
@@ -1152,6 +1169,9 @@ def main(argv=None):
 
     make = make_inis if a.config else make_saves
     if a.cmd == "watch":
+        from skyguard.vault_watch import watcher_holds_lock
+        if watcher_holds_lock(save_root):      # the ten-minute retry beside a running watcher: no search, no record
+            return 0
         return watch(make_saves, None, make_inis, log=save_root / "status" / "watch.log")
     if a.cmd == "install-task":
         if a.vault and canonical(Path(a.vault)) != canonical(default_root()):
