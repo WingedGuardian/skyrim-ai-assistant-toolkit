@@ -811,6 +811,7 @@ def test_a_guarded_update_refreshes_a_hand_registered_antigravity_hook(game_dir,
     result = update_rerun(game_dir, tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "left unchanged" in result.stdout + result.stderr
+    assert "WARNING: Antigravity" in result.stdout.split("Agents in this folder:")[-1], "said in the final summary"
     assert hooks.read_bytes() == before and (game_dir / RECORD).read_text().split() == ["generic"]
 
 

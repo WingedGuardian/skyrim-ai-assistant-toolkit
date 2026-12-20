@@ -21,7 +21,7 @@ KINDS = ("shell", "write", "mcp", "other")
 SHELLS = ("bash", "powershell")
 OPS = ("add", "update", "delete", "move_from", "move_to", "write", "edit")
 FIELDS = frozenset(("v", "agent", "event", "kind", "shell", "command", "paths", "ops", "mcp_tool",
-                    "mcp_args", "cwd", "tool_name", "session_id"))
+                    "mcp_args", "cwd", "tool_name", "session_id", "execution_cwd_known"))
 BAD = ("GUARD INERT: the adapter's request was refused ({}), so the toolkit checked NOTHING. "
        "This is a refusal, not a decision.")
 BAD_DECISION = "GUARD INERT: the engine produced an unknown decision; refusing."
@@ -140,10 +140,18 @@ def parse(raw: str) -> Request:
         raise BadRequest("agent must not be claude or codex: those agents have their own entry")
     margs = _str(d, "mcp_args")
     mcp_args(margs)
+    # false: the adapter cannot tell which folder a shell command runs in (a running task's own shell, or a host that
+    # may or may not honour the tool's Cwd). The engine then refuses any change it cannot place.
+    cwd_known = d.get("execution_cwd_known", True)
+    if type(cwd_known) is not bool:
+        raise BadRequest("execution_cwd_known must be true or false")
+    if not cwd_known and kind != "shell":
+        raise BadRequest("execution_cwd_known is only for kind shell")
     return Request(agent=agent or "neutral", event="pre_tool", kind=kind, shell=shell,
                    command=_str(d, "command"), paths=tuple(paths), ops=tuple(ops),
                    mcp_tool=_str(d, "mcp_tool"), mcp_args=margs, cwd=_str(d, "cwd"),
-                   tool_name=_str(d, "tool_name") or "neutral", session_id=_str(d, "session_id"))
+                   tool_name=_str(d, "tool_name") or "neutral", session_id=_str(d, "session_id"),
+                   execution_cwd_known=cwd_known)
 
 
 def render(v: Verdict) -> str:

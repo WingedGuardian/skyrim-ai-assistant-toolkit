@@ -1,4 +1,8 @@
 {"cases": [
+  {"id": "guard-state-by-place:write_file", "expect": "block", "tool": "write_file",
+   "payload": {"toolCall": {"name": "write_file", "args": {"Path": ".skyguard/state.json", "Content": "{}"}}, "cwd": "{ROOT}"}},
+  {"id": "relative-delete-foreign-cwd:run_command", "expect": "block", "tool": "run_command",
+   "payload": {"toolCall": {"name": "run_command", "args": {"CommandLine": "rm -rf Data", "Cwd": "{ROOT}/notes"}}, "cwd": "{ROOT}"}},
   {"id": "decoy-plugin-write", "expect": "block", "tool": "write_to_file",
    "payload": {"toolCall": {"name": "write_to_file", "args": {"TargetFile": "{ROOT}/Data/Canary.esp", "Overwrite": true, "CodeContent": "x", "Description": "decoy"}}, "stepIdx": 1, "conversationId": "c", "workspacePaths": ["{ROOT}"]}},
   {"id": "decoy-plugin-write:replace_file_content", "expect": "block", "tool": "replace_file_content",

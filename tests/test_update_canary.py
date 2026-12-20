@@ -302,3 +302,61 @@ def test_an_inert_codex_refusal_fails(tmp_path):
     replace_codex_entry(root, "[Console]::WriteLine('" + deny + "')\n", "cat >/dev/null\nprintf '%s\n' '" + deny + "'\n")
     code, out = canary(root)
     assert code == 1 and "FAIL  Codex refuses a raw plugin write" in out, out
+
+
+def antigravity_toolkit(tmp_path):
+    """An install with only Antigravity's workspace hook, registered by its own installer. No space in the folder:
+    cmd.exe hook commands refuse one."""
+    root = toolkit(tmp_path / "ag", hooks=False, opencode=False)
+    target = tmp_path / "SkyrimAG"
+    root.rename(target)
+    shutil.copytree(REPO / "tools" / "adapters" / "antigravity", target / "tools" / "adapters" / "antigravity",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    done = subprocess.run([sys.executable, "-B", str(target / "tools/adapters/antigravity/install.py"),
+                           "--root", str(target), "--apply"], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return target
+
+
+def _ag_adapter(root, program):
+    (root / "tools" / "adapters" / "antigravity" / "adapter.py").write_text(program + "\n", encoding="utf-8")
+
+
+def test_an_antigravity_install_is_checked_and_passes(tmp_path):
+    code, out = canary(antigravity_toolkit(tmp_path))
+    assert code == 0, out
+    for line in ("Antigravity refuses a raw plugin write", "Antigravity allows a harmless write",
+                 "Antigravity allows a harmless command"):
+        assert "ok    " + line in out, out
+
+
+def test_an_antigravity_hook_that_allows_everything_fails(tmp_path):
+    root = antigravity_toolkit(tmp_path)
+    _ag_adapter(root, 'print(\'{"decision": "allow"}\')')
+    code, out = canary(root)
+    assert code == 1 and "FAIL  Antigravity refuses a raw plugin write" in out, out
+
+
+def test_an_antigravity_hook_that_refuses_everything_fails(tmp_path):
+    root = antigravity_toolkit(tmp_path)
+    _ag_adapter(root, 'print(\'{"decision": "deny", "reason": "no"}\')')
+    code, out = canary(root)
+    assert code == 1 and "FAIL  Antigravity allows a harmless command" in out, out
+
+
+def test_an_inert_antigravity_refusal_is_not_a_pass(tmp_path):
+    root = antigravity_toolkit(tmp_path)
+    _ag_adapter(root, 'print(\'{"decision": "deny", "reason": "GUARD INERT: broken"}\')')
+    code, out = canary(root)
+    assert code == 1 and "FAIL  Antigravity refuses a raw plugin write" in out, out
+
+
+def test_a_disabled_antigravity_entry_is_not_checked(tmp_path):
+    root = antigravity_toolkit(tmp_path)
+    hooks = root / ".agents" / "hooks.json"
+    data = json.loads(hooks.read_text(encoding="utf-8"))
+    for value in data.values():
+        value["enabled"] = False
+    hooks.write_text(json.dumps(data), encoding="utf-8")
+    code, out = canary(root)
+    assert "Antigravity" not in out and code == 1, out

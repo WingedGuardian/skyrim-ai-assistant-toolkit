@@ -151,6 +151,7 @@ Request (JSON on stdin of `python tools/skyguard/run.py neutral pre-tool --root 
 | `cwd` | the call's working directory, **raw** (do not normalise) |
 | `mcp_tool`, `mcp_args` | for `mcp`: the tool's full name and its arguments as JSON object text (`""` means none) |
 | `tool_name`, `session_id`, `agent` | optional strings; `agent` may not be `claude` or `codex` (those agents have their own entry) |
+| `execution_cwd_known` | optional, `true` by default; only with `kind: "shell"`. Send `false` when you cannot tell which folder the command runs in (a running task's own shell, or a host whose tool may or may not honour its own working-directory argument). The engine then refuses any change it cannot place |
 
 Unknown fields and a repeated key are refused, at every nesting level. A request that cannot be understood is
 answered with a deny whose reason starts `GUARD INERT`: that is a refusal, not a decision. A tool call you cannot
