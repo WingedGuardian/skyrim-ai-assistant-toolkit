@@ -65,7 +65,8 @@ check the names your version lists before relying on the list.
   `disabled_tools = ["save_game", "load_save", "load_most_recent_save", "take_snapshot"]`
   (`codex mcp get skylink_vr` lists them).
 - OpenCode: if your host provides per-tool settings, use them and confirm all four tools are absent from its tool list.
-- Antigravity: the toolkit's guard sees every MCP call, but like the other agents it does not judge save tools.
+- Antigravity: the toolkit's guard sees MCP calls made through `call_mcp_tool` (every call measured so far), but like
+  the other agents it does not judge save tools.
   Per-tool filtering in the host is not verified: check that the running client exposes only the operations you
   intend to use before authorizing a live session.
 

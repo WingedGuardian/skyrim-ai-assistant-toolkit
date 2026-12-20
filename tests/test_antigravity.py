@@ -201,10 +201,34 @@ def test_mcp_dispatcher_names_reach_the_rules_that_judge_them(server, tool, judg
     {"ServerName": "toolkit_skylink", "ToolName": ["install_plugin"]},
     {"ServerName": "toolkit_skylink", "ToolName": "install_plugin", "Arguments": '{"plugin": "Canary.esp"}'},
     {"ServerName": "toolkit_skylink", "ToolName": "install_plugin", "Arguments": ["Canary.esp"]},
-], ids=["no-server", "empty-server", "blank-tool", "listed-tool", "text-arguments", "listed-arguments"])
+    {"ServerName": "toolkit_skylink", "ToolName": " install_plugin"},
+    {"ServerName": "toolkit_skylink", "ToolName": "install_plugin__"},
+], ids=["no-server", "empty-server", "blank-tool", "listed-tool", "text-arguments", "listed-arguments",
+        "padded-tool", "double-underscore-tool"])
 def test_malformed_mcp_dispatcher_calls_are_refused(args):
     with pytest.raises(ValueError):
         map_call("call_mcp_tool", args)
+
+
+# A host that matches argument names without regard to case or separators could act on a spelling the adapter
+# never read, so the adapter refuses a second spelling of any key it reads.
+@pytest.mark.parametrize("tool,args", [
+    ("call_mcp_tool", {"ServerName": "bench_devbench-vr", "ToolName": "console",
+                       "arguments": {"action": "exec", "command": "smp reset"}}),
+    ("call_mcp_tool", {"ServerName": "toolkit_skylink", "ToolName": "antigravity_echo", "toolname": "install_plugin"}),
+    ("write_file", {"Path": "notes.txt", "path": "Data/Canary.esp"}),
+    ("run_command", {"CommandLine": "git status", "command_line": "echo x > Data/Canary.esp"}),
+], ids=["mcp-arguments", "mcp-tool-name", "write-path", "shell-command"])
+def test_a_key_the_adapter_reads_spelled_another_way_is_refused(tool, args):
+    with pytest.raises(ValueError):
+        map_call(tool, args)
+
+
+def test_measured_cli_payload_keys_still_map():
+    # Antigravity CLI 1.6.1 adds model-written keys such as toolSummary beside the tool's own arguments.
+    result = map_call("run_command", {"CommandLine": "echo ok", "WaitMsBeforeAsync": 5000, "toolSummary": "x"},
+                      cwd="/work/cli")
+    assert (result["kind"], result["command"]) == ("shell", "echo ok")
 
 
 def test_the_adapter_passes_conformance():

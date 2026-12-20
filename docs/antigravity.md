@@ -8,7 +8,7 @@ install. The IDE/2.0 write tools pass the offline cases only. A hook that fails 
 | Instructions | `AGENTS.md` and the always-on `.agents/rules/antigravity.md` sidecar (live: both loaded, and `AGENTS.md` arrived through the start of **Confidence Levels (Mandatory)**) | `rules.md` |
 | Skills | `.agents/skills/` | `skills.md` |
 | Guard | Live: CLI `write_file` and `edit_file`, `run_command`, `manage_task` with `send_input`, and MCP calls through `call_mcp_tool`. A `write_file` made by an `invoke_subagent` child or a `run_workflow` `agent()` was refused too. Offline cases only: IDE/2.0 `write_to_file`, `replace_file_content` and `multi_replace_file_content` | `hooks.md`, live checks and adapter fixtures |
-| MCP | User-level or plugin configuration; every call reaches the guard as `call_mcp_tool` | `mcp_servers.md` and live checks |
+| MCP | User-level or plugin configuration; measured calls reach the guard as `call_mcp_tool` | `mcp_servers.md` and live checks |
 
 ## Limits that matter
 
@@ -29,13 +29,14 @@ install. The IDE/2.0 write tools pass the offline cases only. A hook that fails 
 - **Interactive confirmations.** The host supports `ask` and `force_ask`. This adapter renders engine asks as explicit
   refusals and shows the reason. The toolkit registers `PreToolUse`. The host also documents `SessionStart`,
   `PreInvocation`, `PostInvocation`, `PostToolUse`, and `Stop`.
-- **MCP calls.** CLI 1.6.1 sends each MCP call through one dispatcher tool, `call_mcp_tool`, with `ServerName`,
-  `ToolName` and `Arguments`. A plugin's server is named `<plugin>_<serverKey>`. The adapter judges the call as
-  `mcp__<ServerName>__<ToolName>`, so the toolkit's MCP rules apply as on other agents. SkyLink's plugin install,
-  load order sort and plugin cleaning are refused on any server. Console tools get the crash-command check. DevBench
-  and Outfit Studio servers are judged by name. Calls to other servers are allowed without a check. A call without a
-  usable server or tool name is refused. Measured live: a plugin install on a test server was refused and never
-  reached the server, while an echo on the same server ran.
+- **MCP calls.** CLI 1.6.1 sent each MCP call it lazy-loaded through one dispatcher tool, `call_mcp_tool`, with
+  `ServerName`, `ToolName` and `Arguments`. A plugin's server is named `<plugin>_<serverKey>`. The adapter judges
+  the call as `mcp__<ServerName>__<ToolName>`, so the toolkit's MCP rules apply as on other agents. SkyLink's plugin
+  install, load order sort and plugin cleaning are refused on any server. Console tools get the crash-command check.
+  DevBench and Outfit Studio servers are judged by name. Calls to other servers are allowed without a check. A call
+  without a usable server or tool name, or with another spelling of an argument name it reads, is refused. Measured
+  live: a plugin install on a test server was refused and never reached the server, while an echo on the same server
+  ran.
 - **Workflow scripts can write files the guard never sees.** Measured on CLI 1.6.1: a `run_workflow` script that
   writes with its own file I/O (`open(...).write(...)`) creates the file without a hook call for that write. Only the
   outer `run_workflow` call reaches the hook, and it carries no path. Tool calls made by a workflow's `agent()` are
@@ -52,8 +53,9 @@ install. The IDE/2.0 write tools pass the offline cases only. A hook that fails 
    opt-in. It records `antigravity` in the setup journal for future guarded updates.
    On Windows, paths containing spaces require a short (8.3) name for hook registration.
 2. Use `python tools/adapters/antigravity/install.py` to preview hook registration or add `--check` to verify
-   an existing registration. Setup preserves other hooks and a disabled toolkit entry. When a guarded update
-   reports hook drift, repair it with explicit Antigravity setup before retrying the update.
+   an existing registration. Setup preserves other hooks and a disabled toolkit entry. A guarded update only
+   checks the registration: if it rolls back because the registration is outdated, update by hand (README, "How do
+   I update the toolkit?") and then run `bash setup.sh --agent antigravity` in the updated folder.
 3. After a host update or on another surface, repeat the checks in a disposable scratch install. Confirm explicit
    refusals on the decoy plugin and allowed operations on ordinary fixtures. Check host failure reporting
    separately with a benign control. Record the client version, surface and outcomes. See
