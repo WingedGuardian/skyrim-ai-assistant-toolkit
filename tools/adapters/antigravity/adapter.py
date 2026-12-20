@@ -32,7 +32,8 @@ WRITE_TOOLS = ("write_to_file", "replace_file_content", "multi_replace_file_cont
 SHELL_TOOLS = ("run_command", "manage_task")
 MCP_TOOL = "call_mcp_tool"
 # The argument names this adapter reads. A host that matches names without regard to case or separators could act on
-# another spelling (`path`, `tool_name`) that the adapter never judged, so a second spelling of one is refused.
+# another spelling (`path`, `tool_name`) that the adapter never judged, so a second spelling of one is refused. A
+# non-ASCII name is refused outright: Go's JSON decoder folds a dotted or dotless i to I, which casefold does not.
 READ_KEYS = ("Path", "TargetFile", "Overwrite", "Append", "Action", "Input", "CommandLine", "Cwd",
              "ServerName", "ToolName", "Arguments")
 
@@ -47,6 +48,8 @@ def map_payload(raw):
     tool, args = call["name"], call.get("args") or {}
     if any(key not in READ_KEYS and _folded(key) in map(_folded, READ_KEYS) for key in args):
         raise ValueError("a tool argument name appears in another spelling")
+    if not all(key.isascii() for key in args):
+        raise ValueError("a tool argument name is not ASCII")
     workspaces = d.get("workspacePaths") or []
     cwd = args.get("Cwd") or d.get("cwd") or (workspaces[0] if workspaces and isinstance(workspaces[0], str) else "")
     base = {"v": 1, "agent": "antigravity", "event": "pre_tool", "cwd": cwd, "tool_name": tool,

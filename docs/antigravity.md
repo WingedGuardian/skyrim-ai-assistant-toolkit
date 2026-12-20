@@ -34,7 +34,7 @@ install. The IDE/2.0 write tools pass the offline cases only. A hook that fails 
   the call as `mcp__<ServerName>__<ToolName>`, so the toolkit's MCP rules apply as on other agents. SkyLink's plugin
   install, load order sort and plugin cleaning are refused on any server. Console tools get the crash-command check.
   DevBench and Outfit Studio servers are judged by name. Calls to other servers are allowed without a check. A call
-  without a usable server or tool name, or with another spelling of an argument name it reads, is refused. Measured
+  without a usable server or tool name, or with another spelling or a non-ASCII argument name, is refused. Measured
   live: a plugin install on a test server was refused and never reached the server, while an echo on the same server
   ran.
 - **Workflow scripts can write files the guard never sees.** Measured on CLI 1.6.1: a `run_workflow` script that
@@ -55,7 +55,7 @@ install. The IDE/2.0 write tools pass the offline cases only. A hook that fails 
 2. Use `python tools/adapters/antigravity/install.py` to preview hook registration or add `--check` to verify
    an existing registration. Setup preserves other hooks and a disabled toolkit entry. A guarded update only
    checks the registration: if it rolls back because the registration is outdated, update by hand (README, "How do
-   I update the toolkit?") and then run `bash setup.sh --agent antigravity` in the updated folder.
+   I update the toolkit?") and then run `bash setup.sh --agent antigravity` in your Skyrim folder.
 3. After a host update or on another surface, repeat the checks in a disposable scratch install. Confirm explicit
    refusals on the decoy plugin and allowed operations on ordinary fixtures. Check host failure reporting
    separately with a benign control. Record the client version, surface and outcomes. See
