@@ -14097,8 +14097,31 @@ MUTATIONS += [pytest.param(_AG + path, find, replace, _TAG + test, id="antigravi
      "test_malformed_mcp_dispatcher_calls_are_refused[empty-server]", "empty-name-accepted"),
     ("adapter.py", "        if arguments is not None and not isinstance(arguments, dict):\n", "        if False:\n",
      "test_malformed_mcp_dispatcher_calls_are_refused[text-arguments]", "arguments-unchecked"),
-    ("install.py", 'TOOLS = (*PREVIOUS_TOOLS, "call_mcp_tool")', "TOOLS = PREVIOUS_TOOLS",
+    ("install.py", '"write_file", "edit_file", "call_mcp_tool")', '"write_file", "edit_file")',
      "test_install_merges_and_never_overwrites_an_unreadable_file", "dispatcher-not-matched"),
-    ("install.py", "matcher(LEGACY_TOOLS), matcher(PREVIOUS_TOOLS), matcher(TOOLS)", "matcher(LEGACY_TOOLS), matcher(TOOLS)",
-     "test_install_refreshes_only_its_hook_and_preserves_explicit_disable[PREVIOUS_TOOLS]", "upgrade-refused"),
+    ("install.py", 'not isinstance(group.get("matcher"), str)', 'group.get("matcher") != matcher(TOOLS)',
+     "test_install_refreshes_only_its_hook_and_preserves_explicit_disable[4.5.x]", "earlier-matcher-refused"),
+    ("install.py", "            if ENTRY not in read_hooks(hook_file(a.root)):\n", "            if False:\n",
+     "test_install_refresh_updates_only_an_existing_toolkit_entry[no-toolkit-entry-3]", "refresh-adds-entry"),
+]]
+# An update refreshes the Antigravity hook (a rollback's setup writes the installed one back), and a hook registered by
+# hand on 4.5.x, which no setup record names, is refreshed too.
+MUTATIONS += [pytest.param("setup.sh", find, replace, test, id="antigravity-update-" + name)
+              for find, replace, test, name in [
+    ('    ANTIGRAVITY_ACTION="--apply"\n',
+     '    ANTIGRAVITY_ACTION="--apply"\n    [ -z "$GUARDED_UPDATE_PYTHON" ] || ANTIGRAVITY_ACTION="--check"\n',
+     "tests/test_guarded_update_wiring.py::test_guarded_update_restores_reviewed_files_after_validation_fails"
+     "[antigravity]", "check-only"),
+    ('            --root "$PY_ROOT" --refresh; then\n', '            --root "$PY_ROOT" --check; then\n',
+     "tests/test_setup_agent.py::test_a_guarded_update_refreshes_a_hand_registered_antigravity_hook",
+     "hand-registered-hook-ignored"),
+    ('then ANTIGRAVITY_READY=1; fi\n    fi\nfi\n',
+     'then ANTIGRAVITY_READY=1; fi\n    else\n'
+     '        SETUP_PROBLEMS="$SETUP_PROBLEMS  - refresh failed"$\'\\n\'\n    fi\nfi\n',
+     "tests/test_setup_agent.py::test_a_guarded_update_refreshes_a_hand_registered_antigravity_hook",
+     "hand-registered-refusal-fails-update"),
+    ('        if [ "$AGENTS_DOC_STATE" = "configured" ]; then ANTIGRAVITY_READY=1; fi\n',
+     "        ANTIGRAVITY_READY=1\n",
+     "tests/test_setup_agent.py::test_a_hand_registered_hook_is_recorded_only_where_the_portable_instructions_are_"
+     "configured", "hand-hook-recorded-without-instructions"),
 ]]

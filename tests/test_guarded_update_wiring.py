@@ -127,9 +127,10 @@ def test_a_failed_apply_exits_1(tmp_path, monkeypatch, verified):
     assert out["recovery_verified"] is verified
 
 
-@pytest.mark.parametrize("failed_step", ["candidate canary", "Antigravity hook verification"])
-def test_guarded_update_restores_reviewed_files_after_validation_fails(game_dir, monkeypatch, failed_step):
-    antigravity = failed_step == "Antigravity hook verification"
+# With Antigravity, the candidate's setup refreshes the workspace hook (a changed timeout here) and the rollback's setup,
+# run from the restored toolkit, writes the installed registration back: the hook file is outside the update journal.
+@pytest.mark.parametrize("antigravity", [False, True], ids=["plain", "antigravity"])
+def test_guarded_update_restores_reviewed_files_after_validation_fails(game_dir, monkeypatch, antigravity):
     setup = run_setup(game_dir, args=("--agent", "antigravity") if antigravity else ())
     assert setup.returncode == 0, setup.stdout + setup.stderr
     (game_dir / "BUILD-INFO").write_bytes(b"commit=" + b"d" * 40 + b"\nversion=4.2.0\nbuilt-from=git archive\n")
@@ -166,10 +167,11 @@ def test_guarded_update_restores_reviewed_files_after_validation_fails(game_dir,
         if argv[1] == "setup.sh":
             steps.append("setup")
             result = run_setup(cwd, args=argv[2:])
-            if antigravity:
-                assert antigravity_hook.read_bytes() == original_registration
-                if len(steps) == 1:
-                    assert "hook registration is missing or outdated" in result.stderr
+            if antigravity and len(steps) == 1:
+                refreshed = json.loads(antigravity_hook.read_bytes())["skyrim-toolkit-guard"]["PreToolUse"][0]
+                assert refreshed["hooks"][0]["timeout"] == 45, result.stdout + result.stderr
+            elif antigravity:
+                assert antigravity_hook.read_bytes() == original_registration, result.stdout + result.stderr
             return result
         if Path(argv[2]) == game_dir / update_check.CANARY:
             steps.append("candidate canary")
@@ -187,8 +189,7 @@ def test_guarded_update_restores_reviewed_files_after_validation_fails(game_dir,
                              stage["review_sha256"], "--choices", str(choices), "--quiescent", "--accept-guard-changes",
                              monkeypatch=monkeypatch)
     assert status == 1 and result.get("recovery_verified") is True, result
-    assert steps == (["setup", "setup", "restored canary"] if antigravity else
-                     ["setup", "candidate canary", "setup", "restored canary"])
+    assert steps == ["setup", "candidate canary", "setup", "restored canary"]
     if antigravity:
         assert antigravity_hook.read_bytes() == original_registration
         assert (game_dir / installer).read_bytes() == previous[installer]

@@ -4,6 +4,7 @@
     python tools/adapters/antigravity/install.py            # dry run: prints what it would write
     python tools/adapters/antigravity/install.py --apply    # writes it
     python tools/adapters/antigravity/install.py --check    # verifies the existing registration
+    python tools/adapters/antigravity/install.py --refresh  # updates the toolkit's existing entry, if there is one
 
 The host launches commands with cmd /c on Windows or sh -c on Unix. This interpreter and the adapter use absolute
 paths. Windows paths with spaces need an 8.3 name. The hook starts beside hooks.json and the tool's working
@@ -19,9 +20,8 @@ import tempfile
 from pathlib import Path
 
 ENTRY = "skyrim-toolkit-guard"
-LEGACY_TOOLS = ("run_command", "manage_task", "write_to_file", "replace_file_content", "multi_replace_file_content")
-PREVIOUS_TOOLS = (*LEGACY_TOOLS, "write_file", "edit_file")
-TOOLS = (*PREVIOUS_TOOLS, "call_mcp_tool")
+TOOLS = ("run_command", "manage_task", "write_to_file", "replace_file_content", "multi_replace_file_content",
+         "write_file", "edit_file", "call_mcp_tool")
 ADAPTER = "tools/adapters/antigravity/adapter.py"
 TIMEOUT_S = 40          # must exceed the adapter's own 25 s deadline, or a hung engine lets the call run
 
@@ -83,8 +83,11 @@ def registration(current, wanted):
         raise ValueError(f"{ENTRY} contains an unrecognized PreToolUse registration")
     group = groups[0]
     handlers = group.get("hooks")
-    known = (matcher(LEGACY_TOOLS), matcher(PREVIOUS_TOOLS), matcher(TOOLS))
-    if (group.get("matcher") not in known or not isinstance(handlers, list)
+    # The toolkit's own entry is recognized by its one handler, whatever its matcher: an earlier or a later release
+    # wrote that matcher, and an update and its rollback must each be able to write their own back. Keep the entry's
+    # shape in every release: one PreToolUse group with one `<python> -B <adapter>` handler and no other toolkit keys.
+    # An older installer recognizes the entry by that shape alone, and it keeps keys it does not write.
+    if (not isinstance(group.get("matcher"), str) or not isinstance(handlers, list)
             or len(handlers) != 1 or not isinstance(handlers[0], dict)):
         raise ValueError(f"{ENTRY} contains a custom PreToolUse handler; review it before setup")
     handler = handlers[0]
@@ -128,7 +131,23 @@ def main(argv=None):
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true")
     mode.add_argument("--check", action="store_true")
+    # What a toolkit update runs when the setup record does not name Antigravity (4.5.x had the user register the hook
+    # by hand): update the toolkit's existing entry, never add one, and never fail the update. 0 = up to date,
+    # 3 = no toolkit entry, 4 = left unchanged (the reason is printed).
+    mode.add_argument("--refresh", action="store_true")
     a = ap.parse_args(argv)
+    if a.refresh:
+        try:
+            if ENTRY not in read_hooks(hook_file(a.root)):
+                return 3
+            if main(["--root=" + a.root, "--apply"]) == 0:
+                return 0
+        except Exception as exc:        # never a traceback inside an update: report and leave the file alone
+            print("Antigravity hook left unchanged: " + str(exc), file=sys.stderr)
+            return 4
+        print("Antigravity hook left unchanged. Review .agents/hooks.json, then run bash setup.sh --agent antigravity.",
+              file=sys.stderr)
+        return 4
     try:
         if not (Path(a.root) / ADAPTER).is_file():
             raise ValueError("no %s under %s" % (ADAPTER, a.root))
