@@ -18,7 +18,7 @@ xEdit validation. The upstream server is an optional, separately installed depen
 | Claude Code | Generated instructions, skills and hooks |
 | Codex CLI on Windows | Generated instructions, skills and hooks; approval in `/hooks` required |
 | Other coding agents | Instructions and tools; [ADAPTING.md](ADAPTING.md) describes how to add hooks |
-| Google Antigravity | Opt in with `bash setup.sh --agent antigravity` for instructions, skills and a workspace hook. Offline checks passed. Live checks are pending. [Antigravity setup and coverage](docs/antigravity.md) |
+| Google Antigravity | Opt in with `bash setup.sh --agent antigravity` for instructions, skills and a workspace hook. Verified live on CLI 1.6.1; IDE/2.0 write tools are checked offline only. [Antigravity setup and coverage](docs/antigravity.md) |
 
 The optional Windows file lock is off by default. Its limits and the hook coverage are described below. Earlier release announcements are in [CHANGELOG.md](CHANGELOG.md).
 
