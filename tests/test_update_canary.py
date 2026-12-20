@@ -360,3 +360,16 @@ def test_a_disabled_antigravity_entry_is_not_checked(tmp_path):
     hooks.write_text(json.dumps(data), encoding="utf-8")
     code, out = canary(root)
     assert "Antigravity" not in out and code == 1, out
+
+
+@pytest.mark.parametrize("program", [
+    'print("note"); print(\'{"decision": "deny", "reason": "x"}\')',
+    'print(\'{"decision": "block", "reason": "x"}\')',
+    'print(\'{"decision": "Deny", "reason": "x"}\')',
+], ids=["extra-line", "block", "capitalised"])
+def test_an_antigravity_answer_the_host_would_not_accept_fails(tmp_path, program):
+    """The host fails open on output that is not one JSON object with an exact decision: so does the canary."""
+    root = antigravity_toolkit(tmp_path)
+    _ag_adapter(root, program)
+    code, out = canary(root)
+    assert code == 1 and "FAIL  Antigravity refuses a raw plugin write" in out, out

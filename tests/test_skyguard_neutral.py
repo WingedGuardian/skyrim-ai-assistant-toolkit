@@ -307,6 +307,8 @@ def test_a_change_in_an_unknown_folder_is_refused_and_a_placed_one_is_judged(tmp
     _, v = neutral.handle(req(kind="shell", paths=[], command="rm -rf Data", cwd=tmp_path.as_posix(),
                               execution_cwd_known=False), str(tmp_path), roots, Audit(str(tmp_path)))
     assert v.decision == "deny" and v.code == "engine.INERT_EXECUTION_CWD"
+    # A refusal of one call the guard could not place, not a guard failure: it names no other host and says what to do.
+    assert not v.reason.startswith("GUARD INERT") and "Codex" not in v.reason and "absolute path" in v.reason
     _, v = neutral.handle(req(kind="shell", paths=[], command="git status", cwd=tmp_path.as_posix(),
                               execution_cwd_known=False), str(tmp_path), roots, Audit(str(tmp_path)))
     assert v.decision == "allow"

@@ -222,7 +222,7 @@ def test_task_input_runs_in_an_unknown_folder_and_listed_task_actions_remain_oth
     result = map_call("manage_task", {"Action": "send_input", "Input": "git status"}, cwd="/work/cli")
     assert (result["kind"], result["command"], result["cwd"]) == ("shell", "git status", "/work/cli")
     assert result["execution_cwd_known"] is False
-    for action in ("list", "kill"):
+    for action in ("list", "kill", "status"):     # the CLI 1.6.1 binary: "Valid actions: list, kill, status, send_input"
         assert map_call("manage_task", {"Action": action})["kind"] == "other"
 
 
