@@ -52,10 +52,14 @@ install. The IDE/2.0 write tools pass the offline cases only. A hook that fails 
 1. Run `bash setup.sh --agent antigravity` for the portable instructions and workspace hook. This target is
    opt-in. It records `antigravity` in the setup journal for future guarded updates.
    On Windows, paths containing spaces require a short (8.3) name for hook registration.
-2. Use `python tools/adapters/antigravity/install.py` to preview hook registration or add `--check` to verify
-   an existing registration. Setup preserves other hooks and a disabled toolkit entry. A guarded update only
-   checks the registration: if it rolls back because the registration is outdated, update by hand (README, "How do
-   I update the toolkit?") and then run `bash setup.sh --agent antigravity` in your Skyrim folder.
+2. Use `python tools/adapters/antigravity/install.py` to preview hook registration or add `--check` to verify an
+   existing registration. Setup preserves other hooks and a disabled toolkit entry. It replaces the matcher of the
+   toolkit's own entry when that entry runs this install's adapter, and refuses one that runs another adapter or
+   is not shaped `<python> -B <adapter>`. A toolkit update refreshes the registration. It also refreshes a hook
+   registered by hand with `install.py --apply` on 4.5.x, and reports and leaves alone one of those it cannot
+   update. An update that rolls back to this release or later writes the previous registration back. One that
+   rolls back to 4.5.x keeps the refreshed registration, and 4.5.x's adapter allows the tools it does not know, as
+   before.
 3. After a host update or on another surface, repeat the checks in a disposable scratch install. Confirm explicit
    refusals on the decoy plugin and allowed operations on ordinary fixtures. Check host failure reporting
    separately with a benign control. Record the client version, surface and outcomes. See

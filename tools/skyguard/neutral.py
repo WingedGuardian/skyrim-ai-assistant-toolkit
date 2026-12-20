@@ -36,9 +36,10 @@ OWN_ENTRY_AGENTS = ("claude", "codex")
 # kind "other": no rule guards an arbitrary tool. Allowed (blocking every unknown tool would make an adapted agent
 # unusable), but coded and labelled so a reader can never take it for a verdict.
 UNJUDGED = "NOT JUDGED: this tool kind is not guarded; WARN AND ALLOW"
-# kind "mcp" to a server the MCP rules do not judge (only DevBench is): allowed as before, labelled the same way,
-# never status "evaluated", which an adapter would log as checked.
-UNJUDGED_MCP = "NOT JUDGED: only a DevBench MCP server is guarded; WARN AND ALLOW"
+# kind "mcp" to a tool the MCP rules do not judge (they judge DevBench and Outfit Studio servers and a few named tools
+# on any server): allowed as before, labelled the same way, never status "evaluated", which an adapter would log as
+# checked.
+UNJUDGED_MCP = "NOT JUDGED: no toolkit rule covers this MCP tool; WARN AND ALLOW"
 # The shell rules' own INERT texts name protect-bash.sh (Plan 5's rule modules are not edited here); the neutral
 # role keeps their CODE and replaces their wording.
 NO_COMMAND = ("GUARD INERT: the adapter sent a shell request with no command, so the toolkit checked nothing.\n"

@@ -1480,12 +1480,10 @@ SETUP_PROBLEMS=""
 ANTIGRAVITY_READY=""
 if [ -n "$DO_ANTIGRAVITY" ]; then
     ANTIGRAVITY_INSTALLER="$PY_ROOT/tools/adapters/antigravity/install.py"
+    # An update refreshes the toolkit's entry too. The hook file is outside the update's journal; a rollback re-runs
+    # the restored setup, which from this release on writes the installed registration back. (4.5.x's setup leaves
+    # the refreshed one: its adapter allows the tools it does not know, as before.) Other registrations never change.
     ANTIGRAVITY_ACTION="--apply"
-    # The local hook file is outside the update rollback journal. An update can verify it;
-    # an explicit setup run can repair it without changing the user's other registrations.
-    if [ -n "$UPDATE_AGENTS_FROM" ] || [ -n "$GUARDED_UPDATE_PYTHON" ]; then
-        ANTIGRAVITY_ACTION="--check"
-    fi
     if [ -z "$PYTHON_PATH" ] || [ "$AGENTS_DOC_STATE" != "configured" ] || [ ! -f "$ANTIGRAVITY_INSTALLER" ]; then
         SETUP_PROBLEMS="$SETUP_PROBLEMS  - Antigravity setup needs Python, portable instructions and its hook installer."$'\n'
     elif MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$PYTHON_PATH" -B "$ANTIGRAVITY_INSTALLER" \
@@ -1493,6 +1491,15 @@ if [ -n "$DO_ANTIGRAVITY" ]; then
         ANTIGRAVITY_READY=1
     else
         SETUP_PROBLEMS="$SETUP_PROBLEMS  - Antigravity hook registration could not be verified. Review the message above, then run bash setup.sh --agent antigravity."$'\n'
+    fi
+elif [ -n "$UPDATE_AGENTS_FROM" ] && [ -n "$PYTHON_PATH" ] && [ -f "$GAME_DIR/.agents/hooks.json" ] \
+        && [ -f "$PY_ROOT/tools/adapters/antigravity/install.py" ]; then
+    # 4.5.x had no Antigravity target: its docs had the user run install.py --apply by hand, which no setup record
+    # names. A toolkit update refreshes that entry when it finds one; one it cannot update is reported, never a failure.
+    if MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$PYTHON_PATH" -B "$PY_ROOT/tools/adapters/antigravity/install.py" \
+            --root "$PY_ROOT" --refresh; then
+        # Recorded, later updates run the full Antigravity setup, which needs the portable instructions configured.
+        if [ "$AGENTS_DOC_STATE" = "configured" ]; then ANTIGRAVITY_READY=1; fi
     fi
 fi
 if [ "$HOOKS_MISSING" != 0 ]; then

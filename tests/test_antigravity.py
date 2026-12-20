@@ -74,7 +74,17 @@ def test_install_merges_and_never_overwrites_an_unreadable_file(tmp_path):
         m.plan(tmp_path, "C:/Py/python.exe")
 
 
-@pytest.mark.parametrize("earlier", ["LEGACY_TOOLS", "PREVIOUS_TOOLS"])
+# The toolkit's own entry is recognized by its handler, whatever its matcher: 4.5.x's, an earlier candidate's, or a
+# later release's, which a rollback's setup must be able to replace with its own.
+EARLIER_MATCHERS = {
+    "4.5.x": "^(run_command|manage_task|write_to_file|replace_file_content|multi_replace_file_content)$",
+    "without-mcp": "^(run_command|manage_task|write_to_file|replace_file_content|multi_replace_file_content|write_file|"
+                   "edit_file)$",
+    "later-release": "^(run_command|future_tool)$",
+}
+
+
+@pytest.mark.parametrize("earlier", sorted(EARLIER_MATCHERS))
 def test_install_refreshes_only_its_hook_and_preserves_explicit_disable(tmp_path, earlier):
     m = _load("install")
     adapter = tmp_path / m.ADAPTER
@@ -83,7 +93,7 @@ def test_install_refreshes_only_its_hook_and_preserves_explicit_disable(tmp_path
     hooks = tmp_path / ".agents/hooks.json"
     hooks.parent.mkdir()
     previous = m.entry(m.interpreter(), m.interpreter(str(adapter)))
-    previous["PreToolUse"][0]["matcher"] = m.matcher(getattr(m, earlier))
+    previous["PreToolUse"][0]["matcher"] = EARLIER_MATCHERS[earlier]
     previous.update(enabled=False, Stop=[{"command": "echo user note"}])
     user = {"PreToolUse": [{"matcher": "view_file", "hooks": [{"command": "echo note"}]}]}
     original = json.dumps({"user-review": user, m.ENTRY: previous}).encode()
@@ -99,6 +109,42 @@ def test_install_refreshes_only_its_hook_and_preserves_explicit_disable(tmp_path
     assert m.main(["--root", str(tmp_path), "--check"]) == 0
     assert m.main(["--root", str(tmp_path), "--apply"]) == 0
     assert hooks.stat().st_mtime_ns == saved
+
+
+# --refresh is what a toolkit update runs for an install whose setup record does not name Antigravity (4.5.x had the
+# user register the hook by hand): it updates the toolkit's own entry and never adds one or fails the update.
+@pytest.mark.parametrize("state,code", [
+    ("no-file", 3), ("no-toolkit-entry", 3), ("name-only-as-a-value", 3),
+    ("hand-registered", 0), ("other-checkout", 4), ("invalid-json", 4),
+])
+def test_install_refresh_updates_only_an_existing_toolkit_entry(tmp_path, state, code, capsys):
+    m = _load("install")
+    for folder in (tmp_path, tmp_path / "other"):
+        (folder / m.ADAPTER).parent.mkdir(parents=True)
+        (folder / m.ADAPTER).touch()
+    hooks = tmp_path / ".agents/hooks.json"
+    hooks.parent.mkdir()
+    ours = m.entry(m.interpreter(), m.interpreter(str(tmp_path / m.ADAPTER)))
+    ours["PreToolUse"][0]["matcher"] = EARLIER_MATCHERS["4.5.x"]
+    other = m.entry(m.interpreter(), m.interpreter(str(tmp_path / "other" / m.ADAPTER)))
+    content = {"no-toolkit-entry": {"mine": {"Stop": []}},
+               "name-only-as-a-value": {"mine": {"note": m.ENTRY}},
+               "hand-registered": {"mine": {"Stop": []}, m.ENTRY: ours},
+               "other-checkout": {m.ENTRY: other}}.get(state)
+    if state == "invalid-json":
+        hooks.write_text('{"%s": {' % m.ENTRY, encoding="utf-8")
+    elif content is not None:
+        hooks.write_text(json.dumps(content), encoding="utf-8")
+    before = hooks.read_bytes() if hooks.exists() else None
+    assert m.main(["--root", str(tmp_path), "--refresh"]) == code
+    if code == 0:
+        refreshed = json.loads(hooks.read_bytes())
+        assert refreshed["mine"] == {"Stop": []}
+        assert refreshed[m.ENTRY]["PreToolUse"][0]["matcher"] == m.matcher(m.TOOLS)
+    else:
+        assert (hooks.read_bytes() if hooks.exists() else None) == before
+    if code == 4:
+        assert "left unchanged" in capsys.readouterr().err
 
 
 def test_install_preserves_a_conflicting_named_hook(tmp_path):
