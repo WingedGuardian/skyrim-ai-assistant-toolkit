@@ -41,7 +41,8 @@ mod's own folder, because the agent runs outside MO2's virtual Data folder).
 - **OpenCode:** register the executable as a local stdio server under `skylink_vr` in OpenCode's MCP settings.
 - **Antigravity:** the CLI documents global `~/.gemini/config/mcp_config.json` and plugin `plugins/<name>/mcp_config.json`.
   In the chosen configuration's `mcpServers`, a stdio entry uses `"skylink_vr": {"command": "<server executable>", "args": []}`.
-  Workspace configuration and live SkyLink connectivity on this host still need verification.
+  A workspace plugin, `.agents/plugins/<name>/` with `plugin.json` and `mcp_config.json`, also loads. Its server is
+  then named `<plugin>_<server key>`. Live SkyLink connectivity on this host is not verified.
 
 The name `skylink_vr` is used for the SE/AE build too: the deny names below are built from it, so keep it.
 
@@ -64,8 +65,9 @@ check the names your version lists before relying on the list.
   `disabled_tools = ["save_game", "load_save", "load_most_recent_save", "take_snapshot"]`
   (`codex mcp get skylink_vr` lists them).
 - OpenCode: if your host provides per-tool settings, use them and confirm all four tools are absent from its tool list.
-- Antigravity: per-tool filtering and toolkit guard interception of MCP calls still need live verification.
-  Verify that the running client exposes only the operations you intend to use before authorizing a live session.
+- Antigravity: the toolkit's guard sees every MCP call, but like the other agents it does not judge save tools.
+  Per-tool filtering in the host is not verified: check that the running client exposes only the operations you
+  intend to use before authorizing a live session.
 
 ## Using it with the toolkit
 

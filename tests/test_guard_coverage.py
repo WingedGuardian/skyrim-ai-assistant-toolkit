@@ -202,7 +202,7 @@ def test_mutation_uncovered_route_relabelled_guarded():
 
 def test_mutation_summary_count_wrong():
     settings, text = load()
-    mutated = text.replace("- guarded: 10", "- guarded: 11")
+    mutated = re.sub(r"^- guarded: (\d+)$", lambda m: "- guarded: %d" % (int(m.group(1)) + 1), text, flags=re.M)
     assert mutated != text
     assert _has(check(settings, mutated), "SUMMARY-COUNT")
 

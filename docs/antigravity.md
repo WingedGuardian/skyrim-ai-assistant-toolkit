@@ -1,46 +1,63 @@
 # Google Antigravity
 
-Status: **offline conformance verified.** Live Antigravity interception and refusals still need scratch canaries.
-Until then, get user approval before changing game files.
+Status: **verified live on Antigravity CLI 1.6.1** (2026-12-19) for the tools marked live below, in a scratch
+install. The IDE/2.0 write tools pass the offline cases only. A hook that fails lets the call run: see below.
 
 | Layer | What Antigravity gets | Source in the CLI's bundled `agy-customizations` docs |
 |---|---|---|
-| Instructions | `AGENTS.md`; discovery of the optional `.agents/rules/antigravity.md` sidecar still needs a CLI canary | `rules.md` |
+| Instructions | `AGENTS.md` and the always-on `.agents/rules/antigravity.md` sidecar (live: both loaded, and `AGENTS.md` arrived through the start of **Confidence Levels (Mandatory)**) | `rules.md` |
 | Skills | `.agents/skills/` | `skills.md` |
-| Guard | CLI `write_file` and `edit_file`; IDE/2.0 `write_to_file`, `replace_file_content` and `multi_replace_file_content`; `run_command` and `manage_task` with `send_input` | `hooks.md` and offline adapter fixtures |
-| MCP | User-level or plugin configuration | `mcp_servers.md` |
+| Guard | Live: CLI `write_file` and `edit_file`, `run_command`, `manage_task` with `send_input`, and MCP calls through `call_mcp_tool`. A `write_file` made by an `invoke_subagent` child or a `run_workflow` `agent()` was refused too. Offline cases only: IDE/2.0 `write_to_file`, `replace_file_content` and `multi_replace_file_content` | `hooks.md`, live checks and adapter fixtures |
+| MCP | User-level or plugin configuration; every call reaches the guard as `call_mcp_tool` | `mcp_servers.md` and live checks |
 
 ## Limits that matter
 
-- **24,000 bytes per instruction file.** Antigravity expands `@[label](path)` includes and truncates at a line
+- **24,000 bytes per instruction file.** Antigravity expands <code>@&#91;label](path)</code> includes and truncates at a line
   boundary. The `AGENTS.md` template leaves at least 3,000 bytes before the cap at the end of the safety section.
   The rendered-path test also covers long Mod Organizer 2 paths. Read from **Confidence Levels (Mandatory)**
   onward directly when needed. Always-on and global rules share the 20,000-token `defaultRulesBudget`.
   Over-budget rules may appear as path references.
-- **User and workspace hooks fail open** when the command cannot start, exits unsuccessfully, times out, or
-  produces invalid JSON or an unrecognized decision. The host honors an explicit valid decision. The adapter
-  returns `deny` for engine failures it can report, within its 25-second deadline and the 40-second host timeout.
-  Organization-required hooks, host sandbox refusals, and MCP/SDK policy hooks have separate fail-closed contracts.
+- **User and workspace hooks fail open.** Measured on CLI 1.6.1: when a hook exits unsuccessfully, cannot start,
+  times out, or prints invalid JSON or an unrecognized decision, the tool call runs and the model gets no warning
+  (5 of 5 cases). The host honors an explicit valid decision. The adapter returns `deny` for engine failures it can
+  report, within its 25-second deadline and the 40-second host timeout. It cannot cover a failure of the hook
+  process itself, such as a missing Python or adapter. Organization-required hooks, host sandbox refusals, and
+  MCP/SDK policy hooks have separate fail-closed contracts.
 - **Hook shell and tool working directory.** Antigravity uses `cmd /c` on Windows and `sh -c` on Unix. The hook
   starts beside `hooks.json`. For a relative tool path, the adapter uses `args.Cwd`, then the payload's `cwd`,
   then the first workspace path. Hook messages use camelCase protojson.
 - **Interactive confirmations.** The host supports `ask` and `force_ask`. This adapter renders engine asks as explicit
   refusals and shows the reason. The toolkit registers `PreToolUse`. The host also documents `SessionStart`,
   `PreInvocation`, `PostInvocation`, `PostToolUse`, and `Stop`.
+- **MCP calls.** CLI 1.6.1 sends each MCP call through one dispatcher tool, `call_mcp_tool`, with `ServerName`,
+  `ToolName` and `Arguments`. A plugin's server is named `<plugin>_<serverKey>`. The adapter judges the call as
+  `mcp__<ServerName>__<ToolName>`, so the toolkit's MCP rules apply as on other agents. SkyLink's plugin install,
+  load order sort and plugin cleaning are refused on any server. Console tools get the crash-command check. DevBench
+  and Outfit Studio servers are judged by name. Calls to other servers are allowed without a check. A call without a
+  usable server or tool name is refused. Measured live: a plugin install on a test server was refused and never
+  reached the server, while an echo on the same server ran.
+- **Workflow scripts can write files the guard never sees.** Measured on CLI 1.6.1: a `run_workflow` script that
+  writes with its own file I/O (`open(...).write(...)`) creates the file without a hook call for that write. Only the
+  outer `run_workflow` call reaches the hook, and it carries no path. Tool calls made by a workflow's `agent()` are
+  guarded. The rules sidecar tells the model to change files only through the file tools. The toolkit does not
+  refuse `run_workflow`.
 - **Coverage.** The guard checks the tools in the table. Other tools, including `generate_image` on hosts that
-  expose it, run outside this matcher. MCP calls, delegation, workflows, and tool calls made by subagents still
-  need live verification. Use `python tools/agent-harness.py update-check` for the manual update check.
+  expose it, run outside this matcher. Not tested live: the IDE/2.0 write tools, `ask` and `force_ask`,
+  `SessionStart`, and MCP tools a host might expose other than through `call_mcp_tool`. Use
+  `python tools/agent-harness.py update-check` for the manual update check.
 
 ## Set up
 
 1. Run `bash setup.sh --agent antigravity` for the portable instructions and workspace hook. This target is
    opt-in. It records `antigravity` in the setup journal for future guarded updates.
+   On Windows, paths containing spaces require a short (8.3) name for hook registration.
 2. Use `python tools/adapters/antigravity/install.py` to preview hook registration or add `--check` to verify
    an existing registration. Setup preserves other hooks and a disabled toolkit entry. When a guarded update
    reports hook drift, repair it with explicit Antigravity setup before retrying the update.
-3. Qualify the host in a disposable scratch install. Confirm explicit refusals on the decoy plugin and allowed
-   operations on ordinary fixtures. Check host failure reporting separately with a benign control. Record the
-   client version, surface and outcomes. See [live verification](../ADAPTING.md#7-required-proof-before-any-claim).
+3. After a host update or on another surface, repeat the checks in a disposable scratch install. Confirm explicit
+   refusals on the decoy plugin and allowed operations on ordinary fixtures. Check host failure reporting
+   separately with a benign control. Record the client version, surface and outcomes. See
+   [live verification](../ADAPTING.md#7-required-proof-before-any-claim).
 
 Offline check any time: `python tools/adapter_conformance.py run --adapter-dir tools/adapters/antigravity
 --profile tools/adapters/antigravity/profile.json --cases tools/adapters/antigravity/cases.json`.
@@ -49,6 +66,6 @@ Offline check any time: `python tools/adapter_conformance.py run --adapter-dir t
 
 The CLI docs list `~/.gemini/config/mcp_config.json` for global entries and `plugins/<name>/mcp_config.json`
 for plugin entries. A stdio entry uses `command`, `args` and optional `env`. Streamable HTTP uses `url` and
-accepts `serverUrl` as a legacy key. The host has no legacy HTTP+SSE transport. Workspace MCP configuration and
-PreToolUse interception of MCP calls still need live verification. DevBench can use `tools/devbench-cli.sh`
-over local REST, without an MCP entry.
+accepts `serverUrl` as a legacy key. The host has no legacy HTTP+SSE transport. In the live checks a workspace
+plugin, `.agents/plugins/<name>/` with its own `plugin.json` and `mcp_config.json`, also loaded. DevBench can use
+`tools/devbench-cli.sh` over local REST, without an MCP entry.
