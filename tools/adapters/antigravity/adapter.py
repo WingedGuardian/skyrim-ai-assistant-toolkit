@@ -33,13 +33,24 @@ SHELL_TOOLS = ("run_command", "manage_task")
 MCP_TOOL = "call_mcp_tool"
 # The argument names this adapter reads. A host that matches names without regard to case or separators could act on
 # another spelling (`path`, `tool_name`) that the adapter never judged, so a second spelling of one is refused. A
-# non-ASCII name is refused outright: Go's JSON decoder folds a dotted or dotless i to I, which casefold does not.
+# non-ASCII name is refused outright: Go's JSON decoder also folds the long s to s and the Kelvin sign to k.
+# manage_task actions as measured on CLI 1.6.1. send_input types into a running task; list and kill start nothing. Any
+# other action (another spelling, or one that starts or restarts a command) is refused rather than allowed unjudged.
+TASK_ACTIONS = ("send_input", "list", "kill")
 READ_KEYS = ("Path", "TargetFile", "Overwrite", "Append", "Action", "Input", "CommandLine", "Cwd",
              "ServerName", "ToolName", "Arguments")
 
 
 def _folded(key):
     return re.sub(r"[-_\s]", "", key).casefold() if isinstance(key, str) else key
+
+
+def _same_folder(a, b):
+    """True or False when both folders are absolute; a relative Cwd counts as different (unknown) from the payload."""
+    norm = lambda p: os.path.normcase(os.path.normpath(p.replace("\\", "/")))   # noqa: E731
+    if not (os.path.isabs(a) or a.startswith("/")) or not (os.path.isabs(b) or b.startswith("/")):
+        return False
+    return norm(a) == norm(b)
 
 
 def map_payload(raw):
@@ -51,9 +62,20 @@ def map_payload(raw):
     if not all(key.isascii() for key in args):
         raise ValueError("a tool argument name is not ASCII")
     workspaces = d.get("workspacePaths") or []
-    cwd = args.get("Cwd") or d.get("cwd") or (workspaces[0] if workspaces and isinstance(workspaces[0], str) else "")
+    top = d.get("cwd") or (workspaces[0] if workspaces and isinstance(workspaces[0], str) else "")
+    cwd, known = top, True
+    if "Cwd" in args and args["Cwd"] not in (None, ""):
+        # Only run_command has a Cwd. On another tool it would move where the guard looks, not where the host acts.
+        if tool != "run_command" or not isinstance(args["Cwd"], str):
+            raise ValueError("Cwd is only read for run_command")
+        if not d.get("cwd"):
+            cwd = args["Cwd"]        # the IDE: no payload cwd, and its run_command runs in Cwd
+        elif _same_folder(args["Cwd"], d["cwd"]) is False:
+            known = False            # the CLI sends both; which one it runs in is not measured, so neither is assumed
     base = {"v": 1, "agent": "antigravity", "event": "pre_tool", "cwd": cwd, "tool_name": tool,
             "session_id": d.get("conversationId") or ""}
+    if not known:
+        base["execution_cwd_known"] = False
     if tool in WRITE_TOOLS:
         # Creating a new file takes no backup; replacing or editing one does.
         path = args["Path" if tool in CLI_WRITE_TOOLS else "TargetFile"]
@@ -63,11 +85,14 @@ def map_payload(raw):
             tool == "write_to_file" or (tool == "write_file" and not args.get("Append")))
         return dict(base, kind="write", paths=[path], ops=["add" if new_file else "update"])
     if tool == "manage_task":
-        # Action send_input types Input into a running task (possibly a shell): judged as a command. Its other
-        # actions (list, status, kill) run nothing new.
-        if args.get("Action") != "send_input":
+        # send_input types Input into a running task (possibly a shell): judged as a command, in an unknown folder,
+        # because earlier input may have moved that shell (cd ..). list and kill run nothing new.
+        action = args.get("Action")
+        if action not in TASK_ACTIONS:
+            raise ValueError("manage_task action {!r} is not one the guard knows".format(action))
+        if action != "send_input":
             return dict(base, kind="other")
-        return dict(base, kind="shell", shell=None, command=args["Input"])
+        return dict(base, kind="shell", shell=None, command=args["Input"], execution_cwd_known=False)
     if tool in SHELL_TOOLS:
         # The hook launcher shell is separate from the tool's shell. Let the engine infer the command dialect.
         return dict(base, kind="shell", shell=None, command=args["CommandLine"])

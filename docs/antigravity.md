@@ -24,8 +24,12 @@ install. The IDE/2.0 write tools pass the offline cases only. A hook that fails 
   process itself, such as a missing Python or adapter. Organization-required hooks, host sandbox refusals, and
   MCP/SDK policy hooks have separate fail-closed contracts.
 - **Hook shell and tool working directory.** Antigravity uses `cmd /c` on Windows and `sh -c` on Unix. The hook
-  starts beside `hooks.json`. For a relative tool path, the adapter uses `args.Cwd`, then the payload's `cwd`,
-  then the first workspace path. Hook messages use camelCase protojson.
+  starts beside `hooks.json`. A relative path is placed against the payload's `cwd`, else the first workspace path.
+  Only `run_command` has a `Cwd` argument; on any other tool the call is refused. When the payload's `cwd` and a
+  `run_command` `Cwd` differ, which one the CLI runs in is not measured, so the folder is treated as unknown and any
+  change the guard cannot place is refused (use absolute paths). Text typed into a running task (`manage_task`
+  `send_input`) is judged the same way, since earlier input may have moved that shell. `manage_task` actions other
+  than `send_input`, `list` and `kill` are refused. Hook messages use camelCase protojson.
 - **Interactive confirmations.** The host supports `ask` and `force_ask`. This adapter renders engine asks as explicit
   refusals and shows the reason. The toolkit registers `PreToolUse`. The host also documents `SessionStart`,
   `PreInvocation`, `PostInvocation`, `PostToolUse`, and `Stop`.
@@ -53,11 +57,15 @@ install. The IDE/2.0 write tools pass the offline cases only. A hook that fails 
    opt-in. It records `antigravity` in the setup journal for future guarded updates.
    On Windows, paths containing spaces require a short (8.3) name for hook registration.
 2. Use `python tools/adapters/antigravity/install.py` to preview hook registration or add `--check` to verify an
-   existing registration. Setup preserves other hooks and a disabled toolkit entry. It replaces the matcher of the
+   existing registration. Setup preserves other hooks and a disabled toolkit entry; a disabled entry is not
+   reported as verified (`--check` exits 5, and setup's summary warns that Antigravity is not guarded). The hook
+   file itself is guard code: the agent's own file tools cannot change it. It replaces the matcher of the
    toolkit's own entry when that entry runs this install's adapter, and refuses one that runs another adapter or
    is not shaped `<python> -B <adapter>`. A toolkit update refreshes the registration. It also refreshes a hook
    registered by hand with `install.py --apply` on 4.5.x, and reports and leaves alone one of those it cannot
-   update. An update that rolls back to this release or later writes the previous registration back. One that
+   update, with a warning in setup's summary. After an update, the update check asks the installed Antigravity hook
+   to refuse a plugin write and allow a harmless write and command, as it does for the other agents; a failure rolls
+   the update back. An update that rolls back to this release or later writes the previous registration back. One that
    rolls back to 4.5.x keeps the refreshed registration, and 4.5.x's adapter allows the tools it does not know, as
    before.
 3. After a host update or on another surface, repeat the checks in a disposable scratch install. Confirm explicit

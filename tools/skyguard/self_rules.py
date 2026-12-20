@@ -99,6 +99,8 @@ def install_kind(rel: List[str]) -> str:
         return GUARD
     if rel[:3] == ["tools", "adapters", "antigravity"] and rel[3:] in (["adapter.py"], ["install.py"]):
         return GUARD
+    if rel == [".agents", "hooks.json"]:         # Antigravity's hook registration: disabling it switches the guard off
+        return GUARD
     if rel[:2] in ([".claude", "hooks"], ["tools", "skyguard"], ["tools", "modding_harness"],
                    ["agent", "guards"]) and len(rel) >= 2:
         return GUARD

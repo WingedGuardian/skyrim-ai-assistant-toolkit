@@ -140,8 +140,9 @@ def main(argv=None):
         try:
             if ENTRY not in read_hooks(hook_file(a.root)):
                 return 3
-            if main(["--root=" + a.root, "--apply"]) == 0:
-                return 0
+            rc = main(["--root=" + a.root, "--apply"])
+            if rc in (0, 5):
+                return rc
         except Exception as exc:        # never a traceback inside an update: report and leave the file alone
             print("Antigravity hook left unchanged: " + str(exc), file=sys.stderr)
             return 4
@@ -174,8 +175,13 @@ def main(argv=None):
             finally:
                 if tmp is not None:
                     tmp.unlink(missing_ok=True)
-        state = "disabled" if merged[ENTRY].get("enabled") is False else "enabled in configuration"
-        print(f"Antigravity hook registration verified ({state}); live enforcement requires a scratch canary.")
+        if merged[ENTRY].get("enabled") is False:
+            # Kept as the user set it, but never reported as verified: a disabled entry is a guard that does not run.
+            print("Antigravity hook registration is DISABLED (\"enabled\": false in .agents/hooks.json), so the guard "
+                  "does not run on Antigravity. Remove that line to switch it back on.")
+            return 5
+        print("Antigravity hook registration verified (enabled in configuration); live enforcement requires a scratch "
+              "canary.")
     except (OSError, ValueError) as exc:
         print("Antigravity hook: " + str(exc), file=sys.stderr)
         return 2

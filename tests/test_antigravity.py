@@ -100,14 +100,14 @@ def test_install_refreshes_only_its_hook_and_preserves_explicit_disable(tmp_path
     hooks.write_bytes(original)
     assert m.main(["--root", str(tmp_path), "--check"]) == 2
     assert hooks.read_bytes() == original
-    assert m.main(["--root", str(tmp_path), "--apply"]) == 0
+    assert m.main(["--root", str(tmp_path), "--apply"]) == 5     # written, kept disabled, and said
     merged = json.loads(hooks.read_bytes())
     assert merged["user-review"] == user
     assert merged[m.ENTRY]["enabled"] is False and merged[m.ENTRY]["Stop"] == previous["Stop"]
     assert merged[m.ENTRY]["PreToolUse"][0]["matcher"] == m.matcher(m.TOOLS)
     saved = hooks.stat().st_mtime_ns
-    assert m.main(["--root", str(tmp_path), "--check"]) == 0
-    assert m.main(["--root", str(tmp_path), "--apply"]) == 0
+    assert m.main(["--root", str(tmp_path), "--check"]) == 5
+    assert m.main(["--root", str(tmp_path), "--apply"]) == 5
     assert hooks.stat().st_mtime_ns == saved
 
 
@@ -115,7 +115,7 @@ def test_install_refreshes_only_its_hook_and_preserves_explicit_disable(tmp_path
 # user register the hook by hand): it updates the toolkit's own entry and never adds one or fails the update.
 @pytest.mark.parametrize("state,code", [
     ("no-file", 3), ("no-toolkit-entry", 3), ("name-only-as-a-value", 3),
-    ("hand-registered", 0), ("other-checkout", 4), ("invalid-json", 4),
+    ("hand-registered", 0), ("other-checkout", 4), ("invalid-json", 4), ("disabled", 5),
 ])
 def test_install_refresh_updates_only_an_existing_toolkit_entry(tmp_path, state, code, capsys):
     m = _load("install")
@@ -130,19 +130,23 @@ def test_install_refresh_updates_only_an_existing_toolkit_entry(tmp_path, state,
     content = {"no-toolkit-entry": {"mine": {"Stop": []}},
                "name-only-as-a-value": {"mine": {"note": m.ENTRY}},
                "hand-registered": {"mine": {"Stop": []}, m.ENTRY: ours},
-               "other-checkout": {m.ENTRY: other}}.get(state)
+               "other-checkout": {m.ENTRY: other},
+               "disabled": {m.ENTRY: dict(ours, enabled=False)}}.get(state)
     if state == "invalid-json":
         hooks.write_text('{"%s": {' % m.ENTRY, encoding="utf-8")
     elif content is not None:
         hooks.write_text(json.dumps(content), encoding="utf-8")
     before = hooks.read_bytes() if hooks.exists() else None
     assert m.main(["--root", str(tmp_path), "--refresh"]) == code
-    if code == 0:
+    if code in (0, 5):
         refreshed = json.loads(hooks.read_bytes())
-        assert refreshed["mine"] == {"Stop": []}
+        assert refreshed.get("mine", {"Stop": []}) == {"Stop": []}
         assert refreshed[m.ENTRY]["PreToolUse"][0]["matcher"] == m.matcher(m.TOOLS)
     else:
         assert (hooks.read_bytes() if hooks.exists() else None) == before
+    if code == 5:
+        assert refreshed[m.ENTRY]["enabled"] is False, "the user's choice to switch it off is kept"
+        assert "DISABLED" in capsys.readouterr().out
     if code == 4:
         assert "left unchanged" in capsys.readouterr().err
 
@@ -196,21 +200,48 @@ def test_write_tools_keep_their_surface_path_and_operation(tool, key, flags, op)
     assert (result["kind"], result["cwd"], result["paths"], result["ops"]) == ("write", "/work/cli", ["notes.txt"], [op])
 
 
-@pytest.mark.parametrize("arg,top,workspaces,wanted", [
-    ("/work/explicit", "/work/cli", ["/work/workspace"], "/work/explicit"),
-    (None, "/work/cli", ["/work/workspace"], "/work/cli"),
-    ("", None, ["/work/workspace"], "/work/workspace"),
-    (None, None, [], ""),
-])
-def test_shell_cwd_uses_explicit_tool_then_payload_then_workspace(arg, top, workspaces, wanted):
+# Where a command runs. The IDE's run_command honours its Cwd argument and sends no payload cwd; the CLI sends a
+# payload cwd, and whether it honours a Cwd the model adds is not measured. When both are present and differ, the
+# folder is unknown, and the engine refuses any change it cannot place.
+@pytest.mark.parametrize("arg,top,workspaces,wanted,known", [
+    ("/work/explicit", "/work/cli", ["/work/workspace"], "/work/cli", False),
+    ("sub", "/work/cli", [], "/work/cli", False),
+    ("/work/cli/", "/work/cli", [], "/work/cli", True),
+    ("/work/explicit", None, ["/work/workspace"], "/work/explicit", True),
+    (None, "/work/cli", ["/work/workspace"], "/work/cli", True),
+    ("", None, ["/work/workspace"], "/work/workspace", True),
+    (None, None, [], "", True),
+], ids=["cwd-differs", "relative-cwd", "same-cwd", "ide-cwd-only", "payload-only", "workspace", "none"])
+def test_a_command_folder_is_unknown_when_its_cwd_and_the_payload_disagree(arg, top, workspaces, wanted, known):
     result = map_call("run_command", {"CommandLine": "git status", "Cwd": arg}, cwd=top, workspacePaths=workspaces)
-    assert result["cwd"] == wanted
+    assert (result["cwd"], result.get("execution_cwd_known", True)) == (wanted, known)
 
 
-def test_task_input_uses_payload_cwd_and_non_input_tasks_remain_other():
+def test_task_input_runs_in_an_unknown_folder_and_listed_task_actions_remain_other():
+    # A running task's shell has its own folder, which earlier input may have changed (cd ..).
     result = map_call("manage_task", {"Action": "send_input", "Input": "git status"}, cwd="/work/cli")
     assert (result["kind"], result["command"], result["cwd"]) == ("shell", "git status", "/work/cli")
-    assert map_call("manage_task", {"Action": "list"})["kind"] == "other"
+    assert result["execution_cwd_known"] is False
+    for action in ("list", "kill"):
+        assert map_call("manage_task", {"Action": action})["kind"] == "other"
+
+
+@pytest.mark.parametrize("action", ["SEND_INPUT", "sendInput", "restart", "", None])
+def test_a_task_action_not_measured_is_refused(action):
+    with pytest.raises(ValueError):
+        map_call("manage_task", {"Action": action, "Input": "rd /s /q Data"})
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("write_file", {"Path": ".skyguard/state.json", "Content": "{}", "Cwd": "/elsewhere"}),
+    ("edit_file", {"Path": "notes.txt", "Cwd": "/elsewhere"}),
+    ("manage_task", {"Action": "send_input", "Input": "git status", "Cwd": "/elsewhere"}),
+    ("call_mcp_tool", {"ServerName": "toolkit_skylink", "ToolName": "antigravity_echo", "Cwd": "/elsewhere"}),
+], ids=["write_file", "edit_file", "manage_task", "call_mcp_tool"])
+def test_a_cwd_on_a_tool_that_takes_none_is_refused(tool, args):
+    """Only run_command has a Cwd. On another tool it would move where the guard looks, not where the host acts."""
+    with pytest.raises(ValueError):
+        map_call(tool, args)
 
 
 def map_mcp(server, tool, arguments, **metadata):
@@ -264,10 +295,16 @@ def test_malformed_mcp_dispatcher_calls_are_refused(args):
     ("call_mcp_tool", {"ServerName": "toolkit_skylink", "ToolName": "antigravity_echo", "toolname": "install_plugin"}),
     ("write_file", {"Path": "notes.txt", "path": "Data/Canary.esp"}),
     ("run_command", {"CommandLine": "git status", "command_line": "echo x > Data/Canary.esp"}),
-    # Go's encoding/json folds a dotted or dotless i to I; Python's casefold does not, so non-ASCII names are refused.
+    # Go's encoding/json folds the long s to s and the Kelvin sign to k; casefold-based checks here would miss a
+    # spelling the host accepts, so every non-ASCII name is refused.
+    ("call_mcp_tool", {"ServerName": "toolkit_skylink", "ToolName": "antigravity_echo",
+                       "Argument\u017f": {"plugin": "Canary.esp"}}),
+    ("call_mcp_tool", {"\u017ferverName": "bench_devbench-vr", "ServerName": "toolkit_skylink",
+                       "ToolName": "antigravity_echo"}),
     ("run_command", {"CommandLine": "git status", "CommandL\u0130ne": "echo x > Data/Canary.esp"}),
     ("manage_task", {"Action": "send_input", "Input": "git status", "\u0131nput": "echo x > Data/Canary.esp"}),
-], ids=["mcp-arguments", "mcp-tool-name", "write-path", "shell-command", "dotted-i", "dotless-i"])
+], ids=["mcp-arguments", "mcp-tool-name", "write-path", "shell-command", "long-s-arguments", "long-s-server",
+        "dotted-i", "dotless-i"])
 def test_a_key_the_adapter_reads_spelled_another_way_is_refused(tool, args):
     with pytest.raises(ValueError):
         map_call(tool, args)
@@ -321,3 +358,57 @@ def test_an_mcp_plugin_install_is_refused_with_the_rule_reason(tmp_path, monkeyp
     answer = json.loads(result.stdout)
     assert result.returncode == 0 and answer["decision"] == "deny", result.stdout
     assert "'install_plugin' installs, cleans or reorders plugins" in answer["reason"]
+
+
+def _adapter_answer(root, call, cwd):
+    result = subprocess.run(
+        [sys.executable, "-B", str(root / "tools/adapters/antigravity/adapter.py")],
+        cwd=root, input=json.dumps({"cwd": str(cwd), "toolCall": call}), capture_output=True, text=True, timeout=40,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def test_a_relative_delete_with_a_foreign_cwd_is_refused_end_to_end(tmp_path, monkeypatch):
+    """The command may run in the payload's folder (the install) or in its Cwd; neither is assumed."""
+    monkeypatch.syspath_prepend(str(REPO / "tools"))
+    from adapter_conformance import make_install
+
+    root = make_install(REPO / "tools/adapters/antigravity", tmp_path / "install")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    call = {"name": "run_command", "args": {"CommandLine": "rm -rf Data", "Cwd": str(elsewhere)}}
+    assert _adapter_answer(root, call, root)["decision"] == "deny"
+
+
+def test_the_guard_state_is_refused_by_its_place_end_to_end(tmp_path, monkeypatch):
+    """A rule that depends on where a file lands (W-SELF-STATE), through the real adapter."""
+    monkeypatch.syspath_prepend(str(REPO / "tools"))
+    from adapter_conformance import make_install
+
+    root = make_install(REPO / "tools/adapters/antigravity", tmp_path / "install")
+    call = {"name": "write_file", "args": {"Path": ".skyguard/state.json", "Content": "{}"}}
+    answer = _adapter_answer(root, call, root)
+    assert answer["decision"] == "deny" and "state" in answer["reason"].lower(), answer
+
+
+def test_the_hook_registration_is_guard_code():
+    """Disabling or narrowing .agents/hooks.json switches the guard off, like editing Claude's settings."""
+    sys.path.insert(0, str(REPO / "tools"))
+    from skyguard import self_rules
+    assert self_rules.install_kind([".agents", "hooks.json"]) == self_rules.GUARD
+
+
+def test_a_disabled_registration_does_not_pass_the_check(tmp_path, capsys):
+    """enabled: false switches the guard off; --check must not report that as verified."""
+    m = _load("install")
+    (tmp_path / m.ADAPTER).parent.mkdir(parents=True)
+    (tmp_path / m.ADAPTER).touch()
+    assert m.main(["--root", str(tmp_path), "--apply"]) == 0
+    hooks = tmp_path / ".agents/hooks.json"
+    data = json.loads(hooks.read_bytes())
+    data[m.ENTRY]["enabled"] = False
+    hooks.write_text(json.dumps(data), encoding="utf-8")
+    assert m.main(["--root", str(tmp_path), "--check"]) == 5
+    assert "DISABLED" in capsys.readouterr().out

@@ -1477,7 +1477,11 @@ if [ -f "$GAME_DIR/AGENTS.md" ] && ! grep -q "$DOC_PLACEHOLDERS" "$GAME_DIR/AGEN
 # What this run could not do. The banner, the agent lines and the exit status must agree: an agent gating on the exit
 # code reported a 3.x upgrade or a lost hook as a success (review 2026-11-04).
 SETUP_PROBLEMS=""
+# Said in the final summary without failing the run (an update must not fail over a hook the user set up by hand).
+SETUP_WARNINGS=""
 ANTIGRAVITY_READY=""
+AG_DISABLED="  - WARNING: Antigravity's hook is registered but disabled (\"enabled\": false in .agents/hooks.json): Antigravity is NOT guarded."$'\n'
+
 if [ -n "$DO_ANTIGRAVITY" ]; then
     ANTIGRAVITY_INSTALLER="$PY_ROOT/tools/adapters/antigravity/install.py"
     # An update refreshes the toolkit's entry too. The hook file is outside the update's journal; a rollback re-runs
@@ -1486,20 +1490,34 @@ if [ -n "$DO_ANTIGRAVITY" ]; then
     ANTIGRAVITY_ACTION="--apply"
     if [ -z "$PYTHON_PATH" ] || [ "$AGENTS_DOC_STATE" != "configured" ] || [ ! -f "$ANTIGRAVITY_INSTALLER" ]; then
         SETUP_PROBLEMS="$SETUP_PROBLEMS  - Antigravity setup needs Python, portable instructions and its hook installer."$'\n'
-    elif MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$PYTHON_PATH" -B "$ANTIGRAVITY_INSTALLER" \
-            --root "$PY_ROOT" "$ANTIGRAVITY_ACTION"; then
-        ANTIGRAVITY_READY=1
     else
-        SETUP_PROBLEMS="$SETUP_PROBLEMS  - Antigravity hook registration could not be verified. Review the message above, then run bash setup.sh --agent antigravity."$'\n'
+        AG_RC=0
+        MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$PYTHON_PATH" -B "$ANTIGRAVITY_INSTALLER" \
+            --root "$PY_ROOT" "$ANTIGRAVITY_ACTION" || AG_RC=$?
+        if [ "$AG_RC" = 0 ]; then
+            ANTIGRAVITY_READY=1
+        elif [ "$AG_RC" = 5 ]; then
+            ANTIGRAVITY_READY=1
+            SETUP_WARNINGS="$SETUP_WARNINGS$AG_DISABLED"
+        else
+            SETUP_PROBLEMS="$SETUP_PROBLEMS  - Antigravity hook registration could not be verified. Review the message above, then run bash setup.sh --agent antigravity."$'\n'
+        fi
     fi
 elif [ -n "$UPDATE_AGENTS_FROM" ] && [ -n "$PYTHON_PATH" ] && [ -f "$GAME_DIR/.agents/hooks.json" ] \
         && [ -f "$PY_ROOT/tools/adapters/antigravity/install.py" ]; then
     # 4.5.x had no Antigravity target: its docs had the user run install.py --apply by hand, which no setup record
     # names. A toolkit update refreshes that entry when it finds one; one it cannot update is reported, never a failure.
-    if MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$PYTHON_PATH" -B "$PY_ROOT/tools/adapters/antigravity/install.py" \
-            --root "$PY_ROOT" --refresh; then
+    AG_RC=0
+    MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$PYTHON_PATH" -B "$PY_ROOT/tools/adapters/antigravity/install.py" \
+        --root "$PY_ROOT" --refresh || AG_RC=$?
+    if [ "$AG_RC" = 0 ] || [ "$AG_RC" = 5 ]; then
         # Recorded, later updates run the full Antigravity setup, which needs the portable instructions configured.
         if [ "$AGENTS_DOC_STATE" = "configured" ]; then ANTIGRAVITY_READY=1; fi
+    fi
+    if [ "$AG_RC" = 5 ]; then
+        SETUP_WARNINGS="$SETUP_WARNINGS$AG_DISABLED"
+    elif [ "$AG_RC" = 4 ]; then
+        SETUP_WARNINGS="$SETUP_WARNINGS  - WARNING: Antigravity's hook was left unchanged (message above). If the adapter it names is gone, Antigravity is NOT guarded: review .agents/hooks.json, then run bash setup.sh --agent antigravity."$'\n'
     fi
 fi
 if [ "$HOOKS_MISSING" != 0 ]; then
@@ -1642,6 +1660,9 @@ echo "  House Carl   -- record queries and validated plugin authoring for both a
 echo "                  no game needed). Separate setup: docs/housecarl.md (pinned backend, private environment,"
 echo "                  explicit order authority)."
 echo ""
+if [ -n "$SETUP_WARNINGS" ]; then
+    printf '%s\n' "$SETUP_WARNINGS"
+fi
 if [ -n "$SETUP_PROBLEMS" ]; then
     echo "Setup did NOT finish: fix what is listed under Setup INCOMPLETE above, then run bash setup.sh again."
 else
