@@ -14060,3 +14060,31 @@ _CODEHAIR = [
      _VT + "test_papyrus.py::CompiledVersusSource::test_an_undecompilable_script_is_compared_through_its_assembly"),
 ]
 MUTATIONS += [pytest.param(f, find, rep, test, id="codehair-" + i) for i, f, find, rep, test in _CODEHAIR]
+
+
+# Save vault watcher self-heal (2026-12-20): the logon task retries every ten minutes, and the watcher records when it
+# started and why it stopped (it runs windowless, so a crash otherwise leaves no trace).
+MUTATIONS += [pytest.param("tools/save_vault.py", anchor, replacement, _SVR + test, id="svw-" + name)
+              for anchor, replacement, test, name in [
+    ('<Interval>PT10M</Interval>',
+     '<Interval>PT1H</Interval>',
+     'test_the_logon_task_also_retries_a_stopped_watcher_every_ten_minutes', 'task-retries-every-ten-minutes'),
+    ('        record_watch(log, "started (pid {})".format(os.getpid()))\n',
+     '',
+     'test_a_watcher_that_dies_records_why_and_the_status_line_shows_it', 'watch-start-recorded'),
+    ('except BaseException as exc:  # recorded, then raised as before',
+     'except ZeroDivisionError as exc:  # recorded, then raised as before',
+     'test_a_watcher_that_dies_records_why_and_the_status_line_shows_it', 'watch-death-recorded'),
+    ('        record_watch(log, "stopped: no vault could start',
+     '        (lambda *a: None)(log, "stopped: no vault could start',
+     'test_a_watcher_that_could_start_no_vault_records_why', 'no-vault-recorded'),
+    ('format(detail, _last_watch_record(root), START_HINT)',
+     'format(detail, "", START_HINT)',
+     'test_a_watcher_that_dies_records_why_and_the_status_line_shows_it', 'status-shows-record'),
+    ('        if log.stat().st_size > WATCH_LOG_MAX:\n',
+     '        if False:\n',
+     'test_the_watch_record_stays_small', 'watch-record-trimmed'),
+    (', log=save_root / "status" / "watch.log")',
+     ')',
+     'test_the_cli_watcher_writes_its_record_beside_the_heartbeat', 'cli-watch-record-wired'),
+]]

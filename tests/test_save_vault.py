@@ -1445,3 +1445,76 @@ def test_a_null_or_numeric_event_time_does_not_break_status(bed, monkeypatch):
     real, good = v.events, versions(v, "Save70")[-1]
     monkeypatch.setattr(v, "events", lambda: list(real()) + [dict(good, id="n", time=None), dict(good, id="i", time=5)])
     assert {e["id"] for e in v.versions("Save70")} == {"n", "i", good["id"]}
+
+
+TASK_NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+
+
+def test_the_logon_task_also_retries_a_stopped_watcher_every_ten_minutes():
+    """A watcher that never started at logon, or died later, is back within ten minutes. IgnoreNew makes each retry a
+    no-op while one runs, so the retry never starts a second watcher."""
+    import xml.etree.ElementTree as ET
+    task = ET.fromstring(save_vault.task_xml("py", "s.py", "", "DOM\\me").split("?>", 1)[1])
+    assert task.find("t:Triggers/t:LogonTrigger", TASK_NS) is not None
+    timer = task.find("t:Triggers/t:TimeTrigger", TASK_NS)
+    assert timer is not None and timer.findtext("t:StartBoundary", namespaces=TASK_NS)
+    repeat = timer.find("t:Repetition", TASK_NS)
+    assert repeat.findtext("t:Interval", namespaces=TASK_NS) == "PT10M"
+    assert repeat.find("t:Duration", TASK_NS) is None, "a duration would end the retries"
+    assert repeat.findtext("t:StopAtDurationEnd", namespaces=TASK_NS) != "true", "it would stop the running watcher"
+    assert task.findtext("t:Settings/t:MultipleInstancesPolicy", namespaces=TASK_NS) == "IgnoreNew"
+
+
+def test_a_watcher_that_dies_records_why_and_the_status_line_shows_it(bed):
+    log = bed["root"] / "status" / "watch.log"
+
+    def stop():
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        save_vault.watch(lambda: bed["vault"], stop, log=log)
+    text = log.read_text(encoding="utf-8")
+    assert "started (pid {})".format(os.getpid()) in text and "stopped: RuntimeError: boom" in text
+    assert "Traceback" in text
+    alive, line = save_vault.watcher_status(bed["root"])
+    assert alive is False and "NOT RUNNING" in line and "stopped: RuntimeError: boom" in line
+
+
+def test_a_watcher_that_could_start_no_vault_records_why(tmp_path):
+    log = tmp_path / "status" / "watch.log"
+
+    def unreachable():
+        raise OSError("Documents unreachable")
+
+    with pytest.raises(SystemExit):
+        save_vault.watch(unreachable, log=log)
+    text = log.read_text(encoding="utf-8")
+    assert "stopped: no vault could start" in text and "Documents unreachable" in text
+
+
+def test_a_watcher_ended_from_outside_is_named_as_such(tmp_path):
+    save_vault.record_watch(tmp_path / "status" / "watch.log", "started (pid 4242)")
+    alive, line = save_vault.watcher_status(tmp_path)
+    assert alive is False and "pid 4242" in line and "no stop record" in line
+
+
+def test_a_second_watcher_leaves_no_record(bed):
+    log = bed["root"] / "status" / "watch.log"
+    with save_vault.exclusive(bed["root"] / "status" / "watch.lock", 0):
+        assert save_vault.watch(lambda: bed["vault"], lambda: True, log=log) == 0
+    assert not log.exists(), "a refused second watcher would hide why the first one stopped"
+
+
+def test_the_watch_record_stays_small(tmp_path):
+    log = tmp_path / "status" / "watch.log"
+    for i in range(3000):
+        save_vault.record_watch(log, "started (pid {}) ".format(i) + "x" * 60)
+    assert log.stat().st_size <= save_vault.WATCH_LOG_MAX
+    assert "started (pid 2999)" in log.read_text(encoding="utf-8")
+
+
+def test_the_cli_watcher_writes_its_record_beside_the_heartbeat(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(save_vault, "watch", lambda *a, **k: seen.update(k) or 0)
+    assert save_vault.main(["--vault", str(tmp_path / "v"), "watch"]) == 0
+    assert seen["log"] == tmp_path / "v" / "status" / "watch.log"

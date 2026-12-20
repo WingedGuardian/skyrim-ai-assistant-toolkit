@@ -41,7 +41,15 @@ python tools/save_vault.py status
 
 Windows: `bash setup.sh --save-vault-task` (or answering yes at setup) adds a sign-in task, so the watcher also runs
 while no agent session is open. It needs no administrator rights; `python tools/save_vault.py uninstall-task` removes
-it. Linux: run `python tools/save_vault.py watch` from a `systemd --user` unit.
+it. The task also retries every ten minutes, so a watcher that did not start at sign-in, or stopped later, is back
+within ten minutes; a retry does nothing while the watcher runs. A task registered before this retry existed gets it
+from `python tools/save_vault.py install-task`. Linux: run `python tools/save_vault.py watch` from a `systemd --user`
+unit, with `Restart=always`.
+
+The watcher writes one line to `status/watch.log` in the vault folder each time it starts, and one when it stops on an
+error, with the error. It runs without a console window, so this file is the only place such an error is kept. A
+`NOT RUNNING` line shows its newest record; a start with no stop record means the watcher was ended from outside
+(Windows shut down, or the process was ended).
 
 `SKYGUARD_SAVE_VAULT=off` stops the session line and the automatic start. `SKYGUARD_HOUSEKEEP_SWEEP=off` (no
 background jobs at all) also stops the automatic start; the session line still says when the watcher is not
