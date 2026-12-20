@@ -353,13 +353,13 @@ jobs:
     # the root skyrim-paths.env, no lock without --lock), that a second run changes nothing, and that a bad
     # value exits 2 writing nothing. --agent codex on Linux must exit 3 writing nothing (Codex is Windows-only).
     strategy:
-      # All 14 at once (each is 1-2 min): at 4 they ran in four waves, ~8 min on the critical path of every full
+      # Run all combinations at once (each is 1-2 min): at 4 the original matrix took ~8 min on the critical path of every full
       # qualification (user ruling 2026-10-31: the run is as long as its slowest leg, not its queue).
-      max-parallel: 14
+      max-parallel: 16
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        agent: [claude, codex, all, both, auto, generic, opencode]
+        agent: [claude, codex, all, both, auto, generic, opencode, antigravity]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
