@@ -12,7 +12,7 @@ Until then, get user approval before changing game files.
 
 ## Limits that matter
 
-- **24,000 bytes per instruction file.** Antigravity expands `@[label](path)` includes and truncates at a line
+- **24,000 bytes per instruction file.** Antigravity expands <code>@&#91;label](path)</code> includes and truncates at a line
   boundary. The `AGENTS.md` template leaves at least 3,000 bytes before the cap at the end of the safety section.
   The rendered-path test also covers long Mod Organizer 2 paths. Read from **Confidence Levels (Mandatory)**
   onward directly when needed. Always-on and global rules share the 20,000-token `defaultRulesBudget`.
@@ -35,6 +35,7 @@ Until then, get user approval before changing game files.
 
 1. Run `bash setup.sh --agent antigravity` for the portable instructions and workspace hook. This target is
    opt-in. It records `antigravity` in the setup journal for future guarded updates.
+   On Windows, paths containing spaces require a short (8.3) name for hook registration.
 2. Use `python tools/adapters/antigravity/install.py` to preview hook registration or add `--check` to verify
    an existing registration. Setup preserves other hooks and a disabled toolkit entry. When a guarded update
    reports hook drift, repair it with explicit Antigravity setup before retrying the update.
