@@ -84,7 +84,7 @@ Record lasting preferences there (“always…”, “never…”, “from now o
 mod investigation or web search, append new facts (engine quirks, VR vs SSE differences, API gotchas,
 tool limitations) to the local file. Create it with an empty `## My preferences` if needed.
 **Write only to the local file.** If the install uses Git and the local file is eligible for tracking, commit it alone by explicit path
-(`git add -- <file>`, then `git commit -m "KB notes" -- <file>`). Never push it.
+(`git add -- <file>`, then `git commit -m "KB notes" -- <file>`). Never push.
 
 ### The copy that covers the install you already have
 
