@@ -218,7 +218,10 @@ def test_malformed_mcp_dispatcher_calls_are_refused(args):
     ("call_mcp_tool", {"ServerName": "toolkit_skylink", "ToolName": "antigravity_echo", "toolname": "install_plugin"}),
     ("write_file", {"Path": "notes.txt", "path": "Data/Canary.esp"}),
     ("run_command", {"CommandLine": "git status", "command_line": "echo x > Data/Canary.esp"}),
-], ids=["mcp-arguments", "mcp-tool-name", "write-path", "shell-command"])
+    # Go's encoding/json folds a dotted or dotless i to I; Python's casefold does not, so non-ASCII names are refused.
+    ("run_command", {"CommandLine": "git status", "CommandL\u0130ne": "echo x > Data/Canary.esp"}),
+    ("manage_task", {"Action": "send_input", "Input": "git status", "\u0131nput": "echo x > Data/Canary.esp"}),
+], ids=["mcp-arguments", "mcp-tool-name", "write-path", "shell-command", "dotted-i", "dotless-i"])
 def test_a_key_the_adapter_reads_spelled_another_way_is_refused(tool, args):
     with pytest.raises(ValueError):
         map_call(tool, args)
