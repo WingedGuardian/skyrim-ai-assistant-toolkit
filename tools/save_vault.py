@@ -964,7 +964,7 @@ def _last_watch_record(root):
     except OSError:
         return ""
     last = next((line for line in reversed(lines) if line and not line[0].isspace()), "")
-    if " started (pid " in last:
+    if " started (pid " in last and "; not started: " not in last:
         return "; last record: {} and no stop record (ended by a shutdown or from outside)".format(last[:200])
     return "; last record: {}".format(last[:300]) if last else ""
 
@@ -1059,7 +1059,7 @@ def _watch_loop(vaults, factories, locks, stop):
                     continue                                   # keep the last good instance
                 if vaults[i] is None:
                     try:                                       # recovered: it gets its lock like the others
-                        locks.enter_context(exclusive(fresh.root / "status" / "watch.lock", 0))
+                        locks.enter_context(exclusive(fresh.root / "status" / "watch.lock", WATCH_LOCK_WAIT_S))
                     except TimeoutError:
                         continue                               # another watcher owns it
                     fresh.clean_staging()
@@ -1169,8 +1169,12 @@ def main(argv=None):
 
     make = make_inis if a.config else make_saves
     if a.cmd == "watch":
-        from skyguard.vault_watch import watcher_holds_lock
-        if watcher_holds_lock(save_root):      # the ten-minute retry beside a running watcher: no search, no record
+        try:
+            from skyguard.vault_watch import watcher_holds_lock
+            running = watcher_holds_lock(save_root)
+        except Exception:  # noqa: BLE001 - a probe that cannot run must not stop a watcher from starting
+            running = None
+        if running:                            # the ten-minute retry beside a running watcher: no search, no record
             return 0
         return watch(make_saves, None, make_inis, log=save_root / "status" / "watch.log")
     if a.cmd == "install-task":

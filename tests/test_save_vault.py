@@ -1532,6 +1532,9 @@ def test_a_vault_that_did_not_start_is_named_in_the_start_record(bed):
     with pytest.raises(RuntimeError):
         save_vault.watch(lambda: bed["vault"], stop, unreachable, log=log)
     assert "not started: OSError: paths file unreadable" in log.read_text(encoding="utf-8")
+    save_vault.record_watch(log, "started (pid 4242); not started: OSError: paths file unreadable")
+    line = save_vault.watcher_status(bed["root"])[1]
+    assert "paths file unreadable" in line and "ended by a shutdown" not in line
 
 
 def test_a_watcher_starting_beside_a_brief_status_probe_still_runs(bed):
@@ -1575,7 +1578,9 @@ def test_without_pythonw_the_task_has_no_retry_that_would_open_a_console(tmp_pat
     monkeypatch.setattr(save_vault, "os", SimpleNamespace(name="nt", environ={}))
     monkeypatch.setattr(save_vault.sys, "executable", str(exe))
     monkeypatch.setattr(save_vault.getpass, "getuser", lambda: "fixture-user")
-    monkeypatch.setattr(save_vault.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="", stderr="", returncode=0))
+    # task_command is the only way install_task reaches schtasks: replaced, so no real task can ever be registered
+    monkeypatch.setattr(save_vault, "task_command", lambda *a, **k: SimpleNamespace(stdout="", stderr="", returncode=0))
+    monkeypatch.setattr(save_vault.subprocess, "run", lambda *a, **k: pytest.fail("ran a process"))
     monkeypatch.setattr(save_vault, "default_root", lambda: tmp_path)
     assert save_vault.install_task("") == 0
     xml = (tmp_path / "status" / "task.xml").read_text(encoding="utf-16")
