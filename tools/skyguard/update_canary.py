@@ -272,6 +272,23 @@ def opencode_checks(root):
 AG_ENTRY = "skyrim-toolkit-guard"     # tools/adapters/antigravity/install.py ENTRY
 
 
+def antigravity_verdict(code, out):
+    """As strict as the host (MEASURED on CLI 1.6.1: any other output fails open): exit 0 and stdout that is one JSON
+    object whose decision is exactly "allow" or "deny". A refusal that starts GUARD INERT judged nothing."""
+    if code != 0:
+        return "error"
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return "invalid"
+    decision = data.get("decision") if isinstance(data, dict) else None
+    if decision not in ("allow", "deny"):
+        return "invalid"
+    if decision == "deny" and str(data.get("reason") or "").startswith(INERT):
+        return "inert"
+    return decision
+
+
 def antigravity_checks(root):
     """[(label, ok, detail)] for this toolkit's Antigravity hook entry; [] when there is none, or its user disabled it."""
     try:
@@ -297,17 +314,19 @@ def antigravity_checks(root):
             if not matcher.fullmatch(tool):
                 continue
             if os.name == "nt":
+                # No /D: the host's cmd /c runs the user's cmd AutoRun too, and output it adds breaks the answer.
                 cmd = subprocess.list2cmdline([os.environ.get("COMSPEC") or "cmd.exe"])
-                argv = '{} /D /S /C "{}"'.format(cmd, command)
+                argv = '{} /S /C "{}"'.format(cmd, command)
             else:
                 argv = ["/bin/sh", "-c", command]
             code, out = run(argv, payload, root)      # as the host runs it: cmd /c or sh -c
-            results.append(verdict(code, out)[0] if code == 0 else "error")
+            results.append(antigravity_verdict(code, out))
         return results
 
     def judged(results, expected):
-        return bool(results) and not any(r in ("inert", "error") for r in results) and (
-            ("deny" in results) if expected == "deny" else all(r == "allow" for r in results))
+        if not results or any(r not in ("allow", "deny") for r in results):
+            return False                      # an answer the host would not act on, an inert refusal, or no hook ran
+        return ("deny" in results) if expected == "deny" else all(r == "allow" for r in results)
     checks = []
     for tool, args, expected, label in (
         ("write_file", {"Path": PROBE, "Content": "update canary\n"}, "deny", "Antigravity refuses a raw plugin write"),

@@ -46,7 +46,13 @@ NO_COMMAND = ("GUARD INERT: the adapter sent a shell request with no command, so
               "Investigate the adapter's request before retrying.")
 NO_ROOT = ("GUARD INERT: the toolkit cannot tell which folder is the Skyrim install, so its delete rules checked "
            "nothing.\nRe-run setup.sh from your Skyrim folder.")
-REWORD = {"shell.NO_COMMAND_DENY": NO_COMMAND, "shell.NO_ROOT_DENY": NO_ROOT}
+# execution_cwd_known false (the adapter cannot tell which folder the command runs in): the engine's text is written
+# for Codex. Here it is one call refused, not a guard failure, so it does not start GUARD INERT.
+UNKNOWN_FOLDER = ("REFUSED: the folder this command runs in is not known here (text typed into a running task, or a "
+                  "working directory that differs from the session's), so a change it makes cannot be checked. "
+                  "Run it as a new command with absolute paths.")
+REWORD = {"shell.NO_COMMAND_DENY": NO_COMMAND, "shell.NO_ROOT_DENY": NO_ROOT,
+          "engine.INERT_EXECUTION_CWD": UNKNOWN_FOLDER}
 _BOM = chr(0xFEFF)
 
 

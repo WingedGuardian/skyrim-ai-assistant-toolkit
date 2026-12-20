@@ -34,9 +34,9 @@ MCP_TOOL = "call_mcp_tool"
 # The argument names this adapter reads. A host that matches names without regard to case or separators could act on
 # another spelling (`path`, `tool_name`) that the adapter never judged, so a second spelling of one is refused. A
 # non-ASCII name is refused outright: Go's JSON decoder also folds the long s to s and the Kelvin sign to k.
-# manage_task actions as measured on CLI 1.6.1. send_input types into a running task; list and kill start nothing. Any
-# other action (another spelling, or one that starts or restarts a command) is refused rather than allowed unjudged.
-TASK_ACTIONS = ("send_input", "list", "kill")
+# manage_task actions, as the CLI 1.6.1 binary lists them ("Valid actions: list, kill, status, send_input"). send_input
+# types into a running task; the others start nothing. Any other action is refused rather than allowed unjudged.
+TASK_ACTIONS = ("send_input", "list", "kill", "status")
 READ_KEYS = ("Path", "TargetFile", "Overwrite", "Append", "Action", "Input", "CommandLine", "Cwd",
              "ServerName", "ToolName", "Arguments")
 
@@ -86,7 +86,7 @@ def map_payload(raw):
         return dict(base, kind="write", paths=[path], ops=["add" if new_file else "update"])
     if tool == "manage_task":
         # send_input types Input into a running task (possibly a shell): judged as a command, in an unknown folder,
-        # because earlier input may have moved that shell (cd ..). list and kill run nothing new.
+        # because earlier input may have moved that shell (cd ..). list, status and kill run nothing new.
         action = args.get("Action")
         if action not in TASK_ACTIONS:
             raise ValueError("manage_task action {!r} is not one the guard knows".format(action))

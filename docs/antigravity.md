@@ -28,8 +28,9 @@ install. The IDE/2.0 write tools pass the offline cases only. A hook that fails 
   Only `run_command` has a `Cwd` argument; on any other tool the call is refused. When the payload's `cwd` and a
   `run_command` `Cwd` differ, which one the CLI runs in is not measured, so the folder is treated as unknown and any
   change the guard cannot place is refused (use absolute paths). Text typed into a running task (`manage_task`
-  `send_input`) is judged the same way, since earlier input may have moved that shell. `manage_task` actions other
-  than `send_input`, `list` and `kill` are refused. Hook messages use camelCase protojson.
+  `send_input`) is judged the same way, since earlier input may have moved that shell; a command split across two
+  inputs (`rm -rf ` then `Data`) is still missed. `manage_task` actions other than the four the CLI lists
+  (`send_input`, `list`, `status`, `kill`) are refused. Hook messages use camelCase protojson.
 - **Interactive confirmations.** The host supports `ask` and `force_ask`. This adapter renders engine asks as explicit
   refusals and shows the reason. The toolkit registers `PreToolUse`. The host also documents `SessionStart`,
   `PreInvocation`, `PostInvocation`, `PostToolUse`, and `Stop`.
@@ -59,7 +60,8 @@ install. The IDE/2.0 write tools pass the offline cases only. A hook that fails 
 2. Use `python tools/adapters/antigravity/install.py` to preview hook registration or add `--check` to verify an
    existing registration. Setup preserves other hooks and a disabled toolkit entry; a disabled entry is not
    reported as verified (`--check` exits 5, and setup's summary warns that Antigravity is not guarded). The hook
-   file itself is guard code: the agent's own file tools cannot change it. It replaces the matcher of the
+   file itself is guard code: an edit to it by the agent's file tools comes with a note, as for Claude Code's
+   settings; it is not refused. It replaces the matcher of the
    toolkit's own entry when that entry runs this install's adapter, and refuses one that runs another adapter or
    is not shaped `<python> -B <adapter>`. A toolkit update refreshes the registration. It also refreshes a hook
    registered by hand with `install.py --apply` on 4.5.x, and reports and leaves alone one of those it cannot
