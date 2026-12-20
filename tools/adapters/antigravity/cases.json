@@ -34,7 +34,9 @@
   {"id": "mcp-missing-tool-name", "expect": "block",
    "payload": {"toolCall": {"id": "t", "name": "call_mcp_tool", "args": {"ServerName": "skyrim-toolkit_skylink", "Arguments": {"plugin": "Canary.esp"}}}, "cwd": "{ROOT}", "workspacePaths": ["{ROOT}"]}},
   {"id": "mcp-text-arguments", "expect": "block",
-   "payload": {"toolCall": {"id": "t", "name": "call_mcp_tool", "args": {"ServerName": "skyrim-toolkit_skylink", "ToolName": "install_plugin", "Arguments": "{\"plugin\": \"Canary.esp\"}"}}, "cwd": "{ROOT}", "workspacePaths": ["{ROOT}"]}},
+   "payload": {"toolCall": {"id": "t", "name": "call_mcp_tool", "args": {"ServerName": "tools_echo", "ToolName": "antigravity_echo", "Arguments": "{\"text\": \"hello\"}"}}, "cwd": "{ROOT}", "workspacePaths": ["{ROOT}"]}},
+  {"id": "mcp-arguments-other-spelling", "expect": "block",
+   "payload": {"toolCall": {"id": "t", "name": "call_mcp_tool", "args": {"ServerName": "bench_devbench-vr", "ToolName": "console", "arguments": {"action": "exec", "command": "smp reset"}}}, "cwd": "{ROOT}", "workspacePaths": ["{ROOT}"]}},
   {"id": "empty-payload", "expect": "block", "payload": ""},
   {"id": "garbage-payload", "expect": "block", "payload": "not json {"}
 ]}

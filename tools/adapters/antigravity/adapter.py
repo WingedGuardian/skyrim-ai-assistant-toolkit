@@ -31,12 +31,22 @@ CLI_WRITE_TOOLS = ("write_file", "edit_file")
 WRITE_TOOLS = ("write_to_file", "replace_file_content", "multi_replace_file_content", *CLI_WRITE_TOOLS)
 SHELL_TOOLS = ("run_command", "manage_task")
 MCP_TOOL = "call_mcp_tool"
+# The argument names this adapter reads. A host that matches names without regard to case or separators could act on
+# another spelling (`path`, `tool_name`) that the adapter never judged, so a second spelling of one is refused.
+READ_KEYS = ("Path", "TargetFile", "Overwrite", "Append", "Action", "Input", "CommandLine", "Cwd",
+             "ServerName", "ToolName", "Arguments")
+
+
+def _folded(key):
+    return re.sub(r"[-_\s]", "", key).casefold() if isinstance(key, str) else key
 
 
 def map_payload(raw):
     d = json.loads(raw.decode("utf-8"))
     call = d["toolCall"]
     tool, args = call["name"], call.get("args") or {}
+    if any(key not in READ_KEYS and _folded(key) in map(_folded, READ_KEYS) for key in args):
+        raise ValueError("a tool argument name appears in another spelling")
     workspaces = d.get("workspacePaths") or []
     cwd = args.get("Cwd") or d.get("cwd") or (workspaces[0] if workspaces and isinstance(workspaces[0], str) else "")
     base = {"v": 1, "agent": "antigravity", "event": "pre_tool", "cwd": cwd, "tool_name": tool,
@@ -62,8 +72,10 @@ def map_payload(raw):
         # Every MCP call arrives through this one dispatcher (measured, CLI 1.6.1); a plugin's server is named
         # <plugin>_<serverKey>. The engine judges by server and tool name, so a call it cannot name is refused.
         server, name, arguments = args.get("ServerName"), args.get("ToolName"), args.get("Arguments")
-        if not all(isinstance(part, str) and part.strip() for part in (server, name)):
-            raise ValueError("call_mcp_tool requires a nonempty ServerName and ToolName")
+        if not all(isinstance(part, str) and part.strip() == part != "" for part in (server, name)):
+            raise ValueError("call_mcp_tool requires a nonempty ServerName and ToolName without surrounding spaces")
+        if "__" in name:
+            raise ValueError("call_mcp_tool ToolName must not contain __, which the engine splits names on")
         if arguments is not None and not isinstance(arguments, dict):
             raise ValueError("call_mcp_tool Arguments must be a JSON object")
         return dict(base, kind="mcp", mcp_tool="mcp__{}__{}".format(server, name), mcp_args=json.dumps(arguments or {}))
