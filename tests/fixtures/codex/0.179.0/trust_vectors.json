@@ -18,7 +18,8 @@
    "timeoutSec": 120,
    "statusMessage": "Skyrim toolkit: session checks",
    "currentHash": "sha256:091b4736a8d739bc819efcd9c87841cb5970c76ab6d64f07500f7d5666f8adb8"
-  }
+  },
+  "oracle": "codex-cli 0.179.0 app-server hooks/list currentHash, 2026-12-21"
  },
  {
   "label": "v2 PreToolUse (single Windows PowerShell launcher)",
@@ -41,10 +42,11 @@
    "timeoutSec": 60,
    "statusMessage": "Skyrim toolkit: checking",
    "currentHash": "sha256:4c637283fb7407e191fe13dae9dc4cc9d2f5dd26ed1fdbf6d29dc7cc34acfb67"
-  }
+  },
+  "oracle": "codex-cli 0.179.0 app-server hooks/list currentHash, 2026-12-21"
  },
  {
-  "label": "v1 SessionStart, re-listed by codex-cli 0.179.0 (hash scheme unchanged)",
+  "label": "v1 SessionStart, listed by codex-cli 0.179.0 (hash from codex-cli 0.160.0)",
   "event_key": "session_start",
   "group": {},
   "handler": {
@@ -65,6 +67,7 @@
    "trustStatus": "untrusted",
    "source": "sessionFlags"
   },
-  "oracle": "codex-cli 0.160.0 app-server hooks/list currentHash, 2026-10-02"
+  "oracle": "codex-cli 0.160.0 app-server hooks/list currentHash, 2026-10-02",
+  "note": "0.179.0 listed this definition (trustStatus untrusted) without a currentHash, so this vector's hash is the 0.160.0 measurement; the two v2 vectors carry 0.179.0's own currentHash."
  }
 ]

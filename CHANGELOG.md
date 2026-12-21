@@ -6,7 +6,8 @@
   Windows PowerShell 5.1, which rejects the `||` in the old `pwsh … || powershell …` definition, so neither hook started
   and Codex ran every command unchecked. Each hook now starts Windows PowerShell directly. **After updating,
   re-approve your Codex hooks:** open `codex` in the game folder, type `/hooks`, and approve the 2 Skyrim toolkit
-  hooks. Until you do, Codex skips them without saying so; setup now says when they are not approved.
+  hooks. Until you do, Codex skips them without saying so; setup now says whether they are approved and, if not,
+  what to do.
 - ToolkitProbe build receipts, packages, and attestations use the Release DLL reported by CMake.
   Builds use committed source and a pinned vcpkg registry revision. CI reports native build failures.
 - Housekeep gives daily planning its own time budget and resumes completed directory and hash work on later runs.
@@ -37,6 +38,8 @@
   then restores as usual. Proved: for three minutes, over at least three readings, every main-thread task stalls
   while the frame counters stay put, or nothing listens for DevBench after a startup timeout or the quit command.
   Plain `stop` still refuses a game it cannot quit in order and now names the option. Closes #87.
+- Shared claims: a claim that another tool rewrote stays "ask the owner" until its own session acts again.
+  Before, any other session's write made it trusted again, and 30 quiet minutes later `release-stale` could free it.
 - Shared preservation core pinned to 931628c (unchanged).
 
 ## v4.5.1 — 2026-12-17

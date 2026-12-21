@@ -11,7 +11,7 @@
 # JSON permissionDecision "deny" with exit 0. "ask", exit 1, exit 2, a crash, bad JSON, a timeout and a
 # missing script all let the command RUN. So every path out of this file is either the engine's own
 # validated answer or a deny (pre-tool) / a NOT LIVE line (session-start), and it always exits 0.
-# The definition starts Windows PowerShell 5.1, present on every Windows, as ONE command: Codex may run it
+# The definition starts Windows PowerShell 5.1, present on desktop Windows, as ONE command: Codex may run it
 # under Windows PowerShell 5.1, which rejects `pwsh ... || powershell ...` before either side starts (exit 1).
 #
 # Runs on Windows PowerShell 5.1 and PowerShell 7: ASCII only (5.1 reads a BOM-less file as ANSI), no
@@ -364,7 +364,7 @@ function Invoke-Main {
     if (-not [System.IO.File]::Exists($script:RunPy)) { Send-Failure 'engine' 'engine missing (tools/skyguard/run.py)'; return }
 
     # 20+ s under the definition timeouts (60/120): ~5.5 s MEASURED past the deadline (taskkill wait +
-    # drain), two PowerShell starts (pwsh, then the `||` rerun under 5.1) and the rerun's own answer all
+    # drain), the Windows PowerShell start and the engine's own answer all
     # fit before Codex gives up -- and Codex RUNS the command once its timeout passes.
     $limit = 40
     if ($script:Role -ceq 'session-start') { $limit = 95 }
