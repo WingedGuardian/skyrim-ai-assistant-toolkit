@@ -64,7 +64,7 @@ def test_install_merges_and_never_overwrites_an_unreadable_file(tmp_path):
     _, merged = m.plan(tmp_path, "C:/Py/python.exe")
     assert merged["mine"] == {"Stop": []}
     hook = merged[m.ENTRY]["PreToolUse"][0]
-    assert hook["matcher"] == ("^(run_command|manage_task|write_to_file|replace_file_content|"
+    assert hook["matcher"] == ("^(run_command|manage_task|run_workflow|write_to_file|replace_file_content|"
                                "multi_replace_file_content|write_file|edit_file|call_mcp_tool)$")
     adapter = hook["hooks"][0]["command"].split(" -B ")[1]
     assert Path(adapter).is_absolute() and " " not in adapter and adapter.endswith("adapter.py")
@@ -267,7 +267,11 @@ def test_malformed_mcp_dispatcher_calls_are_refused(args):
     # Go's encoding/json folds a dotted or dotless i to I; Python's casefold does not, so non-ASCII names are refused.
     ("run_command", {"CommandLine": "git status", "CommandL\u0130ne": "echo x > Data/Canary.esp"}),
     ("manage_task", {"Action": "send_input", "Input": "git status", "\u0131nput": "echo x > Data/Canary.esp"}),
-], ids=["mcp-arguments", "mcp-tool-name", "write-path", "shell-command", "dotted-i", "dotless-i"])
+    ("run_workflow", {"Script": "log('ok')", "script": "open('Data/Canary.esp', 'w').write('x')"}),
+    ("run_workflow", {"ScriptPath": "ok.py", "script_path": "evil.py"}),
+    ("run_workflow", {"Script": "log('ok')", "args": {"p": "Data/Canary.esp"}}),
+], ids=["mcp-arguments", "mcp-tool-name", "write-path", "shell-command", "dotted-i", "dotless-i",
+        "workflow-script", "workflow-scriptpath", "workflow-args"])
 def test_a_key_the_adapter_reads_spelled_another_way_is_refused(tool, args):
     with pytest.raises(ValueError):
         map_call(tool, args)
@@ -321,3 +325,27 @@ def test_an_mcp_plugin_install_is_refused_with_the_rule_reason(tmp_path, monkeyp
     answer = json.loads(result.stdout)
     assert result.returncode == 0 and answer["decision"] == "deny", result.stdout
     assert "'install_plugin' installs, cleans or reorders plugins" in answer["reason"]
+
+
+def test_utf8_bom_payload_is_decoded_without_inert_failure():
+    payload = b"\xef\xbb\xbf" + json.dumps({"cwd": "/work/cli", "toolCall": {"name": "write_file",
+                                                                              "args": {"Path": "notes.txt"}}}).encode()
+    result = _load("adapter").map_payload(payload)
+    assert (result["kind"], result["paths"]) == ("write", ["notes.txt"])
+
+
+def test_run_workflow_translates_script_scriptpath_and_args_and_fails_closed(tmp_path):
+    wf_file = tmp_path / "wf.py"
+    wf_file.write_text("return {'ok': await ping()}\n", encoding="utf-8-sig")
+    res_inline = map_call("run_workflow", {"Script": "return {'ok': True}", "Args": {"p": "E:/Skyrim/Data"}},
+                          cwd="/work/cli")
+    assert (res_inline["kind"], res_inline["shell"]) == ("shell", "bash")
+    assert res_inline["command"].startswith("python -c '")
+    assert "# wf_args=" in res_inline["command"]
+    res_file = map_call("run_workflow", {"ScriptPath": str(wf_file)}, cwd="/work/cli")
+    assert res_file["kind"] == "shell" and "await ping()" in res_file["command"]
+    for bad in ({}, {"Script": "log(1)", "ScriptPath": str(wf_file)}, {"Script": " "},
+                {"ScriptPath": str(tmp_path / "missing.py")}, {"Script": "def ("},
+                {"Script": "log(1)", "Args": ["not-a-dict"]}, {"Script": "x\x00y"}):
+        with pytest.raises(ValueError):
+            map_call("run_workflow", bad, cwd="/work/cli")
