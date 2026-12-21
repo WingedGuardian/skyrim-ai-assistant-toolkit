@@ -179,3 +179,14 @@ def test_process_image_names_a_real_running_process():
     """Unfaked: the reader itself, on this platform (the fixture fakes it everywhere else)."""
     assert sc.process_image(os.getpid()).startswith("python")
     assert sc.process_image(2 ** 22 + 7) is None
+
+
+def test_binding_play_after_another_tool_rewrote_the_ledger_restores_trust(ledger):
+    """The owner binding its own play session is the owner acting: the game's exit frees the turn as usual."""
+    hold_both()
+    value = json.loads(ledger.read_text())
+    value["updated"] = "2026-11-15T03:00:00-05:00"                    # another tool rewrote the file
+    ledger.write_text(json.dumps(value, indent=1))
+    sc.bind_play("x4run-1-ab", GAME_PID, now=at(0))
+    for row in verdicts(1, nothing_alive).values():
+        assert row["verdict"] == "quiet-releasable", row
