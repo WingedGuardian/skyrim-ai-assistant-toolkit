@@ -339,6 +339,14 @@ class Ledger:
         for name in (DETAILS, RELEASES, OVERTAKES):
             if name in self.value and type(self.value[name]) is not dict:
                 raise ValueError("the ledger's {} is not an object: {}".format(name, path))
+        if not self.trusted():
+            # Another tool rewrote the file since these details were written. The trust stamp covers the whole file
+            # and every save here renews it, so mark each row now: it stays untrusted through any other session's
+            # write until its own owner touches or claims again (2026-12-21; the gateway rewrites slots this way).
+            for slot in SLOTS:
+                row = self.details(slot)
+                if row is not None:
+                    row.setdefault("rewritten_by_another_tool", self.value.get("updated"))
 
     def table(self, name) -> dict:
         return self.value.setdefault(name, {})
@@ -351,6 +359,11 @@ class Ledger:
     def details(self, slot):
         row = (self.value.get(DETAILS) or {}).get(key(slot))
         return row if isinstance(row, dict) else None
+
+    def trusted_details(self, slot) -> bool:
+        """Whether SLOT's details can be believed: written here, with no other tool's rewrite since (see __init__)."""
+        row = self.details(slot)
+        return self.trusted() and row is not None and "rewritten_by_another_tool" not in row
 
     def save(self, moment) -> None:
         # Details for a free slot are always dropped; the stamp binds the remaining ones to this exact file state.
@@ -428,7 +441,7 @@ def _verdict(ledger: Ledger, slot: str, now=None, alive=process_alive, games=run
     if details is None or details.get("owner") != owner:
         return dict(row, verdict="legacy-ask-owner",
                     why="the claim records no holder or activity; ask its owner or the user")
-    if not ledger.trusted():
+    if not ledger.trusted_details(slot):
         return dict(row, verdict="legacy-ask-owner", details=details,
                     why="another tool rewrote the ledger since this claim was recorded; ask its owner or the user")
     row.update(details=details)
@@ -528,6 +541,7 @@ def touch(owner, path=None, now=None) -> list:
             raise Refused(_taken_message(ledger, None, owner))
         for slot in held:
             ledger.details(slot)["last_activity"] = stamp(now)
+            ledger.details(slot).pop("rewritten_by_another_tool", None)     # its owner acting restores trust
         ledger.save(now)
     return held
 
@@ -690,7 +704,7 @@ def await_user(owner, staged=False, note=None, path=None, now=None) -> list:
 def _not_overtakable(ledger, slot):
     """None when a queued background test may take SLOT from a holder that only awaits the user, else why not."""
     details = ledger.details(slot)
-    if (details is None or details.get("owner") != ledger.value.get(slot) or not ledger.trusted()
+    if (details is None or details.get("owner") != ledger.value.get(slot) or not ledger.trusted_details(slot)
             or not isinstance(details.get("awaiting_user"), dict)):
         return ("not marked await-user; a holder that only waits on the user releases the slot or runs "
                 "`shared_claims.py await-user --owner {}`".format(ledger.value.get(slot)))
