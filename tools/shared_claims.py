@@ -20,8 +20,8 @@ quiet-releasable at once.
 A claim kept for a run whose restoration failed (`mark_restore_pending`, user ruling 2026-12-08) is
 `restore-unfinished` while the run's state file exists: never released by age; it follows the rules above again once
 `off` has removed that file.
-A claim marked `await-user` (user ruling 2026-12-20) only waits for the user, which is unbounded: a queued headless
-TEST may take its slot (see await_user), and its holder claims again for its restore.
+A claim marked `await-user` (user ruling 2026-12-20) only waits for the user, which is unbounded: a queued
+TEST on a private background desktop may take its slot (see await_user), and its holder claims again for its restore.
 A claim with no details (written by an older tool: a name only) is `legacy-ask-owner` and is never released by age.
 So are details that another tool may have outdated: every write here stamps the file's `updated` field and records
 that stamp; when the file's `updated` no longer matches, some other writer changed the file since, and the details
@@ -69,6 +69,7 @@ CONF = TOOLKIT_ROOT / ".claude" / "shared-claims.conf"
 DEFAULT_LEDGER = TOOLKIT_ROOT / ".claude" / "shared-claims.json"
 SLOTS = ("active_shared_config_owner", "active_live_test_owner")
 DETAILS, RELEASES, WRITTEN = "claim_details", "claim_releases", "_written_updated"
+OVERTAKES = "claim_overtakes"   # "<prior owner>|<slot key>": what a queued test did to a holder awaiting the user
 QUIET_MINUTES = 30
 LOCK_TIMEOUT = 15.0
 # Shared launches wait for X4, Skyrim (SE/AE and VR) with their SKSE loaders, and the SteamVR runtime.
@@ -335,7 +336,7 @@ class Ledger:
             self.value = {"updated": None, **{slot: None for slot in SLOTS}}
         if type(self.value) is not dict:
             raise ValueError("the ledger is not a JSON object: {}".format(path))
-        for name in (DETAILS, RELEASES):
+        for name in (DETAILS, RELEASES, OVERTAKES):
             if name in self.value and type(self.value[name]) is not dict:
                 raise ValueError("the ledger's {} is not an object: {}".format(name, path))
 
@@ -363,8 +364,9 @@ class Ledger:
             table[WRITTEN] = mark
         else:
             self.value.pop(DETAILS, None)     # nothing claimed: leave the file as other tools wrote it
-        if not self.value.get(RELEASES):
-            self.value.pop(RELEASES, None)
+        for name in (RELEASES, OVERTAKES):
+            if not self.value.get(name):
+                self.value.pop(name, None)
         text = json.dumps(self.value, indent=1, ensure_ascii=False) + "\n"
         if self.crlf:
             text = text.replace("\n", "\r\n")
@@ -409,8 +411,9 @@ def verdict(ledger: Ledger, slot: str, now=None, alive=process_alive, games=runn
     unknown. A claim marked await-user says so in its why."""
     result = _verdict(ledger, slot, now, alive, games)
     waiting = (result.get("details") or {}).get("awaiting_user")
-    if isinstance(waiting, dict) and result["verdict"] in ("live", "quiet-releasable"):
-        result["why"] = "awaiting the user since {}{}; a queued headless test may take it; {}".format(
+    if (isinstance(waiting, dict) and result["verdict"] in ("live", "quiet-releasable")
+            and _not_overtakable(ledger, slot) is None):
+        result["why"] = "awaiting the user since {}{}; a queued background test may take it once no game runs; {}".format(
             waiting.get("since"), " (shared files staged)" if waiting.get("staged") else "", result.get("why", ""))
     return result
 
@@ -506,9 +509,11 @@ def claim(slot, owner, reason, pid=None, session=None, path=None, also_free=(), 
         ledger.value[slot] = owner
         ledger.table(DETAILS)[key(slot)] = row
         ledger.table(RELEASES).pop(key(slot), None)
+        overtaken = ledger.table(OVERTAKES).pop(owner + "|" + key(slot), None)
         ledger.save(now)
         _log(ledger_file, {"at": stamp(now), "event": "claim", "slot": slot, **row})
-    return row
+    # The note on what a queued test did while OWNER awaited the user is handed over once, here, for its restore.
+    return dict(row, overtaken=overtaken) if overtaken else row
 
 
 def touch(owner, path=None, now=None) -> list:
@@ -574,6 +579,12 @@ def check(slot, owner, path=None) -> dict:
 
 
 def _taken_message(ledger, slot, owner) -> str:
+    overtakes = ledger.value.get(OVERTAKES) or {}
+    for name in ([slot] if slot else SLOTS):
+        note = overtakes.get(owner + "|" + key(name))
+        if isinstance(note, dict):
+            return "{} no longer holds {}: released by {} at {} ({})".format(
+                owner, name, note.get("by"), note.get("at"), note.get("why"))
     releases = ledger.value.get(RELEASES) or {}
     for name in ([slot] if slot else SLOTS):
         last = releases.get(key(name))
@@ -653,15 +664,18 @@ def mark_restore_pending(owner, state_file, path=None, now=None) -> list:
 def await_user(owner, staged=False, note=None, path=None, now=None) -> list:
     """Mark every slot OWNER holds as only waiting for the user (user ruling 2026-12-20). Waiting for the user to start
     or finish playing is unbounded, so it never justifies keeping a queued headless test out: while this mark stands, a
-    queued TEST may take the slot (take_turn). It runs on whatever OWNER staged (STAGED says shared files are still
-    swapped in), its own backup puts those files back after it, and it leaves a note OWNER's next `check` shows. OWNER
-    claims again for its restore; a new `claim` clears the mark. Returns the slots marked."""
+    queued TEST on a private background desktop may take the slot when no game runs (take_turn). It runs on whatever
+    OWNER staged (STAGED says shared files are still swapped in), its own backup or journal puts those files back after
+    it, and it leaves a note that OWNER's `check` shows and OWNER's next `claim` of the slot returns once. OWNER claims
+    again for its restore; a new `claim`, or OWNER's own queued turn, clears the mark. A holder with an unfinished
+    restore is never taken over, mark or not. Returns the slots marked."""
     owner = _owner_name(owner)
     ledger_file = Path(path) if path else _queue_ledger()
     now = now or now_utc()
     with _Lock(lock_path(ledger_file)):
         ledger = Ledger(ledger_file)
-        held = [slot for slot in SLOTS if ledger.value.get(slot) == owner and ledger.details(slot) is not None]
+        held = [slot for slot in SLOTS if ledger.value.get(slot) == owner and ledger.details(slot) is not None
+                and ledger.details(slot).get("owner") == owner]
         if not held:
             raise Refused("{!r} holds no slot with recorded details to mark as awaiting the user".format(owner))
         for slot in held:
@@ -674,7 +688,7 @@ def await_user(owner, staged=False, note=None, path=None, now=None) -> list:
 
 
 def _not_overtakable(ledger, slot):
-    """None when a queued headless test may take SLOT from a holder that only awaits the user, else why not."""
+    """None when a queued background test may take SLOT from a holder that only awaits the user, else why not."""
     details = ledger.details(slot)
     if (details is None or details.get("owner") != ledger.value.get(slot) or not ledger.trusted()
             or not isinstance(details.get("awaiting_user"), dict)):
@@ -835,9 +849,14 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
             why = "ticket {} ({}) is ahead".format(tickets[0]["ticket"], tickets[0]["owner"])
         else:
             held = [s for s in SLOTS if ledger.value.get(s) not in (None, owner)]
-            # Only a headless TEST takes a slot whose holder awaits the user; a play ticket is the user's own session.
-            test = tickets[0].get("kind", "test") == "test"
-            blocking = [(s, _not_overtakable(ledger, s) if test else None) for s in held]
+            # Only a TEST on a private background desktop takes a slot whose holder awaits the user: a play ticket is
+            # the user's own session, and a window on the user's desktop would disturb the user it waits for.
+            test = tickets[0].get("kind", "test") == "test" and tickets[0].get("desktop") == "background"
+            not_background = ("awaits the user, but only a queued test on a private background desktop may take it"
+                              if tickets[0].get("kind", "test") == "test" else None)
+            blocking = [(s, _not_overtakable(ledger, s) if test else (
+                not_background if isinstance((ledger.details(s) or {}).get("awaiting_user"), dict) else None))
+                for s in held]
             blocking = [(s, reason) for s, reason in blocking if reason is not None or not test]
             overtake = [s for s in held if s not in {b for b, _ in blocking}]
             if blocking:
@@ -876,19 +895,23 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
             except (OSError, ValueError) as error:
                 raise Refused("the test's files could not be backed up, so it gets no turn: {}".format(error))
             context = str(folder)
+        overtaken = []
         for slot in overtake:
-            # The holder only awaited the user: the turn takes the slot and leaves a note the holder's next `check`
-            # shows, so its restore can attribute what this run changed (user ruling 2026-12-20, option a).
+            # The holder only awaited the user: the turn takes the slot and leaves a note, kept per holder until it
+            # claims the slot again, that its `check` shows, so its restore can attribute what this run changed
+            # (user ruling 2026-12-20, option a).
             prior = ledger.details(slot)
-            staged = bool(prior["awaiting_user"].get("staged"))
-            ledger.table(RELEASES)[key(slot)] = {
+            staged = bool((prior.get("awaiting_user") or {}).get("staged"))
+            note = {
                 "prior_owner": ledger.value.get(slot), "by": owner, "at": stamp(now), "ticket": ticket["ticket"],
                 "staged": staged, "context": context, "prior_details": prior,
                 "why": "queued launch {} ({}) took the slot while its holder awaited the user{}; what it wrote: {}".format(
                     ticket["ticket"], ticket.get("reason"), ", running on the staged shared files" if staged else "",
-                    context or "no declared files")}
-            _log(ledger_file, {"at": stamp(now), "event": "overtake", "slot": slot, "by": owner,
-                               "prior_owner": ledger.value.get(slot), "ticket": ticket["ticket"], "staged": staged})
+                    context or "no files declared to the queue (its launcher keeps its own journal of what it changes)")}
+            ledger.table(OVERTAKES)[note["prior_owner"] + "|" + key(slot)] = note
+            overtaken.append({"at": stamp(now), "event": "overtake", "slot": slot, "by": owner,
+                              "prior_owner": note["prior_owner"], "ticket": ticket["ticket"], "staged": staged,
+                              "context": context, "why": note["why"]})
         tickets.pop(0)
         for slot in SLOTS:
             if ledger.value.get(slot) == owner:
@@ -896,6 +919,9 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
                 # cleanup (release_queued_claims: "queued launch" slots only) never releases it (review 2026-12-08).
                 if ledger.details(slot) is not None:
                     ledger.details(slot)["last_activity"] = stamp(now)
+                    # Its own run is not waiting on the user: while it prepares or restores no game runs, and the
+                    # mark would let another test in mid-run (review 2026-12-21, C1).
+                    ledger.details(slot).pop("awaiting_user", None)
                     if context:
                         ledger.details(slot)["context"] = context
                 continue
@@ -906,10 +932,11 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
                 "claimed_at": stamp(now), "last_activity": stamp(now)}
             if context:
                 ledger.details(slot)["context"] = context
-            if slot not in overtake:
-                ledger.table(RELEASES).pop(key(slot), None)
+            ledger.table(RELEASES).pop(key(slot), None)
         _save_queue(ledger, tickets)
         ledger.save(now)
+        for row in overtaken:                   # logged once the change is saved
+            _log(ledger_file, row)
         _log(ledger_file, {"at": stamp(now), "event": "turn", **ticket, "context": context})
     return dict(ticket, turn=True, context=context)
 
@@ -1153,7 +1180,7 @@ def main(argv=None) -> int:
     p = sub.add_parser("bind-play", help="hand both slots to the game a user's play session started")
     p.add_argument("--owner", required=True)
     p.add_argument("--pid", type=int, required=True, help="the game process the play session started")
-    p = sub.add_parser("await-user", help="your claim only waits for the user: a queued headless test may take it")
+    p = sub.add_parser("await-user", help="your claim only waits for the user: a queued background test may take it")
     p.add_argument("--owner", required=True)
     p.add_argument("--staged", action="store_true", help="shared files are still swapped in for the user's session")
     p.add_argument("--note", help="what is staged, for the run that may take the slot")
