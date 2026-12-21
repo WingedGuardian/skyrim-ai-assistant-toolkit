@@ -9283,6 +9283,25 @@ _HF = [
 ]
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _HF]
 
+# A claim that only awaits the user (user ruling 2026-12-20): one twin per clause of the overtaking rule.
+_AU = [
+    ('tools/shared_claims.py', '            or not isinstance(details.get("awaiting_user"), dict)):\n', '            or False):\n',
+     'tests/test_claims_await_user.py::test_a_holder_that_did_not_mark_await_user_still_blocks_the_queue_and_is_told_the_rule', 'await-user-mark-required'),
+    ('tools/shared_claims.py', '            test = tickets[0].get("kind", "test") == "test"\n', '            test = True\n',
+     'tests/test_claims_await_user.py::test_a_play_ticket_never_takes_an_awaiting_slot', 'await-user-only-tests-overtake'),
+    ('tools/shared_claims.py', '    return _obligation(details)\n', '    return None\n',
+     'tests/test_claims_await_user.py::test_an_awaiting_holder_with_an_unfinished_restore_is_not_overtaken', 'await-user-restore-never-overtaken'),
+    ('tools/shared_claims.py', '            if slot not in overtake:\n                ledger.table(RELEASES).pop(key(slot), None)\n',
+     '            if True:\n                ledger.table(RELEASES).pop(key(slot), None)\n',
+     'tests/test_claims_await_user.py::test_the_waiting_session_is_told_which_launch_took_its_slot', 'await-user-note-kept'),
+    ('tools/shared_claims.py', '    if isinstance(waiting, dict) and result["verdict"] in ("live", "quiet-releasable"):\n',
+     '    if False:\n', 'tests/test_claims_await_user.py::test_status_says_a_claim_awaits_the_user', 'await-user-status-says-so'),
+    ('tools/shared_claims.py', '            ledger.details(slot)["awaiting_user"] = {"since": stamp(now), "staged": bool(staged), "note": note}\n',
+     '            ledger.details(slot)["awaiting_user"] = {"since": stamp(now), "staged": False, "note": note}\n',
+     'tests/test_claims_await_user.py::test_a_queued_headless_test_takes_a_slot_whose_holder_only_awaits_the_user', 'await-user-staged-recorded'),
+]
+MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _AU]
+
 # 4.5.0 review fixes in the launch queue (A-H1, A-M4, B8): one twin per clause.
 _RV = [
     ('tools/shared_claims.py', '    pid = details.get("pid")\n    if pid is not None:\n        # The holder first:',

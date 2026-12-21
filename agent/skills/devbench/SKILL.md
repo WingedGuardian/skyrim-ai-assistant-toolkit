@@ -73,6 +73,15 @@ never clear it; `python tools/shared_claims.py status` shows who holds it, and `
 reports `quiet-releasable`. With a machine pin (one ledger for the whole machine), `run` and `launch` refuse without a
 held turn. A user's own play session hands its turn to the game with `shared_claims.py bind-play --owner NAME --pid
 GAME_PID`, which frees as soon as that game closes.
+**Hold a slot only while you write shared files or run your own launch and its restoration, then release it at
+once** (user ruling 2026-12-20). The queue and slots serve agent-run launches, usually headless; the user's own
+headset session is not a queued run. Waiting for the user to start or finish playing is unbounded and never a reason
+to keep a slot: release it, or, when your staged files must stay in place for the user's session, mark your claim
+with `python tools/shared_claims.py await-user --owner NAME [--staged] [--note TEXT]`. A queued headless test may then
+take the slot (never while a game runs). It runs on what you staged, its own backup puts those files back afterwards,
+and your next `check` names the launch and where its record of what it wrote is, so your restore can tell its
+changes from yours. Claim again for your restore; a new claim clears the mark. A holder with an unfinished restore
+is never taken over.
 **A test's own launcher must list the files it will change** (user ruling 2026-12-08): `shared_claims.enqueue(...,
 files=[absolute paths])`, or `files=[]` when it changes none or keeps its own journal (vr-headless does). The queue
 refuses a test without the list, backs the files up when it grants the turn, and keeps the turn's slots until
