@@ -37,11 +37,18 @@ install. The IDE/2.0 write tools pass the offline cases only. A hook that fails 
   without a usable server or tool name, or with another spelling or a non-ASCII argument name, is refused. Measured
   live: a plugin install on a test server was refused and never reached the server, while an echo on the same server
   ran.
-- **Workflow scripts can write files the guard never sees.** Measured on CLI 1.6.1: a `run_workflow` script that
-  writes with its own file I/O (`open(...).write(...)`) creates the file without a hook call for that write. Only the
-  outer `run_workflow` call reaches the hook, and it carries no path. Tool calls made by a workflow's `agent()` are
-  guarded. The rules sidecar tells the model to change files only through the file tools. The toolkit does not
-  refuse `run_workflow`.
+- **Workflow scripts are translated to `python -c` (with literal-AST residue).** `run_workflow` (`Script` and
+  on-disk `ScriptPath`, with top-level `await`/`return` wrapped in `async def _agy_wf():` and `# wf_args=...` root
+  propagation) is translated to a bash-quoted `python -c` command so Skyguard's AST write/delete/launch rules judge
+  it. Ambiguous, missing, unreadable, oversized (`> 200 KiB` UTF-8), or unparseable workflows fail closed. Same
+  engine residue as `run_command`: runtime-computed Python filenames are not resolved by literal AST checks.
+  Measured live on CLI 1.6.1 (2026-12-21): inline `Script` and on-disk `ScriptPath` targeting `Data/Canary.esp`
+  were denied via `shell.DENY_WRITE_PLUGIN` (`Data/Canary.esp` absent).
+- **Additional live checks (2026-12-21).** IDE/2.0 (`cli-2.42.0`) denied `write_file`, `edit_file`, `run_command`,
+  and `manage_task` `send_input` on `Data/Canary.esp` (`file absent`). On CLI 1.6.1, `timeout: 40` is honored
+  (`33 s`-sleeping `deny` hook blocked at `40.3 s`, not capped at `30 s`), a `120 s`-sleep broken-hook canary
+  emitted `GUARD INERT` (`TimeoutExpired` at `25.02 s`), and `utf-8-sig` avoids spurious `JSONDecodeError` on
+  PowerShell 5.1 BOM-prefixed stdin.
 - **Coverage.** The guard checks the tools in the table. Other tools, including `generate_image` on hosts that
   expose it, run outside this matcher. Not tested live: the IDE/2.0 write tools, `ask` and `force_ask`,
   `SessionStart`, and MCP tools a host might expose other than through `call_mcp_tool`. Use

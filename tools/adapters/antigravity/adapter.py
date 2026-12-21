@@ -19,6 +19,8 @@ import sys
 import time
 
 # SLOTS-BEGIN
+import ast
+
 # PreToolUse uses camelCase protojson. A valid deny is the documented refusal, and CLI 1.6.1 honoured it live.
 # User/workspace hooks fail open on execution or output failure, with no warning to the model (measured). The
 # adapter's explicit error verdict covers only the failures it can report (docs/antigravity.md).
@@ -29,21 +31,71 @@ ASK_PREFIX = ("NEEDS YOUR CONFIRMATION -- this adapter uses a refusal for confir
 # Every Antigravity tool that writes a file or runs a command (docs "Supported tools"), by its own name.
 CLI_WRITE_TOOLS = ("write_file", "edit_file")
 WRITE_TOOLS = ("write_to_file", "replace_file_content", "multi_replace_file_content", *CLI_WRITE_TOOLS)
-SHELL_TOOLS = ("run_command", "manage_task")
+SHELL_TOOLS = ("run_command", "manage_task", "run_workflow")
 MCP_TOOL = "call_mcp_tool"
+_WF_MAX_BYTES = 200 * 1024  # stays below shellparse.MAX_INPUT_CHARS (256 KiB) and writes.py's 1 MiB AST cap
 # The argument names this adapter reads. A host that matches names without regard to case or separators could act on
 # another spelling (`path`, `tool_name`) that the adapter never judged, so a second spelling of one is refused. A
 # non-ASCII name is refused outright: Go's JSON decoder folds a dotted or dotless i to I, which casefold does not.
 READ_KEYS = ("Path", "TargetFile", "Overwrite", "Append", "Action", "Input", "CommandLine", "Cwd",
-             "ServerName", "ToolName", "Arguments")
+             "ServerName", "ToolName", "Arguments", "Script", "ScriptPath", "Args")
 
 
 def _folded(key):
     return re.sub(r"[-_\s]", "", key).casefold() if isinstance(key, str) else key
 
 
+def _workflow_command(args, cwd):
+    has_script = args.get("Script") is not None
+    has_path = args.get("ScriptPath") is not None
+    if has_script == has_path:
+        raise ValueError("run_workflow requires exactly one of Script or ScriptPath")
+    if has_script:
+        source = args["Script"]
+        if not isinstance(source, str) or not source.strip() or "\x00" in source:
+            raise ValueError("run_workflow Script must be a non-empty string without NUL bytes")
+        if len(source.encode("utf-8")) > _WF_MAX_BYTES:
+            raise ValueError("run_workflow Script exceeds 200 KiB guard limit")
+    else:
+        sp = args["ScriptPath"]
+        if not isinstance(sp, str) or not sp.strip() or "\x00" in sp:
+            raise ValueError("run_workflow ScriptPath must be a non-empty path string")
+        if not os.path.isabs(sp):
+            if not cwd:
+                raise ValueError("relative run_workflow ScriptPath without cwd")
+            sp = os.path.join(cwd, sp)
+        if not os.path.isfile(sp):
+            raise ValueError("run_workflow ScriptPath is not an existing regular file")
+        with open(sp, "rb") as fh:
+            raw_bytes = fh.read(_WF_MAX_BYTES + 1)
+        if len(raw_bytes) > _WF_MAX_BYTES:
+            raise ValueError("run_workflow ScriptPath exceeds 200 KiB guard limit")
+        source = raw_bytes.decode("utf-8-sig")
+        if not source.strip() or "\x00" in source:
+            raise ValueError("run_workflow ScriptPath is empty or contains NUL bytes")
+    try:
+        ast.parse(source)
+        code = source
+    except SyntaxError:
+        body = "\n".join("    " + ln for ln in source.splitlines()) or "    pass"
+        code = "async def _agy_wf():\n" + body
+        try:
+            ast.parse(code)
+        except SyntaxError:
+            raise ValueError("run_workflow Python syntax could not be parsed") from None
+    wf_args = args.get("Args")
+    if wf_args is not None:
+        if not isinstance(wf_args, dict):
+            raise ValueError("run_workflow Args must be a JSON object")
+        if wf_args:
+            code = "# wf_args=" + json.dumps(wf_args, ensure_ascii=True) + "\n" + code
+    if len(code.encode("utf-8")) > _WF_MAX_BYTES:
+        raise ValueError("run_workflow normalized command exceeds 200 KiB guard limit")
+    return "python -c '" + code.replace("'", "'\"'\"'") + "'"
+
+
 def map_payload(raw):
-    d = json.loads(raw.decode("utf-8"))
+    d = json.loads(raw.decode("utf-8-sig"))
     call = d["toolCall"]
     tool, args = call["name"], call.get("args") or {}
     if any(key not in READ_KEYS and _folded(key) in map(_folded, READ_KEYS) for key in args):
@@ -68,6 +120,11 @@ def map_payload(raw):
         if args.get("Action") != "send_input":
             return dict(base, kind="other")
         return dict(base, kind="shell", shell=None, command=args["Input"])
+    if tool == "run_workflow":
+        # Translate inline Script or on-disk ScriptPath into a bash-quoted `python -c` command (normalizing
+        # top-level await/return) so Skyguard's Python AST write/delete/launch rules judge it, and fail closed
+        # when Script/ScriptPath is ambiguous, unreadable, oversized, or unparseable.
+        return dict(base, kind="shell", shell="bash", command=_workflow_command(args, cwd))
     if tool in SHELL_TOOLS:
         # The hook launcher shell is separate from the tool's shell. Let the engine infer the command dialect.
         return dict(base, kind="shell", shell=None, command=args["CommandLine"])
