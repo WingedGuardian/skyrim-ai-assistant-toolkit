@@ -13343,8 +13343,8 @@ MUTATIONS += [pytest.param("tools/save_vault.py", anchor, replacement, "tests/te
      '                    try:\n                        pass\n                    except FileNotFoundError:', 'test_staging_links_are_removed', 'links-removed'),
     ('                try:\n                    link.unlink()\n                except OSError:',
      '                try:\n                    pass\n                except OSError:', 'test_links_left_by_a_crash_are_cleared_at_watcher_start', 'stray-links-cleared'),
-    ('                vault.clean_staging()',
-     '                pass', 'test_the_watcher_clears_stray_links_when_it_starts', 'watch-clears-strays'),
+    ('            vault.clean_staging()',
+     '            pass', 'test_the_watcher_clears_stray_links_when_it_starts', 'watch-clears-strays'),
     ('user=escape(user), py=escape(python)',
      'user=user, py=python', 'test_the_logon_task_names_its_user_and_escapes_paths', 'task-xml-escaped'),
     ('            pairs, _, _ = self.scan(folders=[Path(event["folder"])])',
@@ -13355,8 +13355,8 @@ MUTATIONS += [pytest.param("tools/save_vault.py", anchor, replacement, "tests/te
      '        vaults.append(f())\n        if False:  # e.g. Documents briefly unreachable: the other vaults still run', 'test_a_vault_that_fails_to_start_does_not_stop_the_other', 'watch-start-isolated'),
     ('            for vault in vaults:\n                if vault is not None:\n                    locks.enter_context(',
      '            for vault in vaults[:1]:\n                if vault is not None:\n                    locks.enter_context(', 'test_a_second_watcher_on_the_ini_vault_alone_also_blocks', 'lock-every-root'),
-    ('            for vault in vaults:\n                if vault is None:\n                    continue\n                try:',
-     '            for vault in vaults[:1]:\n                if vault is None:\n                    continue\n                try:', 'test_one_watcher_sweeps_both_vaults', 'watch-sweeps-all'),
+    ('        for vault in vaults:\n            if vault is None:\n                continue\n            try:',
+     '        for vault in vaults[:1]:\n            if vault is None:\n                continue\n            try:', 'test_one_watcher_sweeps_both_vaults', 'watch-sweeps-all'),
     ('            if not volume[pair["folder"]] and self.game_running():',
      '            if False:', 'test_other_volume_pairs_cost_one_game_check_per_pass', 'volume-precheck'),
     ('                if info["sha256"] != member["sha256"]:\n                    raise PreservationFailed("stored version failed verification")',
@@ -13373,8 +13373,8 @@ MUTATIONS += [pytest.param("tools/save_vault.py", anchor, replacement, "tests/te
      '                            pass', 'test_replace_vaults_the_current_pair_first', 'replace-sets-aside-first'),
     ('            if apply and self.is_busy() and canonical(to) in',
      '            if False and canonical(to) in', 'test_to_a_save_folder_waits_for_the_game', 'to-save-folder-waits'),
-    ('                            locks.enter_context(exclusive(fresh.root / "status" / "watch.lock", 0))',
-     '                            pass', 'test_a_vault_that_recovers_on_refresh_takes_its_lock', 'recovered-vault-locked'),
+    ('                        locks.enter_context(exclusive(fresh.root / "status" / "watch.lock", WATCH_LOCK_WAIT_S))',
+     '                        pass', 'test_a_vault_that_recovers_on_refresh_takes_its_lock', 'recovered-vault-locked'),
 ]]
 
 # LOOT advisor (4.1): one twin per guarded clause of tools/loot_advisor.py and tools/libloot/.
