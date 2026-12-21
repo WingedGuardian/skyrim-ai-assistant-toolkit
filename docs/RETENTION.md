@@ -299,8 +299,9 @@ directory identity and timestamps are unchanged. These are hints for planning. A
 and does not use the resume cache. A filesystem call that is already blocked can delay a cooperative stop.
 A plan cut off at its limit is tried again about an hour later with twice the time, up to
 `daily_plan_max_minutes` (80), because one large hash or task tree can need more than the default. After a
-complete plan, the next one starts with the time this one needed plus half. While the plan is incomplete, the
-session note keeps the last alerts and says so; at the cap it tells you to raise the limit.
+complete plan, the next one starts with the time it needed plus half, counted over every run it took. While the
+plan is incomplete, the session note keeps the last alerts and says so. When a run at the cap finishes no work at
+all, one unit needs more than the cap, and the note tells you to raise the limit.
 
 After a complete plan, the apply pass has a separate `daily_minutes` limit (10). It checks the game before
 applying or starting a new recycle batch. An in-progress operation can finish and a verified archive may retain its

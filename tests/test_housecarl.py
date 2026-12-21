@@ -1375,7 +1375,7 @@ def test_reads_on_vr_without_runtime_order_say_the_dlc_order_is_unknown(install,
     assert "SKYRIM_RUNTIME_ORDER" in limits
 
 
-def test_writes_on_vr_without_runtime_order_are_refused_before_any_work(install, monkeypatch):
+def test_writes_on_vr_without_runtime_order_are_refused_before_any_transaction(install, monkeypatch):
     _vr_with_all_dlc(install, monkeypatch)
     monkeypatch.setattr(gateway, "Backend", lambda *_a: pytest.fail("a write reached the backend"))
     with pytest.raises(Refusal, match="SKYRIM_RUNTIME_ORDER"):

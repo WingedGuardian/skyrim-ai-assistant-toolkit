@@ -200,6 +200,24 @@ function unknownOrderIn(rows, slots) {
 
 const SET_RUNTIME_ORDER = 'set SKYRIM_RUNTIME_ORDER to an engine-observed plugin order (docs/housecarl.md)';
 
+// What one command may report for one override chain: { winner }, { refuse: message } or, for conflicts,
+// { undecided: true }. Only what rests on the unknown relative order of the VR DLC masters is withheld.
+function answerFor(command, rows, slots) {
+    const unknown = unknownOrderIn(rows, slots);
+    if (command === 'chain' && unknown.chain.length) {
+        return { refuse: 'the order of ' + unknown.chain.join(', ') + ' in this chain is not known on this install '
+            + '(Skyrim VR DLC order varies); '
+            + (unknown.winner ? '' : 'the winner, ' + rows.at(-1) + ', is certain (use winner); ')
+            + SET_RUNTIME_ORDER };
+    }
+    if (unknown.winner) {
+        if (command === 'conflicts') return { undecided: true };
+        return { refuse: 'which of ' + unknown.chain.join(', ') + ' wins this record is not known on this install '
+            + '(Skyrim VR DLC order varies); ' + SET_RUNTIME_ORDER };
+    }
+    return { winner: rows.at(-1) };
+}
+
 function runtimeTarget(formID, slots) {
     const index = formID >>> 24;
     if (index === 0xff) throw new Error('FF FormIDs are runtime-created and have no plugin origin');
@@ -332,11 +350,8 @@ function overrideChain(base) {
 function winner(rec) {
     const base = baseRecord(rec);
     const rows = overrideChain(base);
-    const unknown = unknownOrderIn(rows, order);
-    if (unknown.winner) {
-        throw new Error('which of ' + unknown.chain.join(', ') + ' wins this record is not known on this install '
-            + '(Skyrim VR DLC order varies); ' + SET_RUNTIME_ORDER);
-    }
+    const answer = answerFor('winner', rows, order);
+    if (answer.refuse) throw new Error(answer.refuse);
     console.log('record   : ' + describe(base));
     console.log('defined  : ' + rows[0]);
     console.log('overrides: ' + (rows.length - 1));
@@ -347,13 +362,8 @@ function winner(rec) {
 function chain(rec) {
     const base = baseRecord(rec);
     const rows = overrideChain(base);
-    const unknown = unknownOrderIn(rows, order);
-    if (unknown.chain.length) {
-        throw new Error('the order of ' + unknown.chain.join(', ') + ' in this chain is not known on this install '
-            + '(Skyrim VR DLC order varies); '
-            + (unknown.winner ? '' : 'the winner, ' + rows.at(-1) + ', is certain (use winner); ')
-            + SET_RUNTIME_ORDER);
-    }
+    const answer = answerFor('chain', rows, order);
+    if (answer.refuse) throw new Error(answer.refuse);
     console.log('record   : ' + describe(base));
     console.log('chain    : ' + rows.length + ' entr' + (rows.length === 1 ? 'y' : 'ies'));
     rows.forEach((file, i) => {
@@ -388,11 +398,12 @@ function conflicts(pluginArg) {
             unreadable++;
             continue;
         }
-        if (unknownOrderIn(rows, order).winner) {
+        const answer = answerFor('conflicts', rows, order);
+        if (answer.undecided) {
             undecided++;
             continue;
         }
-        const winFile = rows.at(-1);
+        const winFile = answer.winner;
         if (winFile !== canonical) {
             overridden++;
             if (losers.length < 40) losers.push([describe(r), winFile]);
@@ -403,10 +414,10 @@ function conflicts(pluginArg) {
     console.log('plugin      : ' + canonical);
     console.log('records     : ' + checked);
     console.log('unreadable  : ' + unreadable);
-    if (undecided) {
-        console.log('undecided   : ' + undecided + ' (won by one of ' + order.uncertain.join(', ')
-            + '; their order is not known on this install: ' + SET_RUNTIME_ORDER + ')');
-    }
+    // Printed even at zero, like every row of the denominator.
+    console.log('undecided   : ' + undecided + ((order.uncertain || []).length
+        ? ' (won by one of ' + order.uncertain.join(', ') + ', whose order is not known on this install: '
+          + SET_RUNTIME_ORDER + ')' : ''));
     console.log('overridden  : ' + overridden + ' of ' + checked
         + ' (this plugin does NOT win these)');
     if (losers.length) {
@@ -420,4 +431,4 @@ if (require.main === module) main(process.argv);
 
 // Exported for tests: the pure half needs no DLL, and the argument parsing is
 // where a silently-sanitised typo would turn into a real, wrong record.
-module.exports = { parseTarget, main, ensureTrailingSep, runtimeTarget, rankChain, verifyLoaded, unknownOrderIn };
+module.exports = { parseTarget, main, ensureTrailingSep, runtimeTarget, rankChain, verifyLoaded, unknownOrderIn, answerFor };

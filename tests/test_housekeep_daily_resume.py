@@ -477,11 +477,9 @@ def test_a_lowered_cap_wins_over_a_larger_saved_budget(daily, monkeypatch):
 
 def test_a_completed_plan_sets_the_next_budget_from_the_time_it_needed(daily, monkeypatch):
     cfg, clock = daily
-    monkeypatch.setattr(h, "plan", _plan_taking(clock, 15))
+    monkeypatch.setattr(h, "plan", _plan_taking(clock, 8))
     hd.run(cfg)
-    clock.now += 3600
-    hd.run(cfg)
-    assert json.loads(hd.f(cfg, "STAMP").read_text())["next_plan_minutes"] == 23  # 15 min needed, with room
+    assert json.loads(hd.f(cfg, "STAMP").read_text())["next_plan_minutes"] == 12  # 8 min needed, with room
     monkeypatch.setattr(h, "plan", _plan_taking(clock, 1))
     clock.now += cfg["daily_every_hours"] * 3600
     hd.run(cfg)
@@ -524,3 +522,63 @@ def test_a_plan_that_cannot_finish_at_the_cap_says_so(daily, monkeypatch):
         hd.run(cfg)
     note = hd.f(cfg, "ALERTS").read_text(encoding="utf-8")
     assert "cannot finish within daily_plan_max_minutes (80)" in note
+    assert "--dry-run" not in note
+
+
+def test_a_plan_finished_over_several_runs_learns_the_time_of_the_whole_chain(daily, monkeypatch):
+    # Review finding: a resumed run reuses saved work and needs little time, but the next day starts from nothing.
+    cfg, clock = daily
+    monkeypatch.setattr(h, "plan", _plan_taking(clock, 15))
+    hd.run(cfg)                                    # cut off: 15 min of work against 10
+    clock.now += 3600
+    monkeypatch.setattr(h, "plan", _plan_taking(clock, 5))
+    hd.run(cfg)                                    # resumed: 5 more minutes finish it
+    stamp = json.loads(hd.f(cfg, "STAMP").read_text())
+    assert stamp["outcome"] == "completed"
+    assert stamp["next_plan_minutes"] == 30        # 20 min over the chain, with room
+    assert "incomplete_plan_seconds" not in stamp
+
+
+def test_a_cut_off_at_the_cap_that_still_saved_work_is_not_called_hopeless(daily, monkeypatch):
+    cfg, clock = daily
+    cfg["daily_plan_max_minutes"] = cfg["daily_plan_minutes"]
+
+    def plan(c):
+        h.blake(c["root"] / "live/first.bin")      # one finished unit is saved for the next run
+        clock.tick += 1000 * 60
+        h.planning_checkpoint()
+
+    monkeypatch.setattr(h, "plan", plan)
+    hd.run(cfg)
+    note = hd.f(cfg, "ALERTS").read_text(encoding="utf-8")
+    assert "plan incomplete" in note and "cannot finish" not in note
+
+
+def test_the_hopeless_note_gives_no_dry_run_advice(daily, monkeypatch):
+    cfg, clock = daily
+    cfg["daily_plan_max_minutes"] = cfg["daily_plan_minutes"]
+    monkeypatch.setattr(h, "plan", _plan_taking(clock, 1000))
+    hd.run(cfg)
+    note = hd.f(cfg, "ALERTS").read_text(encoding="utf-8")
+    assert "cannot finish" in note and "--dry-run" not in note
+
+
+def test_a_dry_run_cut_off_schedules_nothing_and_does_not_say_it_does(daily, monkeypatch):
+    cfg, clock = daily
+    monkeypatch.setattr(h, "plan", _plan_taking(clock, 1000))
+    summary = hd.run(cfg, dry=True)
+    assert "next attempt" not in summary and "dry run" in summary
+    assert not hd.f(cfg, "STAMP").exists()
+
+
+def test_a_game_probe_cut_short_by_the_budget_counts_as_a_cut_off(daily, monkeypatch):
+    cfg, clock = daily
+
+    def probe(names, **kwargs):
+        clock.tick += 1000 * 60                    # tasklist overran the last seconds of the budget
+        raise hd.GameProbeUnavailable("game status could not be checked")
+
+    monkeypatch.setattr(hd, "running_games", probe)
+    monkeypatch.setattr(h, "plan", _plan_taking(clock, 1))
+    assert "planning time limit reached" in hd.run(cfg)
+    assert json.loads(hd.f(cfg, "STAMP").read_text())["next_plan_minutes"] == 20
