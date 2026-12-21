@@ -20,6 +20,9 @@
   identifies the VR folder.
 - plugin-check warns about active 1.71 plugin headers when the selected runtime lacks support.
   It reports unknown compatibility when the available runtime evidence cannot establish support.
+- `vr-headless stop --force-hung` ends an owned headless game that is proved hung (a main-thread task never runs
+  for 30 s while its frame counters stay put, or DevBench never started), records the readings first, then restores
+  as usual. Plain `stop` still refuses a game it cannot quit in order and now names the option. Closes #87.
 - Shared preservation core pinned to 931628c (unchanged).
 
 ## v4.5.1 — 2026-12-17
