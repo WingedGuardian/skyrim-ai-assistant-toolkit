@@ -2,6 +2,11 @@
 
 ## v4.6.0 — unreleased
 
+- **Codex hooks failed with exit 1 on Windows without PowerShell 7.** Codex can run a hook's Windows command under
+  Windows PowerShell 5.1, which rejects the `||` in the old `pwsh … || powershell …` definition, so neither hook started
+  and Codex ran every command unchecked. Each hook now starts Windows PowerShell directly. **After updating,
+  re-approve your Codex hooks:** open `codex` in the game folder, type `/hooks`, and approve the 2 Skyrim toolkit
+  hooks. Until you do, Codex skips them without saying so; setup now says when they are not approved.
 - ToolkitProbe build receipts, packages, and attestations use the Release DLL reported by CMake.
   Builds use committed source and a pinned vcpkg registry revision. CI reports native build failures.
 - Housekeep gives daily planning its own time budget and resumes completed directory and hash work on later runs.

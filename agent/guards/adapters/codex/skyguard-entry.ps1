@@ -1,7 +1,7 @@
 # skyguard-entry.ps1 -- the fail-closed Windows entry for the toolkit's Codex hooks.
 #
-#   pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "<root>/.codex/hooks/skyguard-entry.ps1" <role>
-#     || powershell <same>            (.codex/hooks.json commandWindows; the payload arrives on stdin)
+#   powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "<root>/.codex/hooks/skyguard-entry.ps1" <role>
+#                                     (.codex/hooks.json commandWindows; the payload arrives on stdin)
 #
 # <role> is pre-tool or session-start. The rules live in tools/skyguard/ (Python); this file only
 # carries the payload to the engine and the engine's answer back -- and owns every failure.
@@ -10,8 +10,8 @@
 # JSON permissionDecision "deny" with exit 0. "ask", exit 1, exit 2, a crash, bad JSON, a timeout and a
 # missing script all let the command RUN. So every path out of this file is either the engine's own
 # validated answer or a deny (pre-tool) / a NOT LIVE line (session-start), and it always exits 0.
-# The `||` in the definition reruns this file under Windows PowerShell 5.1 with an EMPTY stdin when pwsh
-# exits non-zero (MEASURED); an empty payload is therefore a deny, never a silent allow.
+# The definition starts Windows PowerShell 5.1, present on every Windows, as ONE command: Codex may run it
+# under Windows PowerShell 5.1, which rejects `pwsh ... || powershell ...` before either side starts (exit 1).
 #
 # Runs on Windows PowerShell 5.1 and PowerShell 7: ASCII only (5.1 reads a BOM-less file as ANSI), no
 # cmdlets on the hot path (PowerShell 7 auto-loads a module on a cmdlet's first use, which costs time on

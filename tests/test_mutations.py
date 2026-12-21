@@ -3226,8 +3226,14 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
          r'''"command": "\"bash\" \"{{CODEX_ROOT_POSIX}}/.codex/hooks/skyguard-entry.sh\" pre-tool",''',
          "tests/test_codex_definitions.py::test_no_command_starts_with_a_quote", "codex-definition-leading-quote"),
         ("agent/targets/codex/hooks.json",
-         "pre-tool || powershell", "pre-tool || bash",
+         '"commandWindows": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \\"{{CODEX_ROOT}}/.codex/hooks/skyguard-entry.ps1\\" pre-tool"',
+         '"commandWindows": "bash -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \\"{{CODEX_ROOT}}/.codex/hooks/skyguard-entry.ps1\\" pre-tool"',
          "tests/test_codex_definitions.py::test_windows_commands_never_call_bash", "codex-definition-bash-on-windows"),
+        # Windows PowerShell 5.1 rejects `||`: the hook then exits 1 before the entry starts, and Codex RUNS the command
+        ("agent/targets/codex/hooks.json",
+         '"commandWindows": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \\"{{CODEX_ROOT}}/.codex/hooks/skyguard-entry.ps1\\" pre-tool"',
+         '"commandWindows": "pwsh -NoProfile -File \\"{{CODEX_ROOT}}/.codex/hooks/skyguard-entry.ps1\\" pre-tool || powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \\"{{CODEX_ROOT}}/.codex/hooks/skyguard-entry.ps1\\" pre-tool"',
+         "tests/test_codex_definitions.py::test_windows_commands_parse_under_windows_powershell_5_1", "codex-definition-or-under-5-1"),
         # a wrapper deadline too close to the definition timeout: Codex gives up first and RUNS the command
         ("agent/guards/adapters/codex/skyguard-entry.sh",
          'LIMIT=40; [ "$ROLE" = "session-start" ] && LIMIT=95', 'LIMIT=45; [ "$ROLE" = "session-start" ] && LIMIT=95',

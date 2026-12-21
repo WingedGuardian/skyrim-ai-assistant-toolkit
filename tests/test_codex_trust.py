@@ -22,7 +22,8 @@ from conftest import REPO, BS
 sys.path.insert(0, str(REPO / "tools"))
 from skyguard import codex_trust as ct  # noqa: E402
 
-VECTORS = json.loads((REPO / "tests" / "fixtures" / "codex" / "0.160.0" / "trust_vectors.json")
+VECTORS = json.loads((REPO / "tests" / "fixtures" / "codex" / "0.179.0" / "trust_vectors.json")
+                     .read_text(encoding="utf-8")) + json.loads((REPO / "tests" / "fixtures" / "codex" / "0.160.0" / "trust_vectors.json")
                      .read_text(encoding="utf-8"))
 TEMPLATE = (REPO / "agent" / "targets" / "codex" / "hooks.json").read_text(encoding="utf-8")
 

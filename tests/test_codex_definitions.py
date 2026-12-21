@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -25,16 +27,15 @@ TARGET = REPO / "agent" / "targets" / "codex"
 HOOKS_JSON = TARGET / "hooks.json"
 LEDGER = TARGET / "FROZEN.sha256"
 ENTRY = REPO / "agent" / "guards" / "adapters" / "codex"
-VECTORS = REPO / "tests" / "fixtures" / "codex" / "0.160.0" / "trust_vectors.json"
+VECTORS = REPO / "tests" / "fixtures" / "codex" / "0.179.0" / "trust_vectors.json"   # v2, listed by Codex itself
 REL = "agent/targets/codex/hooks.json"
 REAPPROVE = "re-approve your Codex hooks"
 PLACEHOLDERS = {"{{CODEX_ROOT}}", "{{CODEX_ROOT_POSIX}}"}
 ROLE_OF = {"SessionStart": "session-start", "PreToolUse": "pre-tool"}
-# How far below a definition's timeout each wrapper deadline must sit. One call can cost: TWO PowerShell
-# cold starts (pwsh, then the `||` rerun under 5.1 when pwsh ends non-zero; p95 up to ~1.6 s each on a
-# loaded machine, Task 0), the wrapper's own deadline, ~5.5 s past it (MEASURED, Task 7: taskkill wait +
-# bounded drain), and the 5.1 rerun's own answer. ~10 s on top of the deadline, doubled: Codex RUNS the
-# command when the hook outlives its timeout.
+# How far below a definition's timeout each wrapper deadline must sit. One call can cost: the outer shell's and
+# Windows PowerShell 5.1's cold starts (p95 up to ~1.6 s each on a loaded machine, Task 0), the wrapper's own
+# deadline, and ~5.5 s past it (MEASURED, Task 7: taskkill wait + bounded drain). ~10 s on top of the deadline,
+# doubled: Codex RUNS the command when the hook outlives its timeout.
 MARGIN_S = 20
 V1_SHA = "3cc0c07ede4e2f5786bd6d55008cd1fbde25cea9226de7856f036bfeb6e9b8db"   # the v1 definitions, forever
 NEUTRAL_WIN, NEUTRAL_POSIX = "C:/SkyguardVectors/Skyrim Probe (x86)", "/c/SkyguardVectors/Skyrim Probe (x86)"
@@ -89,14 +90,35 @@ def test_windows_commands_never_call_bash():
         role = ROLE_OF[event]
         entry = '-File "{{CODEX_ROOT}}/.codex/hooks/skyguard-entry.ps1" ' + role
         flags = "-NoProfile -NonInteractive -ExecutionPolicy Bypass "
-        assert win == "pwsh " + flags + entry + " || powershell " + flags + entry, (event, win)
+        assert win == "powershell " + flags + entry, (event, win)
+
+
+WINDOWS_POWERSHELL = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+PARSE_ERRORS = ("$e = $null; $null = [System.Management.Automation.Language.Parser]::ParseInput("
+                "$env:SKYGUARD_HOOK_COMMAND, [ref]$null, [ref]$e); [Console]::Out.Write($e.Count)")
+
+
+@pytest.mark.skipif(not WINDOWS_POWERSHELL.is_file(), reason="needs Windows PowerShell 5.1")
+def test_windows_commands_parse_under_windows_powershell_5_1():
+    """Codex may run commandWindows under Windows PowerShell 5.1 (MEASURED, codex-cli 0.179.0, on a machine without
+    PowerShell 7). 5.1 rejects `||`, so `pwsh ... || powershell ...` failed with exit 1 before either entry started,
+    and Codex ran every command unchecked. Its own parser must accept each rendered command."""
+    rendered = codex_definitions.render(HOOKS_JSON.read_text(encoding="utf-8"), NEUTRAL_WIN, NEUTRAL_POSIX)
+    for event, groups in json.loads(rendered)["hooks"].items():
+        for g in groups:
+            for h in g["hooks"]:
+                env = dict(os.environ, SKYGUARD_HOOK_COMMAND=h["commandWindows"])
+                r = subprocess.run([str(WINDOWS_POWERSHELL), "-NoProfile", "-NonInteractive", "-Command", PARSE_ERRORS],
+                                   capture_output=True, text=True, env=env, timeout=120,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                assert r.returncode == 0 and r.stdout.strip() == "0", (event, r.stdout, r.stderr)
 
 
 def test_every_command_runs_the_entry_with_a_known_role():
     for event, _, h in _handlers():
         role = ROLE_OF[event]
         assert h["command"] == 'bash "{{CODEX_ROOT_POSIX}}/.codex/hooks/skyguard-entry.sh" ' + role, event
-        assert h["commandWindows"].count("/.codex/hooks/skyguard-entry.ps1\" " + role) == 2, event
+        assert h["commandWindows"].count("/.codex/hooks/skyguard-entry.ps1\" " + role) == 1, event
         # the role names the entries accept
         for name in ("skyguard-entry.ps1", "skyguard-entry.sh"):
             assert role in (ENTRY / name).read_text(encoding="ascii"), (name, role)
@@ -141,8 +163,8 @@ def test_the_template_hashes_to_the_measured_vectors():
 def _assert_vectors(rendered: str) -> None:
     hooks = json.loads(rendered)["hooks"]
     vectors = {v["label"]: v for v in json.loads(VECTORS.read_text(encoding="utf-8"))}
-    for event, label in (("SessionStart", "v1 SessionStart (Task 8 template)"),
-                         ("PreToolUse", "v1 PreToolUse (Task 8 template)")):
+    for event, label in (("SessionStart", "v2 SessionStart (single Windows PowerShell launcher)"),
+                         ("PreToolUse", "v2 PreToolUse (single Windows PowerShell launcher)")):
         g = hooks[event][0]
         v = vectors[label]
         assert g["hooks"][0] == v["handler"] and {k: x for k, x in g.items() if k != "hooks"} == v["group"]

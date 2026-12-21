@@ -1218,6 +1218,17 @@ if [ "$CODEX_STATE" = "configured" ]; then
     echo "Start Codex in the game folder. Subfolder loading is version-dependent: it worked in an isolated"
     echo "0.162.1 probe. Verify the live banner and canary before relying on hooks."
     echo "Check any time with: bash tools/hook-canary.sh"
+    # An update that changes a definition (4.6.0) silently disarms the approved copy: say so here, where it is seen.
+    # codex_trust only READS Codex's config; exit 0 = both hooks approved for this folder's current definitions.
+    if [ -n "$PY_FOUND" ]; then
+        if MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' $PY_FOUND "$GAME_ROOT_WIN/tools/skyguard/codex_trust.py" \
+                report --root "$GAME_ROOT_WIN" >/dev/null 2>&1; then
+            echo "Codex: the 2 Skyrim toolkit hooks are approved for this folder."
+        else
+            echo "  !! Codex has not approved the CURRENT Skyrim toolkit hooks here (new, or changed by an update):"
+            echo "  !! open codex in this folder, type /hooks, and approve the 2 Skyrim toolkit hooks."
+        fi
+    fi
 fi
 fi
 
