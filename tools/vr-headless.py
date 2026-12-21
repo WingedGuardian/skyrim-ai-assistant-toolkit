@@ -100,10 +100,11 @@ How `stop` exits the game: only an owned, identity-verified game, and only when 
 frame counter is ADVANCING outside a load (a frozen counter means loading, paused or a console -- DevBench's
 health semantics). It never sends the quit command to a game that is loading: it waits up to QUIT_WAIT seconds
 for a quit-safe state, then refuses with the session kept (close the game yourself, then `stop` again). With
-`--force-hung` it ends the owned game instead, only when that is proved hung (hung_evidence: for HUNG_WINDOW seconds
-DevBench names its PID while a task queued on the main thread never runs and the frame and last-task counters stay
-put, or DevBench never answers at all), with the readings saved in the session first; the same applies when the game
-took the quit command and then did not exit. Take any diagnostics (stack samples, a dump) before running it. After the
+`--force-hung` it ends the owned game instead (after the same QUIT_WAIT), only when that is proved hung (hung_evidence:
+for HUNG_WINDOW seconds DevBench names its PID while every task queued on the main thread stalls and the frame and
+last-task counters stay put; or nothing listens for DevBench and it never answered this session or the game took the
+quit command), with the readings saved in the session first; the same applies when the game took the quit command
+and then did not exit. Take any diagnostics (stack samples, a dump) before running it. After the
 game exits (same robust test), the owned SteamVR helpers are terminated (creation time re-checked on the opened
 handle), then `off` runs. Only one `stop` at a time (a finish.lock beside the state file).
 
@@ -616,13 +617,17 @@ def wait_until_exited(games, port: int, deadline=None, tick=None) -> bool:
     return True
 
 
-def hung_evidence(game: dict, port: int) -> dict:
-    """Whether the owned game is provably hung, with the readings that show it. Proved only when, for HUNG_WINDOW
-    seconds, either DevBench never answers at all and a main-thread task cannot even be queued (it never started:
-    #87), or DevBench names this PID throughout while a task queued here waits on the main thread and neither the
-    frame counter nor the last-task frame moves. A frozen frame alone is not enough: loading, a pause or the console
-    freeze it too, and then the queued task still runs."""
-    evidence = {"game": dict(game), "probe": devbench_probe(port), "samples": [],
+def hung_evidence(game: dict, port: int, silence_counts: bool) -> dict:
+    """Whether the owned game is provably hung, with the readings that show it. Every HUNG_SAMPLE_EVERY seconds for
+    HUNG_WINDOW it re-checks the process and queues a fresh read-only task on the game's main thread. Proved when:
+      * DevBench names this PID at every reading, every task stalls (504 or no answer), a task is still waiting, and
+        neither the frame counter nor the last-task frame moves; or
+      * nothing listens for DevBench at any reading, and SILENCE_COUNTS: DevBench never answered this session (#87),
+        or the game took the quit command (DevBench went with the shutdown, the process stayed). DevBench going
+        silent in mid-run proves nothing: the game may be fine and the port wrong.
+    A frozen frame alone is never enough: loading, a pause or the console freeze it, and then the task still runs.
+    Whether DevBench keeps a 504'd task queued is not measured, so the check fails closed if it does not."""
+    evidence = {"game": dict(game), "probes": [], "samples": [],
                 "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
     deadline = time.monotonic() + HUNG_WINDOW
     while True:
@@ -632,30 +637,36 @@ def hung_evidence(game: dict, port: int) -> dict:
             return dict(evidence, proved=False, why="the game's process could not be read ({})".format(e))
         if not alive:
             return dict(evidence, proved=False, exited=True, why="the game exited by itself during the check")
+        evidence["probes"].append(devbench_probe(port))
         health = devbench_health(port)
         evidence["samples"].append(None if health is None else {k: health.get(k) for k in (
             "pid", "frame", "lastTaskFrame", "pendingTasks", "lastLifecycle")})
         if time.monotonic() >= deadline:
             break
         time.sleep(HUNG_SAMPLE_EVERY)
-    samples, probe = evidence["samples"], evidence["probe"]
+    samples, probes = evidence["samples"], evidence["probes"]
+
+    def result(why):
+        return dict(evidence, proved=not why, why=why)
     if all(x is None for x in samples):
-        proved = probe == "absent"
-        why = "" if proved else "DevBench did not answer, but a main-thread task did not show it absent ({})".format(probe)
-        return dict(evidence, proved=proved, why=why)
+        if any(x != "absent" for x in probes):
+            return result("DevBench did not answer, but a main-thread task did not show it absent ({})".format(
+                ", ".join(sorted(set(probes)))))
+        return result("" if silence_counts else "nothing listens for DevBench now, but it answered at startup and the "
+                      "game never took the quit command: the game may be running with DevBench elsewhere")
     if any(x is None for x in samples):
-        return dict(evidence, proved=False, why="DevBench answered only part of the check")
-    if any(x["pid"] != game["Id"] for x in samples):
-        return dict(evidence, proved=False, why="DevBench answered for another process")
-    if probe == "ran":
-        return dict(evidence, proved=False, why="the game's main thread still runs tasks (a pause, menu or load)")
-    if probe != "stalled":
-        return dict(evidence, proved=False, why="the main-thread task did not show a stalled main thread ({})".format(probe))
+        return result("DevBench answered only part of the check")
+    if any(x.get("pid") != game["Id"] for x in samples):
+        return result("DevBench answered for another process")
+    if "ran" in probes:          # the next clause refuses this too; this one names why
+        return result("the game's main thread still runs tasks (a pause, menu or load)")
+    if any(x != "stalled" for x in probes):
+        return result("the main-thread task did not show a stalled main thread ({})".format(", ".join(sorted(set(probes)))))
     if len({(x["frame"], x["lastTaskFrame"]) for x in samples}) != 1:
-        return dict(evidence, proved=False, why="the frame or last-task counter kept changing")
+        return result("the frame or last-task counter kept changing")
     if not (samples[-1].get("pendingTasks") or 0) >= 1:
-        return dict(evidence, proved=False, why="no task is waiting on the main thread")
-    return dict(evidence, proved=True, why="")
+        return result("no task is waiting on the main thread")
+    return result("")
 
 
 def quit_safe(pid: int, port: int) -> bool:
@@ -1943,7 +1954,11 @@ def wait_for_room_setup(p, desktop, session, record, st) -> None:
 def end_hung_game(st, skyrim, port) -> None:
     """`stop --force-hung`: end the owned game only when hung_evidence proves it hung. The readings are saved in the
     session BEFORE the process is ended, so they survive whatever happens next."""
-    evidence = hung_evidence(skyrim[0], port)
+    session = st["session"]
+    if len(skyrim) != 1:
+        raise Refused("--force-hung handles one owned game; {} are running. The session is kept".format(len(skyrim)))
+    silence_counts = not session.get("startup_health") or bool(session.get("exit_response"))
+    evidence = hung_evidence(skyrim[0], port, silence_counts)
     st["session"]["forced_stop"] = evidence
     save_state(st)
     if evidence.get("exited"):
@@ -1957,6 +1972,7 @@ def end_hung_game(st, skyrim, port) -> None:
         ended = wait_until_exited(skyrim, port, deadline=time.monotonic() + 60)
     if not ended:
         raise Refused("the game has not exited; the session is kept and no live file was restored")
+    note_game_seen(st.get("since"))         # it ran (hung) until now: SkyrimNet changes until here are the test's
 
 
 def stop_owned(st, force_hung=False) -> dict:
