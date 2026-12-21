@@ -151,6 +151,7 @@ Request (JSON on stdin of `python tools/skyguard/run.py neutral pre-tool --root 
 | `cwd` | the call's working directory, **raw** (do not normalise) |
 | `mcp_tool`, `mcp_args` | for `mcp`: the tool's full name and its arguments as JSON object text (`""` means none) |
 | `tool_name`, `session_id`, `agent` | optional strings; `agent` may not be `claude` or `codex` (those agents have their own entry) |
+| `execution_cwd_known` | optional, `true` by default; only with `kind: "shell"`. Send `false` when you cannot tell which folder the command runs in (a running task's own shell, or a host whose tool may or may not honour its own working-directory argument). The engine then refuses any change it cannot place |
 
 Unknown fields and a repeated key are refused, at every nesting level. A request that cannot be understood is
 answered with a deny whose reason starts `GUARD INERT`: that is a refusal, not a decision. A tool call you cannot
@@ -161,11 +162,13 @@ What each kind means to the engine:
 
 - `shell`, `write`: judged by the shell and write rules. A save is not judged (the save
   vault keeps every version); ordinary config/script snapshots remain a separate mechanism.
-- `mcp`: judged by the same DevBench rules Claude's MCP hook uses. A call that would crash the game is denied; a
-  DevBench save is not judged (the save vault keeps every version). Name the tool as the three parts `mcp`, `<server>`, `<tool>` joined by a double underscore:
-  the name after the leading `mcp` part must contain `devbench` (ignoring case, hyphens, underscores, dots and spaces) to be judged.
-  A call to any other server is allowed with `status`
-  `partial` and the context `NOT JUDGED: only a DevBench MCP server is guarded; WARN AND ALLOW`; treat it as you treat `other`.
+- `mcp`: judged by the same MCP rules Claude's MCP hook uses. Name the tool as the three parts `mcp`, `<server>`,
+  `<tool>` joined by a double underscore. Judged: a DevBench server, whose name after the leading `mcp` part contains
+  `devbench` (ignoring case, hyphens, underscores, dots and spaces): a call that would crash the game is denied, and a
+  save is not judged (the save vault keeps every version); `install_plugin`, `sort_load_order` and `clean_plugins` on
+  any server (denied); `execute_console_command` and `call_papyrus_function` on any server (the same crash check); and
+  a server named for Outfit Studio or BodySlide (a write into a protected folder is denied). Any other MCP call is
+  allowed with `status` `partial` and the context `NOT JUDGED: no toolkit rule covers this MCP tool; WARN AND ALLOW`; treat it as you treat `other`.
 - `other`: **allowed, and never judged.** The answer carries `status` `partial` and the context
   `NOT JUDGED: this tool kind is not guarded; WARN AND ALLOW`. Show or log that context; do not report the call as checked.
 
@@ -330,9 +333,9 @@ List every gap in the report. These are the ones the toolkit already knows about
 - The neutral entry refuses unknown fields and a repeated key, and answers with the `SKYGUARD-OK` marker | [src: tools/skyguard/neutral.py::unknown field] [src: tools/skyguard/neutral.py::duplicate field]
 - The neutral entry refuses `agent` values `claude` and `codex` | [src: tools/skyguard/neutral.py::must not be claude or codex]
 - The neutral entry allows kind `other` and labels it not judged | [src: tools/skyguard/neutral.py::NOT JUDGED]
-- The neutral entry sends kind `mcp` to the DevBench rules | [src: tools/skyguard/neutral.py::engine.evaluate_mcp]
-- The neutral entry allows an MCP call to any other server and labels it not judged, status `partial` | [src: tools/skyguard/neutral.py::UNJUDGED_MCP = "NOT JUDGED: only a DevBench MCP server is guarded; WARN AND ALLOW"]
-- Only an MCP server whose name contains `devbench`, ignoring case and `-` `_` `.` (`DevBench-vr`, `dev-bench`, `skyrim-devbench`), is judged, so a DevBench server registered under any other name is allowed unjudged; an adapter must map such a server to such a name itself. | [src: tools/skyguard/mcp_rules.py::"devbench" in re.sub(]
+- The neutral entry sends kind `mcp` to the MCP rules | [src: tools/skyguard/neutral.py::engine.evaluate_mcp]
+- The neutral entry allows an MCP call to any other server and labels it not judged, status `partial` | [src: tools/skyguard/neutral.py::UNJUDGED_MCP = "NOT JUDGED: no toolkit rule covers this MCP tool; WARN AND ALLOW"]
+- A DevBench server is recognized only when its name contains `devbench`, ignoring case and `-` `_` `.` (`DevBench-vr`, `dev-bench`, `skyrim-devbench`), so a DevBench server registered under any other name is allowed unjudged; an adapter must map such a server to such a name itself. | [src: tools/skyguard/mcp_rules.py::"devbench" in re.sub(]
 - The MCP judge reads every string in a DevBench call, whatever the tool, for a refused console command (`smp reset`); a `replay` of a stored recording runs lines that are not in the call, so they are not judged; a DevBench save is not judged since 4.1 (the save vault keeps every version) | [src: tools/skyguard/mcp_rules.py::for s in _strings(args):]
 - Ops that take a backup are exactly `update`, `delete` and `move_from` | [src: tools/skyguard/engine.py::_BACKUP_OPS = ("update", "delete", "move_from")]
 - The engine's own telemetry role for the neutral entry is `neutral-pre-tool` | [src: tools/skyguard/neutral.py::TELEMETRY_ROLE = "neutral-pre-tool"]

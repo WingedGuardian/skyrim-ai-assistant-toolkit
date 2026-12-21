@@ -31,6 +31,7 @@ GOOD = [
     req(kind="other", paths=[], tool_name="web_fetch"),
     req(kind="mcp", paths=[], mcp_tool="mcp__x__y", mcp_args="{}"),
     req(ops=["add"]),
+    req(kind="shell", paths=[], command="echo hi", execution_cwd_known=False),
 ]
 
 BAD = {  # row -> (request text, fragment the refusal must name)
@@ -51,6 +52,9 @@ BAD = {  # row -> (request text, fragment the refusal must name)
     "ops-length": (req(ops=["add", "add"]), "ops must be parallel"),
     "bad-op": (req(ops=["rewrite"]), "ops must be parallel"),
     "command-not-string": (req(kind="shell", paths=[], command=7), "command must be a string"),
+    "cwd-known-not-bool": (req(kind="shell", paths=[], command="x", execution_cwd_known="no"),
+                           "execution_cwd_known must be true or false"),
+    "cwd-unknown-on-write": (req(execution_cwd_known=False), "execution_cwd_known is only for kind shell"),
     # Fix round 1
     "float-version": (req(v=1.0), "v must be 1"),
     "duplicate-paths": (_BASE + '"kind":"write","paths":["/x/a.esp"],"paths":["/x/b.txt"]}', "duplicate field"),
@@ -295,3 +299,16 @@ def test_the_engine_still_parses_on_python_3_8():
     import ast
     src = (REPO / "tools" / "skyguard" / "neutral.py").read_text(encoding="utf-8")
     ast.parse(src, feature_version=(3, 8))
+
+
+def test_a_change_in_an_unknown_folder_is_refused_and_a_placed_one_is_judged(tmp_path):
+    """A shell whose folder the adapter cannot tell: the engine refuses any change it cannot place."""
+    roots = _roots(tmp_path)
+    _, v = neutral.handle(req(kind="shell", paths=[], command="rm -rf Data", cwd=tmp_path.as_posix(),
+                              execution_cwd_known=False), str(tmp_path), roots, Audit(str(tmp_path)))
+    assert v.decision == "deny" and v.code == "engine.INERT_EXECUTION_CWD"
+    # A refusal of one call the guard could not place, not a guard failure: it names no other host and says what to do.
+    assert not v.reason.startswith("GUARD INERT") and "Codex" not in v.reason and "absolute path" in v.reason
+    _, v = neutral.handle(req(kind="shell", paths=[], command="git status", cwd=tmp_path.as_posix(),
+                              execution_cwd_known=False), str(tmp_path), roots, Audit(str(tmp_path)))
+    assert v.decision == "allow"

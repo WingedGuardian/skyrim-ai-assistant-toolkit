@@ -13,6 +13,7 @@ Rules under test, from the plan:
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
@@ -756,6 +757,102 @@ def update_rerun(game, tmp_path, stubs=(), hide=""):
     stubdir = stub_bin(tmp_path, **{s: "echo stub" for s in stubs})
     return run_setup(game, shim_path=True, args=("--agent", "auto", "--guarded-update-python", sys.executable),
                      env_overrides={"PATH": path_with(stubdir, BIN), "FAKE_WHICH_MISSING": hide})
+
+
+def test_explicit_antigravity_setup_installs_its_hook_and_guarded_update_keeps_it(game_dir, tmp_path):
+    hooks = game_dir / ".agents/hooks.json"
+    hooks.write_text(json.dumps({"mine": {"Stop": []}}), encoding="utf-8")
+    codex = (game_dir / ".codex/hooks.json").read_bytes()
+    args = ("--agent", "antigravity")
+    result = run_setup(game_dir, args=args)
+    assert result.returncode == 0, result.stdout + result.stderr
+    saved = hooks.read_bytes()
+    definition = json.loads(saved)
+    assert definition["mine"] == {"Stop": []}
+    matcher = definition["skyrim-toolkit-guard"]["PreToolUse"][0]["matcher"]
+    assert "write_file" in matcher and "edit_file" in matcher
+    assert (game_dir / RECORD).read_text().split() == ["antigravity"]
+    assert configured(game_dir, "AGENTS.md") and not configured(game_dir, "CLAUDE.md")
+    assert (game_dir / ".codex/hooks.json").read_bytes() == codex
+    assert run_setup(game_dir, args=args).returncode == 0
+    assert hooks.read_bytes() == saved
+    result = update_rerun(game_dir, tmp_path, stubs=("agy", "claude", "opencode"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "-> configuring: antigravity (toolkit update)" in result.stdout
+    assert hooks.read_bytes() == saved
+    assert (game_dir / RECORD).read_text().split() == ["antigravity"]
+    assert not configured(game_dir, "CLAUDE.md")
+    assert (game_dir / ".codex/hooks.json").read_bytes() == codex
+
+
+def test_a_guarded_update_refreshes_a_hand_registered_antigravity_hook(game_dir, tmp_path):
+    # 4.5.x had no Antigravity target: its docs said to set up `generic`, then run install.py --apply by hand.
+    assert run_setup(game_dir, args=("--agent", "generic")).returncode == 0
+    spec = importlib.util.spec_from_file_location("ag_install", game_dir / "tools/adapters/antigravity/install.py")
+    installer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(installer)
+    entry = installer.entry(installer.interpreter(sys.executable),
+                            installer.interpreter(str(game_dir / installer.ADAPTER)))
+    entry["PreToolUse"][0]["matcher"] = "^(run_command|manage_task|write_to_file|replace_file_content|" \
+                                        "multi_replace_file_content)$"
+    hooks = game_dir / ".agents/hooks.json"
+    hooks.parent.mkdir(exist_ok=True)
+    hooks.write_text(json.dumps({installer.ENTRY: entry}), encoding="utf-8")
+    result = update_rerun(game_dir, tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    matcher = json.loads(hooks.read_bytes())[installer.ENTRY]["PreToolUse"][0]["matcher"]
+    assert matcher == installer.matcher(installer.TOOLS)
+    assert (game_dir / RECORD).read_text().split() == ["generic", "antigravity"]
+    # A hand entry that runs another folder's adapter (a moved install) is reported and kept; the update goes on.
+    entry["PreToolUse"][0]["hooks"][0]["command"] = installer.interpreter(sys.executable) + " -B C:/Moved/adapter.py"
+    hooks.write_text(json.dumps({installer.ENTRY: entry}), encoding="utf-8")
+    (game_dir / RECORD).write_text("generic\n")
+    before = hooks.read_bytes()
+    result = update_rerun(game_dir, tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "left unchanged" in result.stdout + result.stderr
+    assert "WARNING: Antigravity" in result.stdout.split("Agents in this folder:")[-1], "said in the final summary"
+    assert hooks.read_bytes() == before and (game_dir / RECORD).read_text().split() == ["generic"]
+
+
+def test_a_hand_registered_hook_is_recorded_only_where_the_portable_instructions_are_configured(game_dir, tmp_path):
+    # Recording antigravity makes later updates run its full setup, which needs AGENTS.md configured; a Claude Code
+    # install leaves AGENTS.md unfilled, so its hand-registered hook is refreshed but not recorded.
+    assert run_setup(game_dir, args=("--agent", "claude")).returncode == 0
+    spec = importlib.util.spec_from_file_location("ag_install", game_dir / "tools/adapters/antigravity/install.py")
+    installer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(installer)
+    entry = installer.entry(installer.interpreter(sys.executable),
+                            installer.interpreter(str(game_dir / installer.ADAPTER)))
+    entry["PreToolUse"][0]["matcher"] = "^(run_command)$"
+    hooks = game_dir / ".agents/hooks.json"
+    hooks.parent.mkdir(exist_ok=True)
+    hooks.write_text(json.dumps({installer.ENTRY: entry}), encoding="utf-8")
+    result = update_rerun(game_dir, tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert json.loads(hooks.read_bytes())[installer.ENTRY]["PreToolUse"][0]["matcher"] == installer.matcher(installer.TOOLS)
+    assert (game_dir / RECORD).read_text().split() == ["claude"]
+
+
+def test_antigravity_setup_refuses_invalid_hooks_without_recording_the_agent(game_dir):
+    hooks = game_dir / ".agents/hooks.json"
+    hooks.write_bytes(b"{invalid")
+    result = run_setup(game_dir, args=("--agent", "antigravity"))
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Antigravity hook registration could not be verified" in result.stdout
+    assert hooks.read_bytes() == b"{invalid"
+    assert not (game_dir / RECORD).exists()
+
+
+def test_setup_auto_and_all_leave_antigravity_unconfigured(game_dir, tmp_path):
+    result = plain_auto(game_dir, tmp_path, stubs=("agy", "opencode"), hide="claude codex")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (game_dir / RECORD).read_text().split() == ["opencode"]
+    assert not (game_dir / ".agents/hooks.json").exists()
+    result = run_setup(game_dir, args=("--agent", "all"))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "antigravity" not in (game_dir / RECORD).read_text().split()
+    assert not (game_dir / ".agents/hooks.json").exists()
 
 
 def _applied_upgrade(game):

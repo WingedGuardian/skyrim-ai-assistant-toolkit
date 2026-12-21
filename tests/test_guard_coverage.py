@@ -202,7 +202,7 @@ def test_mutation_uncovered_route_relabelled_guarded():
 
 def test_mutation_summary_count_wrong():
     settings, text = load()
-    mutated = text.replace("- guarded: 10", "- guarded: 11")
+    mutated = re.sub(r"^- guarded: (\d+)$", lambda m: "- guarded: %d" % (int(m.group(1)) + 1), text, flags=re.M)
     assert mutated != text
     assert _has(check(settings, mutated), "SUMMARY-COUNT")
 
@@ -221,3 +221,26 @@ def test_substring_search_would_have_been_wrong():
     `NotebookEdit`, and the measured hook did not fire for it."""
     assert re.search("Edit|Write", "NotebookEdit") is not None
     assert not fires("Edit|Write", "NotebookEdit")     # why NotebookEdit needs its own entry in the matcher
+
+
+def test_antigravity_rows_match_the_tools_its_hook_is_registered_for():
+    """A guarded or partial Antigravity route whose tool the installer's matcher leaves out would be unguarded while
+    the table says otherwise; an uncovered one the matcher names would be wrongly labelled."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ag_install_cov", REPO / "tools/adapters/antigravity/install.py")
+    install = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(install)
+    _settings, text = load()
+    rows = [r for r in tables(text)["Routes"][1:] if len(r) == 7 and r[1] == "antigravity"]
+    assert rows, "no Antigravity rows"
+    named = set()
+    for rid, _agent, _route, tools, status, _guard, _notes in rows:
+        names = [t for t in tick(tools) if t != "-"]
+        named.update(names)
+        for n in names:
+            if status in SEEN:
+                assert n in install.TOOLS, "%s names %s as %s but the hook is not registered for it" % (rid, n, status)
+            if status in UNSEEN:
+                assert n not in install.TOOLS, "%s names %s as %s but the hook is registered for it" % (rid, n, status)
+    assert set(install.TOOLS) - named <= {"write_to_file", "replace_file_content", "multi_replace_file_content"}, \
+        "a registered tool no Antigravity row lists"

@@ -127,8 +127,11 @@ def test_a_failed_apply_exits_1(tmp_path, monkeypatch, verified):
     assert out["recovery_verified"] is verified
 
 
-def test_setup_keeps_reviewed_files_recoverable_after_a_candidate_canary_fails(game_dir, monkeypatch):
-    setup = run_setup(game_dir)
+# With Antigravity, the candidate's setup refreshes the workspace hook (a changed timeout here) and the rollback's setup,
+# run from the restored toolkit, writes the installed registration back: the hook file is outside the update journal.
+@pytest.mark.parametrize("antigravity", [False, True], ids=["plain", "antigravity"])
+def test_guarded_update_restores_reviewed_files_after_validation_fails(game_dir, monkeypatch, antigravity):
+    setup = run_setup(game_dir, args=("--agent", "antigravity") if antigravity else ())
     assert setup.returncode == 0, setup.stdout + setup.stderr
     (game_dir / "BUILD-INFO").write_bytes(b"commit=" + b"d" * 40 + b"\nversion=4.2.0\nbuilt-from=git archive\n")
     devcontainer = upgrade_render.DEVCONTAINER
@@ -137,9 +140,17 @@ def test_setup_keeps_reviewed_files_recoverable_after_a_candidate_canary_fails(g
     original_hook = (game_dir / hook).read_bytes()
     original_canary = (game_dir / update_check.CANARY).read_bytes()
     names = (devcontainer, hook, update_check.CANARY, ".claude/settings.json", ".codex/hooks.json")
+    if antigravity:
+        antigravity_hook = game_dir / ".agents/hooks.json"
+        original_registration = antigravity_hook.read_bytes()
+        installer = "tools/adapters/antigravity/install.py"
+        names = (*names, installer)
     previous = {name: (REPO / name).read_bytes() for name in names}
     candidate = {**previous, hook: previous[hook] + b"\n# Reviewed candidate hook\n",
                  update_check.CANARY: b"# Candidate canary\n"}
+    if antigravity:
+        candidate[installer] = previous[installer].replace(b"TIMEOUT_S = 40", b"TIMEOUT_S = 45")
+        assert candidate[installer] != previous[installer]
     github = GitHub(body=zip_of("4.3.0", files=candidate))
     github.previous = zip_of("4.2.0", commit="d" * 40, files=previous)
     status, stage = harness(game_dir, "update-stage", http=github, monkeypatch=monkeypatch)
@@ -155,7 +166,13 @@ def test_setup_keeps_reviewed_files_recoverable_after_a_candidate_canary_fails(g
     def runner(argv, cwd, timeout):
         if argv[1] == "setup.sh":
             steps.append("setup")
-            return run_setup(cwd, args=argv[2:])
+            result = run_setup(cwd, args=argv[2:])
+            if antigravity and len(steps) == 1:
+                refreshed = json.loads(antigravity_hook.read_bytes())["skyrim-toolkit-guard"]["PreToolUse"][0]
+                assert refreshed["hooks"][0]["timeout"] == 45, result.stdout + result.stderr
+            elif antigravity:
+                assert antigravity_hook.read_bytes() == original_registration, result.stdout + result.stderr
+            return result
         if Path(argv[2]) == game_dir / update_check.CANARY:
             steps.append("candidate canary")
             assert b"{{DEVCONTAINER_MODS_MOUNT}}" not in (game_dir / devcontainer).read_bytes()
@@ -173,6 +190,9 @@ def test_setup_keeps_reviewed_files_recoverable_after_a_candidate_canary_fails(g
                              monkeypatch=monkeypatch)
     assert status == 1 and result.get("recovery_verified") is True, result
     assert steps == ["setup", "candidate canary", "setup", "restored canary"]
+    if antigravity:
+        assert antigravity_hook.read_bytes() == original_registration
+        assert (game_dir / installer).read_bytes() == previous[installer]
 
 
 def test_stage_reviews_the_release_and_changes_nothing_installed(tmp_path, monkeypatch):

@@ -20,7 +20,7 @@ Address Library for your game.
 
 Newer versions are expected to work; the table records what was tested, not a ceiling.
 
-## Register it for your agent (this folder only)
+## Register it for your agent
 
 Point the agent at the server executable inside your installed mod (with Mod Organizer, the file in the
 mod's own folder, because the agent runs outside MO2's virtual Data folder).
@@ -38,8 +38,11 @@ mod's own folder, because the agent runs outside MO2's virtual Data folder).
   startup_timeout_sec = 30
   tool_timeout_sec = 120
   ```
-- **OpenCode, Antigravity:** register the same executable as a local (stdio) MCP server in that agent's own MCP
-  settings, under the name `skylink_vr`. This page does not give their exact config yet.
+- **OpenCode:** register the executable as a local stdio server under `skylink_vr` in OpenCode's MCP settings.
+- **Antigravity:** the CLI documents global `~/.gemini/config/mcp_config.json` and plugin `plugins/<name>/mcp_config.json`.
+  In the chosen configuration's `mcpServers`, a stdio entry uses `"skylink_vr": {"command": "<server executable>", "args": []}`.
+  A workspace plugin, `.agents/plugins/<name>/` with `plugin.json` and `mcp_config.json`, also loads. Its server is
+  then named `<plugin>_<server key>`. Live SkyLink connectivity on this host is not verified.
 
 The name `skylink_vr` is used for the SE/AE build too: the deny names below are built from it, so keep it.
 
@@ -61,8 +64,11 @@ check the names your version lists before relying on the list.
 - Codex: in its `[mcp_servers.skylink_vr]` table,
   `disabled_tools = ["save_game", "load_save", "load_most_recent_save", "take_snapshot"]`
   (`codex mcp get skylink_vr` lists them).
-- OpenCode, Antigravity: not covered here yet; use that agent's own setting for disabling a single MCP tool, if it
-  has one, and confirm the four tools no longer appear in its tool list.
+- OpenCode: if your host provides per-tool settings, use them and confirm all four tools are absent from its tool list.
+- Antigravity: the toolkit's guard sees MCP calls made through `call_mcp_tool` (every call measured so far), but like
+  the other agents it does not judge save tools.
+  Per-tool filtering in the host is not verified: check that the running client exposes only the operations you
+  intend to use before authorizing a live session.
 
 ## Using it with the toolkit
 

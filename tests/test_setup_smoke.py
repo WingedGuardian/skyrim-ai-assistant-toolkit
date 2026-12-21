@@ -12,7 +12,7 @@ import pytest
 
 from conftest import BASH, REPO
 
-VALUES = ["claude", "codex", "all", "both", "auto", "generic", "opencode"]
+VALUES = ["claude", "codex", "all", "both", "auto", "generic", "opencode", "antigravity"]
 
 
 def _job():
@@ -47,7 +47,7 @@ def _run(tmp_path, value):
                           capture_output=True, text=True, timeout=600)
 
 
-@pytest.mark.parametrize("value", ["claude", "generic", "opencode"])
+@pytest.mark.parametrize("value", ["claude", "generic", "opencode", "antigravity"])
 def test_the_smoke_script_passes_on_the_real_setup(tmp_path, value):
     r = _run(tmp_path, value)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
@@ -63,7 +63,7 @@ def test_the_smoke_script_fails_when_setup_ignores_the_agent(tmp_path):
                                                               ".pytest_cache"))
     s = repo / "setup.sh"
     text = s.read_text(encoding="utf-8")
-    anchor = 'DO_CLAUDE=""; DO_CODEX=""; DO_PORTABLE=""; DO_OPENCODE=""\n'
+    anchor = 'DO_CLAUDE=""; DO_CODEX=""; DO_PORTABLE=""; DO_OPENCODE=""; DO_ANTIGRAVITY=""\n'
     assert text.count(anchor) == 1
     s.write_text(text.replace(anchor, anchor + 'AGENT_SEL=all\n'), encoding="utf-8", newline="\n")
     r = subprocess.run([BASH, str(repo / "scripts" / "setup-smoke.sh"), "claude", str(tmp_path / "w")],

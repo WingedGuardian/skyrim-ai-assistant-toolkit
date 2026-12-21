@@ -8495,7 +8495,7 @@ _T7 = [
     ("setup.sh", '    if [ -n "$CODEX_WIN" ] && which codex >/dev/null 2>&1; then', "    if false; then",
      _T7S + "test_auto_configures_the_agents_found_on_path[codex-only]", "t7-auto-detects-codex"),
     # an unselected agent's files are kept as extracted
-    ("setup.sh", '    *) DOC_ON="${DO_CODEX}${DO_PORTABLE}${DO_OPENCODE}" ;;', "    *) DOC_ON=1 ;;",
+    ("setup.sh", '    *) DOC_ON="${DO_CODEX}${DO_PORTABLE}${DO_OPENCODE}${DO_ANTIGRAVITY}" ;;', "    *) DOC_ON=1 ;;",
      _T7S + "test_each_value_configures_exactly_its_agents[claude]", "t7-agents-md-only-for-codex"),
     ("setup.sh", '    CLAUDE.md) DOC_ON="$DO_CLAUDE" ;;', "    CLAUDE.md) DOC_ON=1 ;;",
      _T7S + "test_each_value_configures_exactly_its_agents[codex]", "t7-claude-md-only-for-claude"),
@@ -10824,8 +10824,8 @@ MUTATIONS += [
                  '        "$GAME_ROOT_WIN/.codex/hooks/skyguard-entry.ps1"; then',
                  "tests/test_setup_smoke.py::test_the_linux_legs_pass[all]",
                  id="setup-native-python-encoding-target"),
-    pytest.param("scripts/setup-smoke.sh", 'case "$AGENT" in claude|codex|all|both|auto|generic|opencode)',
-                 'case "$AGENT" in claude|codex|all|both|auto|generic)',
+    pytest.param("scripts/setup-smoke.sh", 'case "$AGENT" in claude|codex|all|both|auto|generic|opencode|antigravity)',
+                 'case "$AGENT" in claude|codex|all|both|auto|generic|antigravity)',
                  "tests/test_setup_smoke.py::test_the_smoke_script_passes_on_the_real_setup[opencode]",
                  id="setup-smoke-opencode-accepted"),
     pytest.param("tests/test_skyguard_codes.py",
@@ -13582,8 +13582,11 @@ MUTATIONS += [pytest.param(path, anchor, replacement, "tests/test_setup_agent.py
     ("setup.sh", '        && [ -n "$(ls -A "$GAME_DIR/.modding-agent-harness/upgrades" 2>/dev/null)" ]; then',
      "        ; then",
      "test_setup_by_hand_on_an_older_install_never_updated_still_follows_path", "journal-required"),
-    ("setup.sh", 'THIS_RUN="${DO_CLAUDE:+claude} ${DO_CODEX:+codex} ${DO_PORTABLE:+generic} ${DO_OPENCODE:+opencode}"\n',
-     'THIS_RUN="${DO_CLAUDE:+claude} ${DO_CODEX:+codex} ${DO_PORTABLE:+generic} ${DO_OPENCODE:+opencode}"\n'
+    ("setup.sh",
+     'THIS_RUN="${DO_CLAUDE:+claude} ${DO_CODEX:+codex} ${DO_PORTABLE:+generic} '
+     '${DO_OPENCODE:+opencode} ${ANTIGRAVITY_READY:+antigravity}"\n',
+     'THIS_RUN="${DO_CLAUDE:+claude} ${DO_CODEX:+codex} ${DO_PORTABLE:+generic} '
+     '${DO_OPENCODE:+opencode} ${ANTIGRAVITY_READY:+antigravity}"\n'
      '[ "$UPDATE_AGENTS_FROM" = "read from an install set up before 4.4.1" ] && THIS_RUN=""\n',
      "test_only_the_first_setup_by_hand_after_a_4_3_0_update_guesses", "guess-recorded"),
     ("setup.sh", '[ "$AGENT_ARG" = "auto" ] && [ -z "$UPDATE_AGENTS_FROM" ] && THIS_RUN="$AGENTS_FOUND"',
@@ -14060,3 +14063,112 @@ _CODEHAIR = [
      _VT + "test_papyrus.py::CompiledVersusSource::test_an_undecompilable_script_is_compared_through_its_assembly"),
 ]
 MUTATIONS += [pytest.param(f, find, rep, test, id="codehair-" + i) for i, f, find, rep, test in _CODEHAIR]
+
+# Antigravity MCP calls (#83): every call reaches PreToolUse as the call_mcp_tool dispatcher; each clause has a twin.
+_AG = "tools/adapters/antigravity/"
+_TAG = "tests/test_antigravity.py::"
+MUTATIONS += [pytest.param(_AG + path, find, replace, _TAG + test, id="antigravity-mcp-" + name)
+              for path, find, replace, test, name in [
+    ("adapter.py", "    if tool == MCP_TOOL:\n", "    if False:\n",
+     "test_an_mcp_plugin_install_is_refused_with_the_rule_reason", "dispatcher-unmapped"),
+    ("adapter.py",
+     '        if not all(isinstance(part, str) and part.strip() == part != "" for part in (server, name)):\n',
+     "        if False:\n", "test_malformed_mcp_dispatcher_calls_are_refused[no-server]", "names-unchecked"),
+    ("adapter.py", 'isinstance(part, str) and part.strip() == part != "" for part', 'isinstance(part, str) and part != "" for part',
+     "test_malformed_mcp_dispatcher_calls_are_refused[padded-tool]", "padded-name-accepted"),
+    ("adapter.py", '        if "__" in name:\n', "        if False:\n",
+     "test_malformed_mcp_dispatcher_calls_are_refused[double-underscore-tool]", "split-name-accepted"),
+    ("adapter.py", "    if any(key not in READ_KEYS and _folded(key) in map(_folded, READ_KEYS) for key in args):\n",
+     "    if False:\n", "test_a_key_the_adapter_reads_spelled_another_way_is_refused[mcp-arguments]",
+     "other-spelling-accepted"),
+    ("adapter.py", "    if not all(key.isascii() for key in args):\n", "    if False:\n",
+     "test_a_key_the_adapter_reads_spelled_another_way_is_refused[dotted-i]", "non-ascii-name-accepted"),
+    ("adapter.py", 'isinstance(part, str) and part.strip() == part != "" for part',
+     "isinstance(part, str) and part.strip() == part for part",
+     "test_malformed_mcp_dispatcher_calls_are_refused[empty-server]", "empty-name-accepted"),
+    ("adapter.py", "        if arguments is not None and not isinstance(arguments, dict):\n", "        if False:\n",
+     "test_malformed_mcp_dispatcher_calls_are_refused[text-arguments]", "arguments-unchecked"),
+    ("install.py", '"write_file", "edit_file", "call_mcp_tool")', '"write_file", "edit_file")',
+     "test_install_merges_and_never_overwrites_an_unreadable_file", "dispatcher-not-matched"),
+    ("install.py", 'not isinstance(group.get("matcher"), str)', 'group.get("matcher") != matcher(TOOLS)',
+     "test_install_refreshes_only_its_hook_and_preserves_explicit_disable[4.5.x]", "earlier-matcher-refused"),
+    ("install.py", "            if ENTRY not in read_hooks(hook_file(a.root)):\n", "            if False:\n",
+     "test_install_refresh_updates_only_an_existing_toolkit_entry[no-toolkit-entry-3]", "refresh-adds-entry"),
+]]
+# An update refreshes the Antigravity hook (a rollback's setup writes the installed one back), and a hook registered by
+# hand on 4.5.x, which no setup record names, is refreshed too.
+MUTATIONS += [pytest.param("setup.sh", find, replace, test, id="antigravity-update-" + name)
+              for find, replace, test, name in [
+    ('    ANTIGRAVITY_ACTION="--apply"\n',
+     '    ANTIGRAVITY_ACTION="--apply"\n    [ -z "$GUARDED_UPDATE_PYTHON" ] || ANTIGRAVITY_ACTION="--check"\n',
+     "tests/test_guarded_update_wiring.py::test_guarded_update_restores_reviewed_files_after_validation_fails"
+     "[antigravity]", "check-only"),
+    ('        --root "$PY_ROOT" --refresh || AG_RC=$?\n', '        --root "$PY_ROOT" --check || AG_RC=$?\n',
+     "tests/test_setup_agent.py::test_a_guarded_update_refreshes_a_hand_registered_antigravity_hook",
+     "hand-registered-hook-ignored"),
+    ('    elif [ "$AG_RC" = 4 ]; then\n        SETUP_WARNINGS="$SETUP_WARNINGS',
+     '    elif [ "$AG_RC" = 4 ]; then\n        SETUP_PROBLEMS="$SETUP_PROBLEMS',
+     "tests/test_setup_agent.py::test_a_guarded_update_refreshes_a_hand_registered_antigravity_hook",
+     "hand-registered-refusal-fails-update"),
+    ('        if [ "$AGENTS_DOC_STATE" = "configured" ]; then ANTIGRAVITY_READY=1; fi\n',
+     "        ANTIGRAVITY_READY=1\n",
+     "tests/test_setup_agent.py::test_a_hand_registered_hook_is_recorded_only_where_the_portable_instructions_are_"
+     "configured", "hand-hook-recorded-without-instructions"),
+    ('if [ -n "$SETUP_WARNINGS" ]; then\n    printf', 'if false; then\n    printf',
+     "tests/test_setup_agent.py::test_a_guarded_update_refreshes_a_hand_registered_antigravity_hook",
+     "unchanged-hook-not-said"),
+]]
+# Release review of the Antigravity target (2026-12-20): a run_command Cwd that disagrees with the payload folder, text
+# typed into a task, unmeasured task actions, the hook registration as guard code, a disabled registration, and the
+# update canary's Antigravity leg.
+MUTATIONS += [pytest.param(path, find, replace, test, id="antigravity-review-" + name)
+              for path, find, replace, test, name in [
+    ('tools/adapters/antigravity/adapter.py', '            known = False            # the CLI sends both',
+     '            known = True             # the CLI sends both',
+     'tests/test_antigravity.py::test_a_command_folder_is_unknown_when_its_cwd_and_the_payload_disagree[cwd-differs]', 'foreign-cwd-trusted'),
+    ('tools/adapters/antigravity/adapter.py', '        if tool != "run_command" or not isinstance(args["Cwd"], str):\n',
+     '        if False:\n',
+     'tests/test_antigravity.py::test_a_cwd_on_a_tool_that_takes_none_is_refused[write_file]', 'cwd-on-other-tool-accepted'),
+    ('tools/adapters/antigravity/adapter.py', '        if action not in TASK_ACTIONS:\n',
+     '        if False:\n',
+     'tests/test_antigravity.py::test_a_task_action_not_measured_is_refused[restart]', 'unmeasured-task-action-allowed'),
+    ('tools/adapters/antigravity/adapter.py', 'command=args["Input"], execution_cwd_known=False)',
+     'command=args["Input"])',
+     'tests/test_antigravity.py::test_task_input_runs_in_an_unknown_folder_and_listed_task_actions_remain_other', 'task-input-folder-assumed'),
+    ('tools/skyguard/neutral.py', '                   execution_cwd_known=cwd_known)',
+     '                   execution_cwd_known=True)',
+     'tests/test_skyguard_neutral.py::test_a_change_in_an_unknown_folder_is_refused_and_a_placed_one_is_judged', 'cwd-known-dropped'),
+    ('tools/skyguard/neutral.py', '    if type(cwd_known) is not bool:\n',
+     '    if False:\n',
+     'tests/test_skyguard_neutral.py::test_malformed_requests_are_refused_with_the_reason[cwd-known-not-bool]', 'cwd-known-unchecked'),
+    ('tools/skyguard/self_rules.py', '    if rel == [".agents", "hooks.json"]:',
+     '    if False:',
+     'tests/test_antigravity.py::test_the_hook_registration_is_guard_code', 'hook-file-unprotected'),
+    ('tools/adapters/antigravity/install.py', '            return 5\n        print(',
+     '        print(',
+     'tests/test_antigravity.py::test_a_disabled_registration_does_not_pass_the_check', 'disabled-passes-check'),
+    ('tools/adapters/antigravity/install.py', '            if rc in (0, 5):\n',
+     '            if rc == 0:\n',
+     'tests/test_antigravity.py::test_install_refresh_updates_only_an_existing_toolkit_entry[disabled-5]', 'refresh-disabled-unsaid'),
+    ('tools/skyguard/update_canary.py', ' + opencode_checks(root) + antigravity_checks(root)',
+     ' + opencode_checks(root)',
+     'tests/test_update_canary.py::test_an_antigravity_install_is_checked_and_passes', 'canary-skips-antigravity'),
+    ('tools/skyguard/update_canary.py', '    if decision == "deny" and str(data.get("reason") or "").startswith(INERT):\n        return "inert"\n',
+     '',
+     'tests/test_update_canary.py::test_an_inert_antigravity_refusal_is_not_a_pass', 'canary-accepts-inert'),
+    ('tools/skyguard/update_canary.py', '        data = json.loads(out)\n    except ValueError:\n        return "invalid"',
+     '        data = json.loads(out.strip().splitlines()[-1])\n    except (ValueError, IndexError):\n        return "invalid"',
+     'tests/test_update_canary.py::test_an_antigravity_answer_the_host_would_not_accept_fails[extra-line]', 'canary-reads-last-line'),
+    ('tools/skyguard/update_canary.py', '    if decision not in ("allow", "deny"):\n        return "invalid"\n',
+     '    if str(decision).lower() in ("block", "deny"):\n        decision = "deny"\n',
+     'tests/test_update_canary.py::test_an_antigravity_answer_the_host_would_not_accept_fails[block]', 'canary-loose-decision'),
+    ('tools/adapters/antigravity/adapter.py', 'TASK_ACTIONS = ("send_input", "list", "kill", "status")',
+     'TASK_ACTIONS = ("send_input", "list", "kill")',
+     'tests/test_antigravity.py::test_task_input_runs_in_an_unknown_folder_and_listed_task_actions_remain_other', 'status-action-refused'),
+    ('tools/skyguard/neutral.py', '          "engine.INERT_EXECUTION_CWD": UNKNOWN_FOLDER}',
+     '}',
+     'tests/test_skyguard_neutral.py::test_a_change_in_an_unknown_folder_is_refused_and_a_placed_one_is_judged', 'unknown-folder-says-inert'),
+    ('tools/adapters/antigravity/install.py', '"write_file", "edit_file", "call_mcp_tool")',
+     '"write_file", "edit_file")',
+     'tests/test_guard_coverage.py::test_antigravity_rows_match_the_tools_its_hook_is_registered_for', 'coverage-row-unregistered'),
+]]

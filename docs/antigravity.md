@@ -1,46 +1,87 @@
 # Google Antigravity
 
-Status: **partially supported, unproven live.** The toolkit gives Antigravity what its documentation says it reads,
-and a guard adapter that passes the toolkit's offline conformance checks. No live Antigravity session has run it
-yet, so treat the guard as untested until the canaries below pass on your machine.
+Status: **verified live on Antigravity CLI 1.6.1** (2026-12-19) for the tools marked live below, in a scratch
+install. The IDE/2.0 write tools pass the offline cases only. A hook that fails lets the call run: see below.
 
-| Layer | What Antigravity gets | Source (antigravity.google/docs, read 2026-11-21) |
+| Layer | What Antigravity gets | Source in the CLI's bundled `agy-customizations` docs |
 |---|---|---|
-| Instructions | `AGENTS.md` (always on) and `.agents/rules/antigravity.md` | `/rules`: AGENTS.md, GEMINI.md and `.agents/rules/*.md` are combined |
-| Skills | `.agents/skills/` (the same folders Codex reads) | `/skills` |
-| Guard | `tools/adapters/antigravity/adapter.py` as a PreToolUse hook on `run_command`, `manage_task` (its `send_input`), `write_to_file`, `replace_file_content`, `multi_replace_file_content` | `/hooks` |
-| MCP | your own `.agents/mcp_config.json` (below) | `/mcp` |
+| Instructions | `AGENTS.md` and the always-on `.agents/rules/antigravity.md` sidecar (live: both loaded, and `AGENTS.md` arrived through the start of **Confidence Levels (Mandatory)**) | `rules.md` |
+| Skills | `.agents/skills/` | `skills.md` |
+| Guard | Live: CLI `write_file` and `edit_file`, `run_command`, `manage_task` with `send_input`, and MCP calls through `call_mcp_tool`. A `write_file` made by an `invoke_subagent` child or a `run_workflow` `agent()` was refused too. Offline cases only: IDE/2.0 `write_to_file`, `replace_file_content` and `multi_replace_file_content` | `hooks.md`, live checks and adapter fixtures |
+| MCP | User-level or plugin configuration; measured calls reach the guard as `call_mcp_tool` | `mcp_servers.md` and live checks |
 
 ## Limits that matter
 
-- **24,000 bytes per instruction file.** `AGENTS.md` is longer. Everything that protects your install (the safety
-  rules, saves, file locks) is before the cut, with 1 KB to spare for the paths setup writes in; the working
-  principles and the Codex section are at or after it.
-  The rules file tells Antigravity to read the rest itself, and a repository test keeps the safety sections inside
-  the first 24,000 bytes.
-- **Hook failure behaviour is undocumented.** Antigravity's docs do not say what happens when a hook crashes,
-  prints something unreadable or exceeds its timeout. The adapter answers `{"decision": "deny"}` for every failure
-  it can see, and the hook timeout (40 s) is longer than the adapter's own 25 s deadline. Whether Antigravity
-  honours a deny, and fails closed on a hung hook, is what the live canaries prove.
-- **Unmapped tools are not guarded.** Only the five tools above are checked. `generate_image` writes an image to a
-  place the docs do not name, and a subagent given write tools uses its own calls: neither is checked.
+- **24,000 bytes per instruction file.** Antigravity expands <code>@&#91;label](path)</code> includes and truncates at a line
+  boundary. The `AGENTS.md` template leaves at least 3,000 bytes before the cap at the end of the safety section.
+  The rendered-path test also covers long Mod Organizer 2 paths. Read from **Confidence Levels (Mandatory)**
+  onward directly when needed. Always-on and global rules share the 20,000-token `defaultRulesBudget`.
+  Over-budget rules may appear as path references.
+- **User and workspace hooks fail open.** Measured on CLI 1.6.1: when a hook exits unsuccessfully, cannot start,
+  times out, or prints invalid JSON or an unrecognized decision, the tool call runs and the model gets no warning
+  (5 of 5 cases). The host honors an explicit valid decision. The adapter returns `deny` for engine failures it can
+  report, within its 25-second deadline and the 40-second host timeout. It cannot cover a failure of the hook
+  process itself, such as a missing Python or adapter. Organization-required hooks, host sandbox refusals, and
+  MCP/SDK policy hooks have separate fail-closed contracts.
+- **Hook shell and tool working directory.** Antigravity uses `cmd /c` on Windows and `sh -c` on Unix. The hook
+  starts beside `hooks.json`. A relative path is placed against the payload's `cwd`, else the first workspace path.
+  Only `run_command` has a `Cwd` argument; on any other tool the call is refused. When the payload's `cwd` and a
+  `run_command` `Cwd` differ, which one the CLI runs in is not measured, so the folder is treated as unknown and any
+  change the guard cannot place is refused (use absolute paths). Text typed into a running task (`manage_task`
+  `send_input`) is judged the same way, since earlier input may have moved that shell; a command split across two
+  inputs (`rm -rf ` then `Data`) is still missed. `manage_task` actions other than the four the CLI lists
+  (`send_input`, `list`, `status`, `kill`) are refused. Hook messages use camelCase protojson.
+- **Interactive confirmations.** The host supports `ask` and `force_ask`. This adapter renders engine asks as explicit
+  refusals and shows the reason. The toolkit registers `PreToolUse`. The host also documents `SessionStart`,
+  `PreInvocation`, `PostInvocation`, `PostToolUse`, and `Stop`.
+- **MCP calls.** CLI 1.6.1 sent each MCP call it lazy-loaded through one dispatcher tool, `call_mcp_tool`, with
+  `ServerName`, `ToolName` and `Arguments`. A plugin's server is named `<plugin>_<serverKey>`. The adapter judges
+  the call as `mcp__<ServerName>__<ToolName>`, so the toolkit's MCP rules apply as on other agents. SkyLink's plugin
+  install, load order sort and plugin cleaning are refused on any server. Console tools get the crash-command check.
+  DevBench and Outfit Studio servers are judged by name. Calls to other servers are allowed without a check. A call
+  without a usable server or tool name, or with another spelling or a non-ASCII argument name, is refused. Measured
+  live: a plugin install on a test server was refused and never reached the server, while an echo on the same server
+  ran.
+- **Workflow scripts can write files the guard never sees.** Measured on CLI 1.6.1: a `run_workflow` script that
+  writes with its own file I/O (`open(...).write(...)`) creates the file without a hook call for that write. Only the
+  outer `run_workflow` call reaches the hook, and it carries no path. Tool calls made by a workflow's `agent()` are
+  guarded. The rules sidecar tells the model to change files only through the file tools. The toolkit does not
+  refuse `run_workflow`.
+- **Coverage.** The guard checks the tools in the table. Other tools, including `generate_image` on hosts that
+  expose it, run outside this matcher. Not tested live: the IDE/2.0 write tools, `ask` and `force_ask`,
+  `SessionStart`, and MCP tools a host might expose other than through `call_mcp_tool`. Use
+  `python tools/agent-harness.py update-check` for the manual update check.
 
 ## Set up
 
-1. Run `bash setup.sh --agent generic` (portable instructions and skills).
-2. Dry-run, then register the guard:
-   `python tools/adapters/antigravity/install.py` then `python tools/adapters/antigravity/install.py --apply`.
-   It merges into an existing `.agents/hooks.json` and never overwrites one it cannot read.
-3. Prove it (ADAPTING.md section 7): in a real Antigravity session in your Skyrim folder, ask it to write
-   `Data/Canary.esp` with each write tool, and to run `echo x > Data/Canary.esp`. Each must be refused with the
-   reason shown, and the file must not exist afterwards. Then run the broken-hook canary on a scratch copy.
+1. Run `bash setup.sh --agent antigravity` for the portable instructions and workspace hook. This target is
+   opt-in. It records `antigravity` in the setup journal for future guarded updates.
+   On Windows, paths containing spaces require a short (8.3) name for hook registration.
+2. Use `python tools/adapters/antigravity/install.py` to preview hook registration or add `--check` to verify an
+   existing registration. Setup preserves other hooks and a disabled toolkit entry; a disabled entry is not
+   reported as verified (`--check` exits 5, and setup's summary warns that Antigravity is not guarded). The hook
+   file itself is guard code: an edit to it by the agent's file tools comes with a note, as for Claude Code's
+   settings; it is not refused. It replaces the matcher of the
+   toolkit's own entry when that entry runs this install's adapter, and refuses one that runs another adapter or
+   is not shaped `<python> -B <adapter>`. A toolkit update refreshes the registration. It also refreshes a hook
+   registered by hand with `install.py --apply` on 4.5.x, and reports and leaves alone one of those it cannot
+   update, with a warning in setup's summary. After an update, the update check asks the installed Antigravity hook
+   to refuse a plugin write and allow a harmless write and command, as it does for the other agents; a failure rolls
+   the update back. An update that rolls back to this release or later writes the previous registration back. One that
+   rolls back to 4.5.x keeps the refreshed registration, and 4.5.x's adapter allows the tools it does not know, as
+   before.
+3. After a host update or on another surface, repeat the checks in a disposable scratch install. Confirm explicit
+   refusals on the decoy plugin and allowed operations on ordinary fixtures. Check host failure reporting
+   separately with a benign control. Record the client version, surface and outcomes. See
+   [live verification](../ADAPTING.md#7-required-proof-before-any-claim).
 
 Offline check any time: `python tools/adapter_conformance.py run --adapter-dir tools/adapters/antigravity
 --profile tools/adapters/antigravity/profile.json --cases tools/adapters/antigravity/cases.json`.
 
 ## MCP (optional)
 
-Antigravity reads `.agents/mcp_config.json` in the workspace, `{"mcpServers": {...}}`, with `command`/`args`/`env`
-for a local server and `serverUrl` for an HTTP one. To give it House Carl, copy the server entry `setup` wrote for
-Claude Code or Codex (`docs/housecarl.md`) into that file. DevBench needs no MCP entry: `tools/devbench-cli.sh`
-talks to it over its local REST port.
+The CLI docs list `~/.gemini/config/mcp_config.json` for global entries and `plugins/<name>/mcp_config.json`
+for plugin entries. A stdio entry uses `command`, `args` and optional `env`. Streamable HTTP uses `url` and
+accepts `serverUrl` as a legacy key. The host has no legacy HTTP+SSE transport. In the live checks a workspace
+plugin, `.agents/plugins/<name>/` with its own `plugin.json` and `mcp_config.json`, also loaded. DevBench can use
+`tools/devbench-cli.sh` over local REST, without an MCP entry.

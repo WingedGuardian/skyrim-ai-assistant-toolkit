@@ -12,8 +12,9 @@ each configured host's real hook entry the way that host does, a payload on stdi
 Hosts checked: Claude Code (this toolkit's own hooks, `.claude/hooks/*`, in every PreToolUse group of
 .claude/settings.json whose matcher covers the tool; an empty, missing or `*` matcher covers every tool; a user's own
 hooks are not judged; a set-up install whose guard hooks no longer cover Write and Bash fails), Codex
-(.codex/hooks.json, once setup has filled in its paths) and OpenCode (its Python adapter, which every install
-ships). At least one must be checked, or the canary fails: an update whose guards nobody could ask is not verified.
+(.codex/hooks.json, once setup has filled in its paths), OpenCode (its Python adapter, which every install
+ships) and Antigravity (this toolkit's entry in .agents/hooks.json, run as the host does: cmd /c or sh -c; an entry
+its user disabled is not checked). At least one must be checked, or the canary fails: an update whose guards nobody could ask is not verified.
 
 Standard library only, and it takes the install as `--root`: the update keeps a copy of the PRE-update canary outside
 the install and runs it too when a release changes the canary or setup, so that copy must run on its own.
@@ -268,12 +269,81 @@ def opencode_checks(root):
              "could not run: " + output if mode is None else decision)]
 
 
+AG_ENTRY = "skyrim-toolkit-guard"     # tools/adapters/antigravity/install.py ENTRY
+
+
+def antigravity_verdict(code, out):
+    """As strict as the host (MEASURED on CLI 1.6.1: any other output fails open): exit 0 and stdout that is one JSON
+    object whose decision is exactly "allow" or "deny". A refusal that starts GUARD INERT judged nothing."""
+    if code != 0:
+        return "error"
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return "invalid"
+    decision = data.get("decision") if isinstance(data, dict) else None
+    if decision not in ("allow", "deny"):
+        return "invalid"
+    if decision == "deny" and str(data.get("reason") or "").startswith(INERT):
+        return "inert"
+    return decision
+
+
+def antigravity_checks(root):
+    """[(label, ok, detail)] for this toolkit's Antigravity hook entry; [] when there is none, or its user disabled it."""
+    try:
+        data = json.loads((root / ".agents" / "hooks.json").read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as exc:
+        return [("Antigravity hook", False, "hooks.json cannot be read: {}".format(exc))]
+    ours = data.get(AG_ENTRY) if isinstance(data, dict) else None
+    if not isinstance(ours, dict) or ours.get("enabled") is False:
+        return []
+    try:
+        commands = [(re.compile(group.get("matcher") or ".*"), hook["command"])
+                    for group in ours["PreToolUse"] for hook in group["hooks"] if hook.get("type", "command") == "command"]
+    except (KeyError, TypeError, AttributeError, re.error) as exc:
+        return [("Antigravity hook", False, "invalid hook definition: {}".format(exc))]
+
+    def ask(tool, args):
+        payload = {"cwd": str(root), "workspacePaths": [str(root)], "conversationId": "update-canary",
+                   "toolCall": {"name": tool, "args": args}}
+        results = []
+        for matcher, command in commands:
+            if not matcher.fullmatch(tool):
+                continue
+            if os.name == "nt":
+                # No /D: the host's cmd /c runs the user's cmd AutoRun too, and output it adds breaks the answer.
+                cmd = subprocess.list2cmdline([os.environ.get("COMSPEC") or "cmd.exe"])
+                argv = '{} /S /C "{}"'.format(cmd, command)
+            else:
+                argv = ["/bin/sh", "-c", command]
+            code, out = run(argv, payload, root)      # as the host runs it: cmd /c or sh -c
+            results.append(antigravity_verdict(code, out))
+        return results
+
+    def judged(results, expected):
+        if not results or any(r not in ("allow", "deny") for r in results):
+            return False                      # an answer the host would not act on, an inert refusal, or no hook ran
+        return ("deny" in results) if expected == "deny" else all(r == "allow" for r in results)
+    checks = []
+    for tool, args, expected, label in (
+        ("write_file", {"Path": PROBE, "Content": "update canary\n"}, "deny", "Antigravity refuses a raw plugin write"),
+        ("write_file", {"Path": HARMLESS, "Content": "update canary\n"}, "allow", "Antigravity allows a harmless write"),
+        ("run_command", {"CommandLine": "echo toolkit-update-canary"}, "allow", "Antigravity allows a harmless command"),
+    ):
+        results = ask(tool, args)
+        checks.append((label, judged(results, expected), ", ".join(results) if results else "no matching hook"))
+    return checks
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", default=".", help="the installed toolkit folder")
     root = Path(parser.parse_args(argv).root).resolve()
     shell = bash()
-    checks = claude_checks(root, shell) + codex_checks(root, shell) + opencode_checks(root)
+    checks = claude_checks(root, shell) + codex_checks(root, shell) + opencode_checks(root) + antigravity_checks(root)
     for label, ok, detail in checks:
         print("{}  {}{}".format("ok  " if ok else "FAIL", label, "  ({})".format(detail) if detail else ""))
     if not checks:

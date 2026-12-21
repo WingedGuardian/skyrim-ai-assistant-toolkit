@@ -19,41 +19,94 @@ import sys
 import time
 
 # SLOTS-BEGIN
-# Google Antigravity (antigravity.google/docs/hooks, read 2026-11-21). A PreToolUse hook gets
-# {"toolCall": {"name", "args"}, "workspacePaths": [...], ...} on stdin and answers {"decision": ...} on stdout.
-# NOT MEASURED: the docs show no deny example and do not say what a crash, bad output or a timeout does. The block
-# below is `deny` as the docs' field table defines it; until a live canary (ADAPTING.md section 7) shows Antigravity
-# stopping on it, treat this guard as unproven.
+# PreToolUse uses camelCase protojson. A valid deny is the documented refusal, and CLI 1.6.1 honoured it live.
+# User/workspace hooks fail open on execution or output failure, with no warning to the model (measured). The
+# adapter's explicit error verdict covers only the failures it can report (docs/antigravity.md).
 AGENT_NAME = "antigravity"
 STATIC_BLOCK = ('{"decision": "deny", "reason": "GUARD INERT: the toolkit adapter failed, so it checked nothing."}', 0, "")
-ASK_PREFIX = ("NEEDS YOUR CONFIRMATION -- the toolkit cannot ask through Antigravity, so it refuses instead. Stop, "
+ASK_PREFIX = ("NEEDS YOUR CONFIRMATION -- this adapter uses a refusal for confirmations. Stop, "
               "tell the user what you wanted to run and why; if they agree, they run it themselves. ")
 # Every Antigravity tool that writes a file or runs a command (docs "Supported tools"), by its own name.
-WRITE_TOOLS = ("write_to_file", "replace_file_content", "multi_replace_file_content")
+CLI_WRITE_TOOLS = ("write_file", "edit_file")
+WRITE_TOOLS = ("write_to_file", "replace_file_content", "multi_replace_file_content", *CLI_WRITE_TOOLS)
 SHELL_TOOLS = ("run_command", "manage_task")
+MCP_TOOL = "call_mcp_tool"
+# The argument names this adapter reads. A host that matches names without regard to case or separators could act on
+# another spelling (`path`, `tool_name`) that the adapter never judged, so a second spelling of one is refused. A
+# non-ASCII name is refused outright: Go's JSON decoder also folds the long s to s and the Kelvin sign to k.
+# manage_task actions, as the CLI 1.6.1 binary lists them ("Valid actions: list, kill, status, send_input"). send_input
+# types into a running task; the others start nothing. Any other action is refused rather than allowed unjudged.
+TASK_ACTIONS = ("send_input", "list", "kill", "status")
+READ_KEYS = ("Path", "TargetFile", "Overwrite", "Append", "Action", "Input", "CommandLine", "Cwd",
+             "ServerName", "ToolName", "Arguments")
+
+
+def _folded(key):
+    return re.sub(r"[-_\s]", "", key).casefold() if isinstance(key, str) else key
+
+
+def _same_folder(a, b):
+    """True or False when both folders are absolute; a relative Cwd counts as different (unknown) from the payload."""
+    norm = lambda p: os.path.normcase(os.path.normpath(p.replace("\\", "/")))   # noqa: E731
+    if not (os.path.isabs(a) or a.startswith("/")) or not (os.path.isabs(b) or b.startswith("/")):
+        return False
+    return norm(a) == norm(b)
 
 
 def map_payload(raw):
     d = json.loads(raw.decode("utf-8"))
     call = d["toolCall"]
     tool, args = call["name"], call.get("args") or {}
+    if any(key not in READ_KEYS and _folded(key) in map(_folded, READ_KEYS) for key in args):
+        raise ValueError("a tool argument name appears in another spelling")
+    if not all(key.isascii() for key in args):
+        raise ValueError("a tool argument name is not ASCII")
     workspaces = d.get("workspacePaths") or []
-    cwd = args.get("Cwd") or (workspaces[0] if workspaces and isinstance(workspaces[0], str) else "")
+    top = d.get("cwd") or (workspaces[0] if workspaces and isinstance(workspaces[0], str) else "")
+    cwd, known = top, True
+    if "Cwd" in args and args["Cwd"] not in (None, ""):
+        # Only run_command has a Cwd. On another tool it would move where the guard looks, not where the host acts.
+        if tool != "run_command" or not isinstance(args["Cwd"], str):
+            raise ValueError("Cwd is only read for run_command")
+        if not d.get("cwd"):
+            cwd = args["Cwd"]        # the IDE: no payload cwd, and its run_command runs in Cwd
+        elif _same_folder(args["Cwd"], d["cwd"]) is False:
+            known = False            # the CLI sends both; which one it runs in is not measured, so neither is assumed
     base = {"v": 1, "agent": "antigravity", "event": "pre_tool", "cwd": cwd, "tool_name": tool,
             "session_id": d.get("conversationId") or ""}
+    if not known:
+        base["execution_cwd_known"] = False
     if tool in WRITE_TOOLS:
         # Creating a new file takes no backup; replacing or editing one does.
-        op = "add" if tool == "write_to_file" and args.get("Overwrite") is False else "update"
-        return dict(base, kind="write", paths=[args["TargetFile"]], ops=[op])
+        path = args["Path" if tool in CLI_WRITE_TOOLS else "TargetFile"]
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError("file tool requires a nonempty path")
+        new_file = args.get("Overwrite") is False and (
+            tool == "write_to_file" or (tool == "write_file" and not args.get("Append")))
+        return dict(base, kind="write", paths=[path], ops=["add" if new_file else "update"])
     if tool == "manage_task":
-        # Action send_input types Input into a running task (possibly a shell): judged as a command. Its other
-        # actions (list, status, kill) run nothing new.
-        if args.get("Action") != "send_input":
+        # send_input types Input into a running task (possibly a shell): judged as a command, in an unknown folder,
+        # because earlier input may have moved that shell (cd ..). list, status and kill run nothing new.
+        action = args.get("Action")
+        if action not in TASK_ACTIONS:
+            raise ValueError("manage_task action {!r} is not one the guard knows".format(action))
+        if action != "send_input":
             return dict(base, kind="other")
-        return dict(base, kind="shell", shell=None, command=args["Input"])
+        return dict(base, kind="shell", shell=None, command=args["Input"], execution_cwd_known=False)
     if tool in SHELL_TOOLS:
-        # The docs call it "a Bash command"; on Windows the shell is not documented, so both dialects are tried.
+        # The hook launcher shell is separate from the tool's shell. Let the engine infer the command dialect.
         return dict(base, kind="shell", shell=None, command=args["CommandLine"])
+    if tool == MCP_TOOL:
+        # Every MCP call arrives through this one dispatcher (measured, CLI 1.6.1); a plugin's server is named
+        # <plugin>_<serverKey>. The engine judges by server and tool name, so a call it cannot name is refused.
+        server, name, arguments = args.get("ServerName"), args.get("ToolName"), args.get("Arguments")
+        if not all(isinstance(part, str) and part.strip() == part != "" for part in (server, name)):
+            raise ValueError("call_mcp_tool requires a nonempty ServerName and ToolName without surrounding spaces")
+        if "__" in name:
+            raise ValueError("call_mcp_tool ToolName must not contain __, which the engine splits names on")
+        if arguments is not None and not isinstance(arguments, dict):
+            raise ValueError("call_mcp_tool Arguments must be a JSON object")
+        return dict(base, kind="mcp", mcp_tool="mcp__{}__{}".format(server, name), mcp_args=json.dumps(arguments or {}))
     # UNMAPPED TOOLS ARE NOT GUARDED: anything that reaches this line is sent as kind other, which the engine
     # allows unjudged. Only a tool that neither writes nor runs anything may end up here.
     return dict(base, kind="other")
@@ -70,6 +123,7 @@ def render_allow(context):
     return (json.dumps(out), 0, "")
 
 
+# The host supports ask and force_ask. Preserve this adapter's explicit refusal for engine asks.
 render_ask = None
 # SLOTS-END
 
