@@ -9313,6 +9313,13 @@ _AU = [
     ('tools/shared_claims.py', '            ledger.details(slot)["awaiting_user"] = {"since": stamp(now), "staged": bool(staged), "note": note}\n',
      '            ledger.details(slot)["awaiting_user"] = {"since": stamp(now), "staged": False, "note": note}\n',
      'tests/test_claims_await_user.py::test_a_queued_headless_test_takes_a_slot_whose_holder_only_awaits_the_user', 'await-user-staged-recorded'),
+    ('tools/shared_claims.py', '            ledger.details(slot).pop("rewritten_by_another_tool", None)     # the owner acting restores trust\n',
+     '            pass\n',
+     'tests/test_claims_await_user.py::test_marking_await_user_after_another_tool_rewrote_the_ledger_restores_trust',
+     'await-user-mark-restores-trust'),
+    ('tools/shared_claims.py', '            row.pop("rewritten_by_another_tool", None)     # the owner acting (checked above) restores trust\n',
+     '            pass\n', 'tests/test_play_claims.py::test_binding_play_after_another_tool_rewrote_the_ledger_restores_trust',
+     'await-user-bind-play-restores-trust'),
 ]
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _AU]
 

@@ -242,3 +242,14 @@ def test_a_ticket_behind_another_does_not_take_an_awaiting_slot(L):
     waiting = sc.take_turn("second", alive=live, games=none)
     assert waiting["turn"] is False and "ahead" in waiting["waiting_for"]
     assert sc.Ledger(L).value[CONFIG] == "dev"
+
+
+def test_marking_await_user_after_another_tool_rewrote_the_ledger_restores_trust(L):
+    """The holder marking itself is the holder acting: a queued test may then take the slot."""
+    sc.claim(CONFIG, "dev", "swap", session="dev")
+    value = json.loads(L.read_text(encoding="utf-8"))
+    value["updated"] = "2026-11-15T03:00:00-05:00"
+    L.write_text(json.dumps(value, indent=1), encoding="utf-8")
+    sc.await_user("dev", staged=True)
+    sc.enqueue("probe", "r", ME, "background", alive=live, files=[])
+    assert sc.take_turn("probe", alive=live, games=none)["turn"] is True

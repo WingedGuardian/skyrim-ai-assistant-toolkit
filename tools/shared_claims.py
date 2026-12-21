@@ -578,6 +578,7 @@ def bind_play(owner, game_pid, path=None, now=None) -> list:
             row = ledger.details(slot)
             row.update(kind="play", pid=int(game_pid), pid_start=start, last_activity=stamp(now),
                        reason="play session: " + str(row.get("reason")))
+            row.pop("rewritten_by_another_tool", None)     # the owner acting (checked above) restores trust
         ledger.save(now)
         _log(ledger_file, {"at": stamp(now), "event": "bind-play", "owner": owner, "pid": int(game_pid),
                            "pid_start": start})
@@ -649,6 +650,8 @@ def rebind_turn(owner, pid, path=None, now=None, alive=process_alive) -> list:
                 raise Refused("{!r}'s turn is held by the running process {}; not taking it over".format(
                     owner, details["pid"]))
         for slot, details in rows:
+            # Keeps any rewritten_by_another_tool mark on purpose: a rebind moves the turn to the reconfirmed run's
+            # process; trust comes back only when that owner touches or claims.
             details.update(pid=pid, pid_start=start, last_activity=stamp(now))
         if rows:
             ledger.save(now)
@@ -666,6 +669,8 @@ def mark_restore_pending(owner, state_file, path=None, now=None) -> list:
         ledger = Ledger(ledger_file)
         held = [slot for slot in SLOTS if ledger.value.get(slot) == owner and ledger.details(slot) is not None]
         for slot in held:
+            # Keeps any rewritten_by_another_tool mark on purpose: this only adds an obligation, and a row another
+            # tool may have outdated stays ask-the-owner until the owner touches or claims.
             ledger.details(slot)["restore_pending"] = str(state_file)
             ledger.details(slot)["last_activity"] = stamp(now)
         if held:
@@ -695,6 +700,7 @@ def await_user(owner, staged=False, note=None, path=None, now=None) -> list:
         for slot in held:
             ledger.details(slot)["awaiting_user"] = {"since": stamp(now), "staged": bool(staged), "note": note}
             ledger.details(slot)["last_activity"] = stamp(now)
+            ledger.details(slot).pop("rewritten_by_another_tool", None)     # the owner acting restores trust
         ledger.save(now)
         _log(ledger_file, {"at": stamp(now), "event": "await-user", "owner": owner, "slots": held,
                            "staged": bool(staged), "note": note})
@@ -936,6 +942,7 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
                     # Its own run is not waiting on the user: while it prepares or restores no game runs, and the
                     # mark would let another test in mid-run (review 2026-12-21, C1).
                     ledger.details(slot).pop("awaiting_user", None)
+                    ledger.details(slot).pop("rewritten_by_another_tool", None)     # the owner acting
                     if context:
                         ledger.details(slot)["context"] = context
                 continue
