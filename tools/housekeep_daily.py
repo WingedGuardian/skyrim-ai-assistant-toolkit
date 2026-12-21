@@ -71,21 +71,27 @@ def _number(value):
     return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
 
 
+def _plan_setting(cfg, name):
+    """A plan-budget setting, defaulted: a config built by hand (an older caller or a test) may lack the newer keys."""
+    return cfg.get(name, housekeep.DEFAULTS[name])
+
+
 def plan_budget(cfg, stamp):
     """Minutes for this run's plan. Every unit a cut-off plan finished is cached, but one unit (a large hash, a
     full scan of a big task tree) can need more than the default limit; without more time it would be cut off at
     the same point on every run and no plan would ever be published."""
-    base, cap = cfg["daily_plan_minutes"], cfg["daily_plan_max_minutes"]
+    base, cap = _plan_setting(cfg, "daily_plan_minutes"), _plan_setting(cfg, "daily_plan_max_minutes")
     wanted = _number(stamp.get("next_plan_minutes")) or base
     return max(base, min(cap, wanted))
 
 
 def next_budget(cfg, minutes, *, cut_off, needed_seconds=None):
     if cut_off:
-        return min(cfg["daily_plan_max_minutes"], minutes * 2)
+        return min(_plan_setting(cfg, "daily_plan_max_minutes"), minutes * 2)
     if needed_seconds is not None:
         # Start the next run with what this plan needed plus room, so a slow install does not climb up again daily.
-        return max(cfg["daily_plan_minutes"], min(cfg["daily_plan_max_minutes"], math.ceil(needed_seconds / 60 * 1.5)))
+        return max(_plan_setting(cfg, "daily_plan_minutes"),
+                   min(_plan_setting(cfg, "daily_plan_max_minutes"), math.ceil(needed_seconds / 60 * 1.5)))
     return minutes
 
 
@@ -128,7 +134,7 @@ class PlanningControl:
     def __init__(self, cfg, sha, *, dry=False, minutes=None):
         self.games = [] if dry else cfg.get("pause_while_running", housekeep.DEFAULTS["pause_while_running"])
         if minutes is None:
-            minutes = cfg.get("daily_plan_minutes", housekeep.DEFAULTS["daily_plan_minutes"])
+            minutes = _plan_setting(cfg, "daily_plan_minutes")
         self.minutes = minutes
         self.started = time.monotonic()
         self.deadline = self.started + minutes * 60
@@ -509,10 +515,10 @@ def run(cfg, dry=False, now=None) -> str:
         note = "{} since {}: it stopped during {}; the previous complete plan is kept".format(
             INCOMPLETE, datetime.datetime.fromtimestamp(_number(previous.get("incomplete_since")) or now)
             .strftime("%Y-%m-%d %H:%M"), control.phase_name)
-        if cut_off and minutes >= cfg["daily_plan_max_minutes"] and control.saved == 0:
+        if cut_off and minutes >= _plan_setting(cfg, "daily_plan_max_minutes") and control.saved == 0:
             # At the cap and no unit finished: one unit needs more than the cap, so retrying cannot help.
             note += ("; it cannot finish within daily_plan_max_minutes ({:g}): raise it in "
-                     ".claude/housekeep.json".format(cfg["daily_plan_max_minutes"]))
+                     ".claude/housekeep.json".format(_plan_setting(cfg, "daily_plan_max_minutes")))
         keep_alerts_with_incomplete_plan(cfg, note)
     log(cfg, "{} {} ({:.1f}s, inventory units saved {}, reused {})\nStages: {}\n{}".format(
         stamp, summary, time.monotonic() - started, control.saved, control.reused, control.timing_note(), buf.getvalue()))
