@@ -106,9 +106,10 @@ theirs); Steam is never owned or closed. End a session early with `bash tools/vr
 not loading, then attempts restoration under the same checks. A game that hangs (frozen on a loading
 screen, or after the quit command) makes `stop` refuse with the session kept; take any diagnostics
 first, then `stop --force-hung` ends the owned game only once it is proved hung, saves those readings
-in the session, and restores as usual. Proved means: for 30 s every read-only task queued on its main
+in the session, and restores as usual. Proved means: for 30 s (three minutes while the game reports a
+load), over at least three readings, every read-only task queued on its main
 thread stalls while DevBench names its PID and the frame counters stay put; or nothing listens for
-DevBench and either DevBench never answered this session (a startup timeout) or the game took the quit
+DevBench and either DevBench never answered this session and the startup wait is over, or the game took the quit
 command. It still waits the usual 120 s for an orderly exit first, so allow about three minutes. A caller that wraps `run` must start it fully detached. `off` alone
 undoes the test's changes (keeping other sessions' edits) only once no owned or observed runtime remains; it is safe to repeat after a crash;
 `on`/`launch` remain for staging. Before the user plays, check the result itself (the game

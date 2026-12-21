@@ -101,7 +101,8 @@ frame counter is ADVANCING outside a load (a frozen counter means loading, pause
 health semantics). It never sends the quit command to a game that is loading: it waits up to QUIT_WAIT seconds
 for a quit-safe state, then refuses with the session kept (close the game yourself, then `stop` again). With
 `--force-hung` it ends the owned game instead (after the same QUIT_WAIT), only when that is proved hung (hung_evidence:
-for HUNG_WINDOW seconds DevBench names its PID while every task queued on the main thread stalls and the frame and
+for HUNG_WINDOW seconds (LOADING_HUNG_WINDOW during a load, at least HUNG_MIN_SAMPLES readings) DevBench names its
+PID while every task queued on the main thread stalls and the frame and
 last-task counters stay put; or nothing listens for DevBench and it never answered this session or the game took the
 quit command), with the readings saved in the session first; the same applies when the game took the quit command
 and then did not exit. Take any diagnostics (stack samples, a dump) before running it. After the
@@ -176,6 +177,9 @@ EXIT_WINDOW = 5.0         # ... spanning at least this many seconds, before DevB
 QUIT_WAIT = 120.0         # how long `stop` waits for a quit-safe (advancing, not loading) game
 HUNG_WINDOW = 30.0        # `stop --force-hung`: how long the main thread must stay stalled before the game is ended
 HUNG_SAMPLE_EVERY = 5.0
+HUNG_MIN_SAMPLES = 3         # readings, spanning the whole window: one slow reading must never cover it alone
+LOADING_HUNG_WINDOW = 180.0  # while the game reports a load: a load may block the main thread for a while
+STARTUP_WAIT = 180.0         # `launch` waits this long for DevBench at the main menu
 PROBE_TIMEOUT = 10.0      # DevBench gives up on a main-thread task after 5 s (504); more than that is no answer
 LOADING_LIFECYCLES = ("preLoadGame",)
 IS_WINDOWS = os.name == "nt"
@@ -626,10 +630,13 @@ def hung_evidence(game: dict, port: int, silence_counts: bool) -> dict:
         or the game took the quit command (DevBench went with the shutdown, the process stayed). DevBench going
         silent in mid-run proves nothing: the game may be fine and the port wrong.
     A frozen frame alone is never enough: loading, a pause or the console freeze it, and then the task still runs.
+    At least HUNG_MIN_SAMPLES readings spanning the window are needed; while the game reports a load the window is
+    LOADING_HUNG_WINDOW, because a load can block the main thread for a while and the check's own queued task would
+    otherwise make a long load look like a hang.
     Whether DevBench keeps a 504'd task queued is not measured, so the check fails closed if it does not."""
-    evidence = {"game": dict(game), "probes": [], "samples": [],
+    evidence = {"game": dict(game), "probes": [], "samples": [], "window_s": HUNG_WINDOW,
                 "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
-    deadline = time.monotonic() + HUNG_WINDOW
+    times = []
     while True:
         try:
             alive = process_alive(game["Id"], game["StartTime"])
@@ -641,7 +648,11 @@ def hung_evidence(game: dict, port: int, silence_counts: bool) -> dict:
         health = devbench_health(port)
         evidence["samples"].append(None if health is None else {k: health.get(k) for k in (
             "pid", "frame", "lastTaskFrame", "pendingTasks", "lastLifecycle")})
-        if time.monotonic() >= deadline:
+        times.append(time.monotonic())
+        if health and health.get("lastLifecycle") in LOADING_LIFECYCLES:
+            evidence["window_s"] = LOADING_HUNG_WINDOW
+        evidence["span_s"] = times[-1] - times[0]
+        if len(times) >= HUNG_MIN_SAMPLES and evidence["span_s"] >= evidence["window_s"]:
             break
         time.sleep(HUNG_SAMPLE_EVERY)
     samples, probes = evidence["samples"], evidence["probes"]
@@ -652,8 +663,9 @@ def hung_evidence(game: dict, port: int, silence_counts: bool) -> dict:
         if any(x != "absent" for x in probes):
             return result("DevBench did not answer, but a main-thread task did not show it absent ({})".format(
                 ", ".join(sorted(set(probes)))))
-        return result("" if silence_counts else "nothing listens for DevBench now, but it answered at startup and the "
-                      "game never took the quit command: the game may be running with DevBench elsewhere")
+        return result("" if silence_counts else "nothing listens for DevBench now, but that does not rule out an "
+                      "orderly exit: it answered at startup or the game is still inside its startup window, and the "
+                      "game never took the quit command")
     if any(x is None for x in samples):
         return result("DevBench answered only part of the check")
     if any(x.get("pid") != game["Id"] for x in samples):
@@ -1951,13 +1963,27 @@ def wait_for_room_setup(p, desktop, session, record, st) -> None:
         time.sleep(1)
 
 
+def game_age_s(game: dict) -> float:
+    """Seconds since the game process started (its recorded creation time); 0 when that cannot be read."""
+    try:
+        stamp = re.sub(r"(\.\d{6})\d+", r"\1", str(game["StartTime"])).replace("Z", "+00:00")
+        started = datetime.datetime.fromisoformat(stamp)
+        return (datetime.datetime.now(datetime.timezone.utc) - started).total_seconds()
+    except (KeyError, ValueError, TypeError):
+        return 0.0
+
+
 def end_hung_game(st, skyrim, port) -> None:
     """`stop --force-hung`: end the owned game only when hung_evidence proves it hung. The readings are saved in the
     session BEFORE the process is ended, so they survive whatever happens next."""
     session = st["session"]
     if len(skyrim) != 1:
         raise Refused("--force-hung handles one owned game; {} are running. The session is kept".format(len(skyrim)))
-    silence_counts = not session.get("startup_health") or bool(session.get("exit_response"))
+    # Silence is proof only where no orderly exit was possible: DevBench never answered and the startup wait is over
+    # (#87; a `stop` racing a launch still in progress must not end a game that is merely starting), or the game took
+    # the quit command and DevBench went with the shutdown.
+    silence_counts = ((not session.get("startup_health") and game_age_s(skyrim[0]) > STARTUP_WAIT + 30)
+                      or bool(session.get("exit_response")))
     evidence = hung_evidence(skyrim[0], port, silence_counts)
     st["session"]["forced_stop"] = evidence
     save_state(st)
