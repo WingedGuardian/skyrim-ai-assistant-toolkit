@@ -7,7 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
 
-const { parseTarget, ensureTrailingSep, runtimeTarget, rankChain, verifyLoaded } = require('./skyrim-winner.js');
+const { parseTarget, ensureTrailingSep, runtimeTarget, rankChain, verifyLoaded, unknownOrderIn } = require('./skyrim-winner.js');
 
 test('a bare hex FormID parses', () => {
   assert.deepStrictEqual(parseTarget('0003418E'), { formID: 0x0003418E, plugin: null });
@@ -110,4 +110,31 @@ test('xEdit must load the complete plugin set before any result', () => {
   assert.throws(() => verifyLoaded(['Skyrim.esm', 'Patch.esp'], ['Skyrim.esm']), /different plugin set/);
   assert.throws(() => verifyLoaded(['Skyrim.esm'], ['Skyrim.esm', 'skyrim.esm']), /different plugin set/);
   assert.throws(() => verifyLoaded(['Skyrim.esm'], ['Other.esm']), /different plugin set/);
+});
+
+test('with the VR DLC order unknown, only answers that rest on it are refused', () => {
+  const uncertain = ['Dawnguard.esm', 'HearthFires.esm', 'Dragonborn.esm'];
+  const slots = { uncertain };
+  // Two DLCs, and a later plugin wins: the winner is certain, the printed chain order is not.
+  assert.deepStrictEqual(unknownOrderIn(['Skyrim.esm', 'Dawnguard.esm', 'Dragonborn.esm', 'USSEP.esp'], slots),
+    { winner: false, chain: ['Dawnguard.esm', 'Dragonborn.esm'] });
+  // Two DLCs, and one of them wins: both the winner and the chain are unknown.
+  assert.deepStrictEqual(unknownOrderIn(['Skyrim.esm', 'dawnguard.esm', 'Dragonborn.esm'], slots),
+    { winner: true, chain: ['dawnguard.esm', 'Dragonborn.esm'] });
+  // One DLC: nothing about it depends on the DLC order.
+  assert.deepStrictEqual(unknownOrderIn(['Skyrim.esm', 'Dawnguard.esm'], slots), { winner: false, chain: [] });
+  // Known order: nothing is uncertain.
+  assert.deepStrictEqual(unknownOrderIn(['Skyrim.esm', 'Dawnguard.esm', 'Dragonborn.esm'], { uncertain: [] }),
+    { winner: false, chain: [] });
+});
+
+test('a full FormID in an unknown VR DLC slot is refused, not mapped by a guess', () => {
+  const slots = {
+    full: ['Skyrim.esm', 'Update.esm', 'Dawnguard.esm', 'HearthFires.esm', 'Dragonborn.esm', 'SkyrimVR.esm', 'A.esp'],
+    light: [], lightSupported: false, uncertain: ['Dawnguard.esm', 'HearthFires.esm', 'Dragonborn.esm'],
+  };
+  assert.throws(() => runtimeTarget(0x03000801, slots), /HearthFires.esm:000801|Plugin.esp:LOCALID/);
+  assert.throws(() => runtimeTarget(0x03000801, slots), /SKYRIM_RUNTIME_ORDER/);
+  assert.deepStrictEqual(runtimeTarget(0x05000801, slots), { plugin: 'SkyrimVR.esm', localID: 0x801 });
+  assert.deepStrictEqual(runtimeTarget(0x06000801, slots), { plugin: 'A.esp', localID: 0x801 });
 });

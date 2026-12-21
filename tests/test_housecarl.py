@@ -1325,16 +1325,21 @@ def test_vr_dlc_order_uses_runtime_evidence_in_capture(install, monkeypatch):
                 "Dawnguard.esm", "SkyrimVR.esm", "LateMaster.esp", "Sword.esp"]
     for name in observed[1:6]:
         plugin(data / name, 1, ["Skyrim.esm"])
-    with pytest.raises(Refusal, match="VR DLC order varies"):
-        order.capture(install)
+    # Without evidence the order still resolves; the DLC masters whose engine order is unknown are named.
+    snap = order.capture(install)
+    assert snap.uncertain_dlc == ["Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"]
+    slots, *_ = order.read_order(install)
+    assert slots["uncertain"] == ["Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"]
 
     evidence = Path(install["root"]) / "runtime-order.json"
     evidence.write_text(json.dumps({"edition": "VR", "plugins": observed}), encoding="utf-8")
     install["runtime_order"] = str(evidence)
     assert order.capture(install).names == observed
+    assert order.capture(install).uncertain_dlc == []
     slots, *_ = order.read_order(install)
     assert slots["full"] == observed
     assert slots["light"] == []
+    assert slots["uncertain"] == []
 
     evidence.write_text(json.dumps({"edition": "VR", "plugins": observed[:-1]}), encoding="utf-8")
     with pytest.raises(Refusal, match="active plugin set"):
@@ -1343,6 +1348,39 @@ def test_vr_dlc_order_uses_runtime_evidence_in_capture(install, monkeypatch):
                         encoding="utf-8")
     with pytest.raises(Refusal, match="disagrees with the current profile order"):
         order.capture(install)
+
+
+def test_one_vr_dlc_master_leaves_nothing_uncertain(install, monkeypatch):
+    monkeypatch.delenv("SKYRIM_RUNTIME_ORDER", raising=False)
+    data = Path(install["data_dir"])
+    install["edition"] = "VR"
+    for name in ("Update.esm", "Dawnguard.esm", "SkyrimVR.esm"):
+        plugin(data / name, 1, ["Skyrim.esm"])
+    assert order.capture(install).uncertain_dlc == []
+
+
+def _vr_with_all_dlc(install, monkeypatch):
+    monkeypatch.delenv("SKYRIM_RUNTIME_ORDER", raising=False)
+    data = Path(install["data_dir"])
+    install["edition"] = "VR"
+    for name in ("Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm", "SkyrimVR.esm"):
+        plugin(data / name, 1, ["Skyrim.esm"])
+
+
+def test_reads_on_vr_without_runtime_order_say_the_dlc_order_is_unknown(install, monkeypatch):
+    _vr_with_all_dlc(install, monkeypatch)
+    obj = asyncio.run(gateway.Gateway(install).call("toolkit_housecarl_status", {}))
+    limits = " ".join(obj["context"]["limits"])
+    assert "Dawnguard.esm, HearthFires.esm, Dragonborn.esm" in limits
+    assert "SKYRIM_RUNTIME_ORDER" in limits
+
+
+def test_writes_on_vr_without_runtime_order_are_refused_before_any_work(install, monkeypatch):
+    _vr_with_all_dlc(install, monkeypatch)
+    monkeypatch.setattr(gateway, "Backend", lambda *_a: pytest.fail("a write reached the backend"))
+    with pytest.raises(Refusal, match="SKYRIM_RUNTIME_ORDER"):
+        asyncio.run(gateway.Gateway(install).call("housecarl_create_plugin", {"patch": "New.esp"}))
+    assert not (Path(install["state_dir"]) / "transactions").exists()
 
 
 @pytest.mark.parametrize("edition", ["SE", "AE"])

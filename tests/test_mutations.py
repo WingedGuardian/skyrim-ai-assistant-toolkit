@@ -394,6 +394,27 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
     ),
     pytest.param(
         "tools/housecarl_integration/gateway.py",
+        '                if getattr(snap, "uncertain_dlc", None):',
+        '                if False:',
+        "tests/test_housecarl.py::test_writes_on_vr_without_runtime_order_are_refused_before_any_work",
+        id="housecarl-vr-write-without-dlc-order",
+    ),
+    pytest.param(
+        "tools/housecarl_integration/runtime.py",
+        '    if getattr(snapshot, "uncertain_dlc", None):',
+        '    if False:',
+        "tests/test_housecarl.py::test_reads_on_vr_without_runtime_order_say_the_dlc_order_is_unknown",
+        id="housecarl-vr-read-hides-dlc-order",
+    ),
+    pytest.param(
+        "tools/housecarl_integration/order.py",
+        "        if len(uncertain) < 2:",
+        "        if len(uncertain) < 1:",
+        "tests/test_housecarl.py::test_one_vr_dlc_master_leaves_nothing_uncertain",
+        id="housecarl-vr-one-dlc-called-uncertain",
+    ),
+    pytest.param(
+        "tools/housecarl_integration/gateway.py",
         '    if written["flags"] != required["flags"] or not {m.casefold() for m in required["masters"]} <= {',
         '    if False and not {m.casefold() for m in required["masters"]} <= {',
         "tests/test_housecarl.py::test_an_edit_that_changes_the_header_is_never_published",
@@ -921,6 +942,20 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
         "    return dir;",
         "tests/test_repo_invariants.py::test_npm_test_actually_runs_tests",
         id="game-path-trailing-separator-dropped",
+    ),
+    pytest.param(
+        "tools/skyrim-winner.js",
+        "    if (among.length < 2) return { winner: false, chain: [] };",
+        "    if (among.length < 1) return { winner: false, chain: [] };",
+        "tests/test_repo_invariants.py::test_npm_test_actually_runs_tests",
+        id="winner-one-dlc-called-uncertain",
+    ),
+    pytest.param(
+        "tools/skyrim-winner.js",
+        "    if (!light && (slots.uncertain || []).some(name => name.toLowerCase() === plugin.toLowerCase())) {",
+        "    if (false) {",
+        "tests/test_repo_invariants.py::test_npm_test_actually_runs_tests",
+        id="winner-unknown-dlc-slot-guessed",
     ),
 
     # --- papyrus-triage -----------------------------------------------------
