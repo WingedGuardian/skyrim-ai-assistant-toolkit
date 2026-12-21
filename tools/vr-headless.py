@@ -101,7 +101,7 @@ frame counter is ADVANCING outside a load (a frozen counter means loading, pause
 health semantics). It never sends the quit command to a game that is loading: it waits up to QUIT_WAIT seconds
 for a quit-safe state, then refuses with the session kept (close the game yourself, then `stop` again). With
 `--force-hung` it ends the owned game instead (after the same QUIT_WAIT), only when that is proved hung (hung_evidence:
-for HUNG_WINDOW seconds (LOADING_HUNG_WINDOW during a load, at least HUNG_MIN_SAMPLES readings) DevBench names its
+for HUNG_WINDOW seconds (at least HUNG_MIN_SAMPLES readings) DevBench names its
 PID while every task queued on the main thread stalls and the frame and
 last-task counters stay put; or nothing listens for DevBench and it never answered this session or the game took the
 quit command), with the readings saved in the session first; the same applies when the game took the quit command
@@ -175,10 +175,12 @@ SEEN_EVERY_S = 30
 EXIT_MISSES = 3           # consecutive process reads without the owned game ...
 EXIT_WINDOW = 5.0         # ... spanning at least this many seconds, before DevBench and the handle are asked
 QUIT_WAIT = 120.0         # how long `stop` waits for a quit-safe (advancing, not loading) game
-HUNG_WINDOW = 30.0        # `stop --force-hung`: how long the main thread must stay stalled before the game is ended
+# `stop --force-hung`: how long the main thread must stay stalled before the game is ended. Three minutes, because a
+# load blocks the main thread for a while and the check's own queued task then looks like a waiting task; a door or
+# cell load reports no lifecycle event, so the window cannot be chosen by lifecycle (re-review 2026-12-21).
+HUNG_WINDOW = 180.0
 HUNG_SAMPLE_EVERY = 5.0
 HUNG_MIN_SAMPLES = 3         # readings, spanning the whole window: one slow reading must never cover it alone
-LOADING_HUNG_WINDOW = 180.0  # while the game reports a load: a load may block the main thread for a while
 STARTUP_WAIT = 180.0         # `launch` waits this long for DevBench at the main menu
 PROBE_TIMEOUT = 10.0      # DevBench gives up on a main-thread task after 5 s (504); more than that is no answer
 LOADING_LIFECYCLES = ("preLoadGame",)
@@ -630,9 +632,8 @@ def hung_evidence(game: dict, port: int, silence_counts: bool) -> dict:
         or the game took the quit command (DevBench went with the shutdown, the process stayed). DevBench going
         silent in mid-run proves nothing: the game may be fine and the port wrong.
     A frozen frame alone is never enough: loading, a pause or the console freeze it, and then the task still runs.
-    At least HUNG_MIN_SAMPLES readings spanning the window are needed; while the game reports a load the window is
-    LOADING_HUNG_WINDOW, because a load can block the main thread for a while and the check's own queued task would
-    otherwise make a long load look like a hang.
+    At least HUNG_MIN_SAMPLES readings spanning the whole window are needed. The window is long (HUNG_WINDOW) because
+    a load can block the main thread for a while, and the check's own queued task would then make it look hung.
     Whether DevBench keeps a 504'd task queued is not measured, so the check fails closed if it does not."""
     evidence = {"game": dict(game), "probes": [], "samples": [], "window_s": HUNG_WINDOW,
                 "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
@@ -649,8 +650,6 @@ def hung_evidence(game: dict, port: int, silence_counts: bool) -> dict:
         evidence["samples"].append(None if health is None else {k: health.get(k) for k in (
             "pid", "frame", "lastTaskFrame", "pendingTasks", "lastLifecycle")})
         times.append(time.monotonic())
-        if health and health.get("lastLifecycle") in LOADING_LIFECYCLES:
-            evidence["window_s"] = LOADING_HUNG_WINDOW
         evidence["span_s"] = times[-1] - times[0]
         if len(times) >= HUNG_MIN_SAMPLES and evidence["span_s"] >= evidence["window_s"]:
             break
@@ -663,6 +662,7 @@ def hung_evidence(game: dict, port: int, silence_counts: bool) -> dict:
         if any(x != "absent" for x in probes):
             return result("DevBench did not answer, but a main-thread task did not show it absent ({})".format(
                 ", ".join(sorted(set(probes)))))
+        evidence["basis"] = "no DevBench"              # not a measured stall: no orderly exit is possible
         return result("" if silence_counts else "nothing listens for DevBench now, but that does not rule out an "
                       "orderly exit: it answered at startup or the game is still inside its startup window, and the "
                       "game never took the quit command")
@@ -678,6 +678,7 @@ def hung_evidence(game: dict, port: int, silence_counts: bool) -> dict:
         return result("the frame or last-task counter kept changing")
     if not (samples[-1].get("pendingTasks") or 0) >= 1:
         return result("no task is waiting on the main thread")
+    evidence["basis"] = "stalled main thread"
     return result("")
 
 
