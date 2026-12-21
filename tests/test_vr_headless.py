@@ -1310,7 +1310,7 @@ def test_force_hung_needs_three_readings_across_the_whole_window_even_when_readi
     real = world.devbench_probe
 
     def slow(port):
-        world.clock.now += 40                           # a probe that takes longer than the whole window
+        world.clock.now += mod.HUNG_WINDOW + 20         # a probe that takes longer than the whole window
         return real(port)
     mod.devbench_probe = slow
     assert mod.main(["stop", "--force-hung"]) == 0
@@ -1327,13 +1327,21 @@ def test_force_hung_waits_the_longer_window_while_the_game_reports_a_load(tree, 
     refused_force(tree, world, capsys, "kept changing")
 
 
+def test_force_hung_waits_the_long_window_for_a_door_load_that_reports_no_lifecycle(tree, world, capsys):
+    """Re-review: a door or cell load sends no lifecycle event; one that recovers within three minutes is no hang."""
+    launch_session(tree, world)
+    hang(world)                                         # lifecycle stays dataLoaded, as through a door
+    world.events.append((world.clock.now + mod_quit_wait(tree) + 90, lambda: world.health.update(frame=4100)))
+    refused_force(tree, world, capsys, "kept changing")
+
+
 def test_force_hung_ends_a_game_stuck_loading_for_the_whole_long_window(tree, world):
     launch_session(tree, world)
     hang(world)
     world.lifecycle = "preLoadGame"
     mod = tree["mod"]
     assert mod.main(["stop", "--force-hung"]) == 0
-    assert closed_state(tree)["session"]["forced_stop"]["span_s"] >= mod.LOADING_HUNG_WINDOW
+    assert closed_state(tree)["session"]["forced_stop"]["span_s"] >= mod.HUNG_WINDOW
 
 
 def test_force_hung_does_not_end_a_game_still_inside_its_startup_window_on_silence(tree, world, capsys):
