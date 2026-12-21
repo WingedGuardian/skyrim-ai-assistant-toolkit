@@ -122,6 +122,7 @@ DEFAULTS = {
     "daily_enabled": True,
     "daily_every_hours": 20,          # at most one run per this many hours
     "daily_plan_minutes": 10,         # separate limit for the background inventory and plan
+    "daily_plan_max_minutes": 80,     # a plan cut off at its limit gets double the time next run, up to this
     "daily_minutes": 10,              # time box: no new action starts after this; the rest waits for the next run
     "pause_while_running": ["SkyrimVR.exe", "SkyrimSE.exe", "vrserver.exe", "vrcompositor.exe"],
     "min_bytes": 1048576,             # recreatable / link candidates below this are not worth a hash
@@ -164,6 +165,9 @@ def load_config(path: Path | None) -> dict:
     minutes = cfg["daily_plan_minutes"]
     if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or not math.isfinite(minutes) or minutes <= 0:
         raise ValueError("daily_plan_minutes must be finite and positive")
+    cap = cfg["daily_plan_max_minutes"]
+    if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap) or cap < minutes:
+        raise ValueError("daily_plan_max_minutes must be a finite number no smaller than daily_plan_minutes")
     days = cfg["superseded_after_days"]
     if isinstance(days, bool) or not isinstance(days, (int, float)) or not math.isfinite(days) or days < 0:
         raise ValueError("superseded_after_days must be a finite nonnegative number")

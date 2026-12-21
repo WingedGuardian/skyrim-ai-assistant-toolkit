@@ -6,6 +6,8 @@
   Builds use committed source and a pinned vcpkg registry revision. CI reports native build failures.
 - Housekeep gives daily planning its own time budget and resumes completed directory and hash work on later runs.
   A budget or game-start pause keeps the previous complete plan. Apply verifies the current files and game status.
+  A plan cut off by its budget is retried about an hour later with twice the time, up to `daily_plan_max_minutes`,
+  and the session note says the plan is incomplete instead of letting earlier alerts expire.
 - skyrim-winner and House Carl share the active runtime plugin order. Full and light runtime FormIDs resolve through
   their respective slot tables. On Skyrim VR the engine order of Dawnguard, HearthFires and Dragonborn varies between
   installations: without `SKYRIM_RUNTIME_ORDER`, an answer that depends on their relative order is refused, House

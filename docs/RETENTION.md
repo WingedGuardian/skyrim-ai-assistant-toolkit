@@ -297,6 +297,10 @@ during inventory and hashing. At the limit or on game start, it keeps the previo
 reference inventory and hash work for the next attempt. A completed directory listing can be reused when its
 directory identity and timestamps are unchanged. These are hints for planning. Apply checks the current files
 and does not use the resume cache. A filesystem call that is already blocked can delay a cooperative stop.
+A plan cut off at its limit is tried again about an hour later with twice the time, up to
+`daily_plan_max_minutes` (80), because one large hash or task tree can need more than the default. After a
+complete plan, the next one starts with the time this one needed plus half. While the plan is incomplete, the
+session note keeps the last alerts and says so; at the cap it tells you to raise the limit.
 
 After a complete plan, the apply pass has a separate `daily_minutes` limit (10). It checks the game before
 applying or starting a new recycle batch. An in-progress operation can finish and a verified archive may retain its

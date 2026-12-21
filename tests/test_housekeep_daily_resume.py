@@ -430,3 +430,97 @@ def test_game_started_between_recheck_and_link_defers_the_write(daily, monkeypat
     result = h.apply({"actions": [item]}, cfg, summary=True,
                      pause=lambda *, force=False: "game started" if force and checked else "")
     assert checked and result == {"gib": 0, "failed": 0, "deferred": 1, "paused": "game started"}
+
+
+def _plan_taking(clock, minutes):
+    """A plan whose work takes `minutes` of the planning budget, checked at its end like real work is."""
+    def plan(c):
+        clock.tick += minutes * 60
+        h.planning_checkpoint()
+        return dict(plan_doc(), actions=[])
+    return plan
+
+
+def test_a_plan_cut_off_by_the_time_limit_gets_double_the_time_next_run(daily, monkeypatch):
+    cfg, clock = daily
+    monkeypatch.setattr(h, "plan", _plan_taking(clock, 15))
+    assert "planning time limit reached" in hd.run(cfg)
+    stamp = json.loads(hd.f(cfg, "STAMP").read_text())
+    assert stamp["plan_minutes"] == 10 and stamp["next_plan_minutes"] == 20
+    clock.now += 3600
+    assert "today's run planned" in hd.run(cfg)
+
+
+def test_the_planning_budget_doubles_only_up_to_its_cap(daily, monkeypatch):
+    cfg, clock = daily
+    monkeypatch.setattr(h, "plan", _plan_taking(clock, 1000))
+    budgets = []
+    for _ in range(5):
+        hd.run(cfg)
+        budgets.append(json.loads(hd.f(cfg, "STAMP").read_text())["plan_minutes"])
+        clock.now += 3600
+    assert budgets == [10, 20, 40, 80, 80]
+    assert cfg["daily_plan_max_minutes"] == 80
+    assert json.loads(hd.f(cfg, "STAMP").read_text())["next_plan_minutes"] == 80
+
+
+def test_a_lowered_cap_wins_over_a_larger_saved_budget(daily, monkeypatch):
+    cfg, clock = daily
+    stamp = hd.f(cfg, "STAMP")
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(json.dumps({"finished": 0, "outcome": "paused", "next_plan_minutes": 80}), encoding="utf-8")
+    cfg["daily_plan_max_minutes"] = 40
+    monkeypatch.setattr(h, "plan", _plan_taking(clock, 1000))
+    hd.run(cfg)
+    assert json.loads(stamp.read_text())["plan_minutes"] == 40
+
+
+def test_a_completed_plan_sets_the_next_budget_from_the_time_it_needed(daily, monkeypatch):
+    cfg, clock = daily
+    monkeypatch.setattr(h, "plan", _plan_taking(clock, 15))
+    hd.run(cfg)
+    clock.now += 3600
+    hd.run(cfg)
+    assert json.loads(hd.f(cfg, "STAMP").read_text())["next_plan_minutes"] == 23  # 15 min needed, with room
+    monkeypatch.setattr(h, "plan", _plan_taking(clock, 1))
+    clock.now += cfg["daily_every_hours"] * 3600
+    hd.run(cfg)
+    assert json.loads(hd.f(cfg, "STAMP").read_text())["next_plan_minutes"] == cfg["daily_plan_minutes"]
+
+
+def test_a_deferred_run_is_due_again_after_an_hour_and_a_completed_one_after_a_day(daily, monkeypatch):
+    cfg, clock = daily
+    monkeypatch.setattr(h, "plan", _plan_taking(clock, 15))
+    hd.run(cfg)
+    assert "ran" in hd.due(cfg, clock.now + 3599)
+    assert hd.due(cfg, clock.now + 3600) == ""
+    clock.now += 3600
+    hd.run(cfg)
+    assert "ran" in hd.due(cfg, clock.now + 3600)
+
+
+def test_a_deferred_plan_keeps_earlier_alerts_visible_and_says_it_is_incomplete(daily, monkeypatch):
+    cfg, clock = daily
+    alerts = hd.f(cfg, "ALERTS")
+    alerts.parent.mkdir(parents=True, exist_ok=True)
+    alerts.write_text("pinned (.housekeep-keep) 9.0 GiB: big\n", encoding="utf-8")
+    os.utime(alerts, (0, 0))
+    monkeypatch.setattr(h, "plan", _plan_taking(clock, 1000))
+    hd.run(cfg)
+    hd.run(cfg)
+    lines = alerts.read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "pinned (.housekeep-keep) 9.0 GiB: big"
+    assert len(lines) == 2 and lines[1].startswith("housekeep plan incomplete")
+    assert alerts.stat().st_mtime > 0
+    monkeypatch.setattr(h, "plan", _plan_taking(clock, 1))
+    hd.run(cfg)
+    assert "plan incomplete" not in alerts.read_text(encoding="utf-8")
+
+
+def test_a_plan_that_cannot_finish_at_the_cap_says_so(daily, monkeypatch):
+    cfg, clock = daily
+    monkeypatch.setattr(h, "plan", _plan_taking(clock, 1000))
+    for _ in range(4):
+        hd.run(cfg)
+    note = hd.f(cfg, "ALERTS").read_text(encoding="utf-8")
+    assert "cannot finish within daily_plan_max_minutes (80)" in note
