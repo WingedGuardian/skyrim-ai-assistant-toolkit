@@ -13,8 +13,8 @@ trigger: always_on
   (`bash setup.sh --agent antigravity`). On CLI 1.6.1 it judged file writes and edits, shell commands, task input
   and MCP calls, and refused protected writes made by subagents and workflow agents. If the hook itself fails, the
   host runs the call and does not tell you. A refusal that says GUARD INERT means nothing was checked: tell the user.
-- Change files only with your file-writing and editing tools or a shell command. Never write files from a `run_workflow`
-  script's own code: the guard does not see those writes.
+- `run_workflow` (`Script` and on-disk `ScriptPath`) is translated to bash-quoted `python -c` for the guard's AST checks;
+  still prefer file tools for writes because runtime-computed Python filenames are not resolved by literal AST checks.
 - No hook tells you when a newer toolkit release is out. At the start of a session run
   `python tools/agent-harness.py update-check` (it asks GitHub at most once a day); if it prints `"update_available": true`,
   tell the user once in that session and offer the update (skill `toolkit-update`, in `.agents/skills/`).
