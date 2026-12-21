@@ -9,6 +9,7 @@
     bash tools/vr-headless.sh on --owner NAME [--park]   # stage with an existing queue turn
     bash tools/vr-headless.sh launch --desktop background|current --owner NAME
     bash tools/vr-headless.sh stop             # orderly exit of the owned game, its helpers, then `off`
+    bash tools/vr-headless.sh stop --force-hung   # the same, but END the owned game once it is proved hung
     bash tools/vr-headless.sh off              # back to normal VR (undoes this tool's changes, keeps other sessions'
                                                # edits); safe to repeat, safe after a crash
     bash tools/vr-headless.sh emu on|off --owner NAME   # the fetched official SkyrimVR Devkit driver
@@ -98,7 +99,11 @@ see it; either one resets the count. A failed process read is "unknown", never "
 How `stop` exits the game: only an owned, identity-verified game, and only when DevBench names its PID and the
 frame counter is ADVANCING outside a load (a frozen counter means loading, paused or a console -- DevBench's
 health semantics). It never sends the quit command to a game that is loading: it waits up to QUIT_WAIT seconds
-for a quit-safe state, then refuses with the session kept (close the game yourself, then `stop` again). After the
+for a quit-safe state, then refuses with the session kept (close the game yourself, then `stop` again). With
+`--force-hung` it ends the owned game instead, only when that is proved hung (hung_evidence: for HUNG_WINDOW seconds
+DevBench names its PID while a task queued on the main thread never runs and the frame and last-task counters stay
+put, or DevBench never answers at all), with the readings saved in the session first; the same applies when the game
+took the quit command and then did not exit. Take any diagnostics (stack samples, a dump) before running it. After the
 game exits (same robust test), the owned SteamVR helpers are terminated (creation time re-checked on the opened
 handle), then `off` runs. Only one `stop` at a time (a finish.lock beside the state file).
 
@@ -139,6 +144,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import socket
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -166,6 +173,9 @@ SEEN_EVERY_S = 30
 EXIT_MISSES = 3           # consecutive process reads without the owned game ...
 EXIT_WINDOW = 5.0         # ... spanning at least this many seconds, before DevBench and the handle are asked
 QUIT_WAIT = 120.0         # how long `stop` waits for a quit-safe (advancing, not loading) game
+HUNG_WINDOW = 30.0        # `stop --force-hung`: how long the main thread must stay stalled before the game is ended
+HUNG_SAMPLE_EVERY = 5.0
+PROBE_TIMEOUT = 10.0      # DevBench gives up on a main-thread task after 5 s (504); more than that is no answer
 LOADING_LIFECYCLES = ("preLoadGame",)
 IS_WINDOWS = os.name == "nt"
 
@@ -530,6 +540,29 @@ def devbench_quit(port: int):
         return json.load(r)
 
 
+def devbench_probe(port: int) -> str:
+    """Queue one read-only task on the game's main thread: "ran", "stalled" (DevBench answered 504, or nothing came
+    back in time), "absent" (nothing listening) or "error". `ping` cannot be the probe: DevBench answers it from its
+    own server thread, so it returns even while the main thread is frozen."""
+    request = urllib.request.Request("http://127.0.0.1:{}/api/tool/inspect".format(port),
+                                     data=json.dumps({"kind": "state"}).encode(),
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=PROBE_TIMEOUT) as r:
+            json.load(r)
+        return "ran"
+    except urllib.error.HTTPError as e:
+        return "stalled" if e.code == 504 else "error"
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, ConnectionRefusedError):
+            return "absent"
+        return "stalled" if isinstance(e.reason, (socket.timeout, TimeoutError)) else "error"
+    except (socket.timeout, TimeoutError):
+        return "stalled"
+    except (OSError, ValueError):
+        return "error"
+
+
 def still_alive(game: dict, port: int) -> bool:
     """Second opinions after the process list stopped showing the game: DevBench, then the process handle."""
     health = devbench_health(port)
@@ -581,6 +614,48 @@ def wait_until_exited(games, port: int, deadline=None, tick=None) -> bool:
             tick()
         time.sleep(1)
     return True
+
+
+def hung_evidence(game: dict, port: int) -> dict:
+    """Whether the owned game is provably hung, with the readings that show it. Proved only when, for HUNG_WINDOW
+    seconds, either DevBench never answers at all and a main-thread task cannot even be queued (it never started:
+    #87), or DevBench names this PID throughout while a task queued here waits on the main thread and neither the
+    frame counter nor the last-task frame moves. A frozen frame alone is not enough: loading, a pause or the console
+    freeze it too, and then the queued task still runs."""
+    evidence = {"game": dict(game), "probe": devbench_probe(port), "samples": [],
+                "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+    deadline = time.monotonic() + HUNG_WINDOW
+    while True:
+        try:
+            alive = process_alive(game["Id"], game["StartTime"])
+        except ProcessReadError as e:                   # unknown is never evidence either way
+            return dict(evidence, proved=False, why="the game's process could not be read ({})".format(e))
+        if not alive:
+            return dict(evidence, proved=False, exited=True, why="the game exited by itself during the check")
+        health = devbench_health(port)
+        evidence["samples"].append(None if health is None else {k: health.get(k) for k in (
+            "pid", "frame", "lastTaskFrame", "pendingTasks", "lastLifecycle")})
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(HUNG_SAMPLE_EVERY)
+    samples, probe = evidence["samples"], evidence["probe"]
+    if all(x is None for x in samples):
+        proved = probe == "absent"
+        why = "" if proved else "DevBench did not answer, but a main-thread task did not show it absent ({})".format(probe)
+        return dict(evidence, proved=proved, why=why)
+    if any(x is None for x in samples):
+        return dict(evidence, proved=False, why="DevBench answered only part of the check")
+    if any(x["pid"] != game["Id"] for x in samples):
+        return dict(evidence, proved=False, why="DevBench answered for another process")
+    if probe == "ran":
+        return dict(evidence, proved=False, why="the game's main thread still runs tasks (a pause, menu or load)")
+    if probe != "stalled":
+        return dict(evidence, proved=False, why="the main-thread task did not show a stalled main thread ({})".format(probe))
+    if len({(x["frame"], x["lastTaskFrame"]) for x in samples}) != 1:
+        return dict(evidence, proved=False, why="the frame or last-task counter kept changing")
+    if not (samples[-1].get("pendingTasks") or 0) >= 1:
+        return dict(evidence, proved=False, why="no task is waiting on the main thread")
+    return dict(evidence, proved=True, why="")
 
 
 def quit_safe(pid: int, port: int) -> bool:
@@ -1865,8 +1940,28 @@ def wait_for_room_setup(p, desktop, session, record, st) -> None:
         time.sleep(1)
 
 
-def stop_owned(st) -> dict:
-    """Exit the owned game in order, then the owned SteamVR helpers. Steam and its helpers are never touched."""
+def end_hung_game(st, skyrim, port) -> None:
+    """`stop --force-hung`: end the owned game only when hung_evidence proves it hung. The readings are saved in the
+    session BEFORE the process is ended, so they survive whatever happens next."""
+    evidence = hung_evidence(skyrim[0], port)
+    st["session"]["forced_stop"] = evidence
+    save_state(st)
+    if evidence.get("exited"):
+        ended = wait_until_exited(skyrim, port, deadline=time.monotonic() + 60)   # nothing was ended: the usual test
+    elif not evidence["proved"]:
+        raise Refused("--force-hung: the game is not provably hung ({}); nothing was ended and the session is kept"
+                      .format(evidence["why"]))
+    else:
+        for g in skyrim:
+            terminate_verified(g["Id"], g["StartTime"])
+        ended = wait_until_exited(skyrim, port, deadline=time.monotonic() + 60)
+    if not ended:
+        raise Refused("the game has not exited; the session is kept and no live file was restored")
+
+
+def stop_owned(st, force_hung=False) -> dict:
+    """Exit the owned game in order, then the owned SteamVR helpers. Steam and its helpers are never touched.
+    `force_hung` ends the owned game instead when an orderly exit is impossible and it is provably hung."""
     session = st["session"]
     if session.get("ownership_version") != 1:
         raise Refused("this legacy session has no launch ownership proof; close its processes yourself, then `off`")
@@ -1890,16 +1985,24 @@ def stop_owned(st) -> dict:
                 session["exit_response"] = devbench_quit(port)
                 save_state(st)
                 if not wait_until_exited(skyrim, port, deadline=time.monotonic() + 90):
+                    if force_hung:
+                        end_hung_game(st, skyrim, port)
+                        break
                     raise Refused("the owned game has not exited after the quit command; the session is kept and no "
-                                  "live file was restored")
+                                  "live file was restored. If it is hung, `stop --force-hung` ends it once that is "
+                                  "proved")
                 note_game_seen(st.get("since"))     # an exit waited for: the game ran until now
                 break
             if watch.gone():
                 break                                           # it exited by itself while we waited
             if time.monotonic() > deadline:
+                if force_hung:
+                    end_hung_game(st, skyrim, port)
+                    break
                 raise Refused("the owned game is running but not ready for an orderly exit (loading, paused, or "
-                              "DevBench not answering for its PID); nothing was sent and the session is kept. Close "
-                              "the game yourself, then run `stop` again")
+                              "DevBench not answering for its PID); nothing was sent and the session is kept. If it "
+                              "is hung, `stop --force-hung` ends it once that is proved; otherwise close the game "
+                              "yourself, then run `stop` again")
             time.sleep(1)                                       # paced: DevBench may answer at once, or not at all
     elif games and not wait_until_exited(games, port, deadline=time.monotonic() + 60):
         raise Refused("the owned SKSE loader is still running; the session is kept")
@@ -1966,11 +2069,11 @@ class _FinishLock:
         os.remove(str(self.path))          # created by this run, above
 
 
-def cmd_stop() -> int:
+def cmd_stop(force_hung=False) -> int:
     with _FinishLock():
         st = load_state()
         if st and st.get("session", {}).get("processes"):
-            print("stopped: {}".format(json.dumps(stop_owned(st))))
+            print("stopped: {}".format(json.dumps(stop_owned(st, force_hung=force_hung))))
         return cmd_off()
 
 
@@ -2093,7 +2196,7 @@ def cmd_status() -> int:
 
 USAGE = ("usage: vr-headless {status | run --desktop background|current [--park] [--emu] [--owner NAME] "
          "[--queue [--hold] [--approved-at T] [--reason R] [--queue-timeout MIN] [--test-file PATH ...] [--game-file PATH ...]] | on [--park] | "
-         "launch --desktop background|current [--owner NAME] | stop | off [--skyrimnet-db restore|keep] | emu on|off}")
+         "launch --desktop background|current [--owner NAME] | stop [--force-hung] | off [--skyrimnet-db restore|keep] | emu on|off}")
 
 
 def main(argv) -> int:
@@ -2114,8 +2217,8 @@ def main(argv) -> int:
             return cmd_off()
         if len(args) == 3 and args[:2] == ["off", "--skyrimnet-db"] and args[2] in ("restore", "keep"):
             return cmd_off(args[2])
-        if args == ["stop"]:
-            return cmd_stop()
+        if args in (["stop"], ["stop", "--force-hung"]):
+            return cmd_stop(force_hung=len(args) == 2)
         if args[0] == "emu" and len(args) == 2:
             return cmd_emu(args[1])
         queue = None
