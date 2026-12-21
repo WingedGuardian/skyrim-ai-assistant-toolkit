@@ -1302,6 +1302,50 @@ def test_force_hung_ends_a_game_that_hangs_after_taking_the_quit_command(tree, w
     assert snapshot(tree) == before
 
 
+def test_force_hung_needs_three_readings_across_the_whole_window_even_when_readings_are_slow(tree, world):
+    """Review I1 (install port): one slow reading must not cover the window alone."""
+    launch_session(tree, world)
+    hang(world)
+    mod = tree["mod"]
+    real = world.devbench_probe
+
+    def slow(port):
+        world.clock.now += 40                           # a probe that takes longer than the whole window
+        return real(port)
+    mod.devbench_probe = slow
+    assert mod.main(["stop", "--force-hung"]) == 0
+    forced = closed_state(tree)["session"]["forced_stop"]
+    assert len(forced["samples"]) >= mod.HUNG_MIN_SAMPLES and forced["span_s"] >= mod.HUNG_WINDOW
+
+
+def test_force_hung_waits_the_longer_window_while_the_game_reports_a_load(tree, world, capsys):
+    """Review I2: a load may block the main thread for a while; one that recovers within three minutes is no hang."""
+    launch_session(tree, world)
+    hang(world)
+    world.lifecycle = "preLoadGame"
+    world.events.append((world.clock.now + mod_quit_wait(tree) + 90, lambda: world.health.update(frame=4100)))
+    refused_force(tree, world, capsys, "kept changing")
+
+
+def test_force_hung_ends_a_game_stuck_loading_for_the_whole_long_window(tree, world):
+    launch_session(tree, world)
+    hang(world)
+    world.lifecycle = "preLoadGame"
+    mod = tree["mod"]
+    assert mod.main(["stop", "--force-hung"]) == 0
+    assert closed_state(tree)["session"]["forced_stop"]["span_s"] >= mod.LOADING_HUNG_WINDOW
+
+
+def test_force_hung_does_not_end_a_game_still_inside_its_startup_window_on_silence(tree, world, capsys):
+    """Review M1 (install port): no startup health yet may just mean the game is still starting."""
+    mod = tree["mod"]
+    without_devbench(world, mod)
+    assert mod.main(["run", "--desktop", "background"]) == 2
+    capsys.readouterr()
+    mod.game_age_s = lambda game: 30.0
+    refused_force(tree, world, capsys, "answered at startup")
+
+
 def mod_quit_wait(tree):
     return tree["mod"].QUIT_WAIT
 

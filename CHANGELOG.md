@@ -21,9 +21,10 @@
 - plugin-check warns about active 1.71 plugin headers when the selected runtime lacks support.
   It reports unknown compatibility when the available runtime evidence cannot establish support.
 - `vr-headless stop --force-hung` ends an owned headless game that is proved hung, records the readings first,
-  then restores as usual. Proved: for 30 s every main-thread task stalls while the frame counters stay put, or
-  nothing listens for DevBench after a startup timeout or the quit command. Plain `stop` still refuses a game it
-  cannot quit in order and now names the option. Closes #87.
+  then restores as usual. Proved: for 30 s (three minutes during a load), over at least three readings, every
+  main-thread task stalls while the frame counters stay put, or nothing listens for DevBench after a startup
+  timeout or the quit command. Plain `stop` still refuses a game it cannot quit in order and now names the option.
+  Closes #87.
 - Shared preservation core pinned to 931628c (unchanged).
 
 ## v4.5.1 — 2026-12-17
