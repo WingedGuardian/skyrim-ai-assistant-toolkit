@@ -21,10 +21,11 @@ C = ("{c-guid}", "C:\\")
 D = ("{d-guid}", "D:\\")
 
 
-def check(paths, *, volumes, caps, used, sizes):
+def check(paths, *, volumes, caps, used, sizes, policy=None):
     return hk.bin_room_refusals(
         paths,
         volume_of=lambda p: volumes[p],
+        policy_of=lambda root: policy,
         cap_of=lambda guid: caps[guid] if not isinstance(caps[guid], Exception) else (_ for _ in ()).throw(caps[guid]),
         used_of=lambda root: used[root] if not isinstance(used[root], Exception) else (_ for _ in ()).throw(used[root]),
         size_of=lambda p: sizes[p] if not isinstance(sizes[p], Exception) else (_ for _ in ()).throw(sizes[p]))
@@ -70,7 +71,7 @@ def test_anything_unreadable_leaves_the_batch_in_place(broken):
         return C
 
     refused = hk.bin_room_refusals(
-        ["a"], volume_of=volume_of,
+        ["a"], volume_of=volume_of, policy_of=lambda root: None,
         cap_of=lambda g: (_ for _ in ()).throw(caps[g]) if isinstance(caps[g], Exception) else caps[g],
         used_of=lambda r: (_ for _ in ()).throw(used[r]) if isinstance(used[r], Exception) else used[r],
         size_of=lambda p: (_ for _ in ()).throw(sizes[p]) if isinstance(sizes[p], Exception) else sizes[p])
@@ -102,7 +103,7 @@ def test_the_bin_in_use_is_the_users_own_bin_folder_on_that_drive(tmp_path):
     (bin_dir / "$Iabc").write_bytes(b"y" * 20)
     (tmp_path / "$Recycle.Bin" / "S-1-5-21-other").mkdir()
     (tmp_path / "$Recycle.Bin" / "S-1-5-21-other" / "big").write_bytes(b"z" * 5000)
-    assert hk.bin_used_bytes(str(tmp_path), sid="S-1-5-21-test") == 320
+    assert hk.bin_used_bytes(str(tmp_path), sid="S-1-5-21-test") == 2 * hk.CLUSTER     # each file in whole clusters
 
 
 def test_a_drive_with_no_bin_folder_yet_has_an_empty_bin(tmp_path):
@@ -114,8 +115,10 @@ def test_the_batch_size_counts_a_folder_tree_and_a_single_file(tmp_path):
     (tmp_path / "d" / "e" / "f").write_bytes(b"x" * 100)
     (tmp_path / "d" / "g").write_bytes(b"x" * 50)
     (tmp_path / "one").write_bytes(b"x" * 7)
-    assert hk.tree_bytes(str(tmp_path / "d")) == 150
-    assert hk.tree_bytes(str(tmp_path / "one")) == 7
+    (tmp_path / "empty").write_bytes(b"")
+    assert hk.tree_bytes(str(tmp_path / "d")) == 2 * hk.CLUSTER
+    assert hk.tree_bytes(str(tmp_path / "one")) == hk.CLUSTER
+    assert hk.tree_bytes(str(tmp_path / "empty")) == 0
 
 
 def test_housekeep_recycle_never_hands_a_held_item_to_windows(monkeypatch):
@@ -151,6 +154,11 @@ def test_storage_sense_that_never_empties_the_bin_says_nothing(values):
     assert hb.storage_sense_note(read=_policy(values)) == ""
 
 
+def test_storage_sense_on_without_a_recorded_bin_setting_still_says_it_may_empty_the_bin():
+    note = hb.storage_sense_note(read=_policy({("user", "01"): 1}))
+    assert "Storage Sense is on" in note and "Recycle Bin" in note
+
+
 def test_a_storage_sense_policy_threshold_wins_over_the_users_setting():
     note = hb.storage_sense_note(read=_policy({("user", "01"): 0, ("policy", "AllowStorageSenseGlobal"): 1,
                                                ("policy", "ConfigStorageSenseRecycleBinCleanupThreshold"): 14}))
@@ -171,6 +179,39 @@ def test_the_users_sid_is_read_from_the_process_token():
 
 
 def test_a_held_batch_is_recorded_for_the_daily_summary(monkeypatch):
-    monkeypatch.setattr(hk, "BIN_FULL", [])
+    monkeypatch.setattr(hk, "BIN_HELD", [])
     check(["a"], volumes={"a": C}, caps={"{c-guid}": 10 * GIB}, used={"C:\\": 10 * GIB}, sizes={"a": 1})
-    assert hk.BIN_FULL == [("C:\\", 10 * GIB, 10 * GIB)]
+    assert hk.BIN_HELD == [("C:\\", "is full (10.0 of 10.0 GiB): empty it to let cleanup run")]
+
+
+def test_one_unreadable_item_holds_only_itself(monkeypatch):
+    monkeypatch.setattr(hk, "BIN_HELD", [])
+    refused = check(["gone", "ok"], volumes={"gone": C, "ok": C}, caps={"{c-guid}": 100 * GIB},
+                    used={"C:\\": 0}, sizes={"gone": FileNotFoundError("no such file"), "ok": GIB})
+    assert set(refused) == {"gone"}
+    assert "could not read its size" in refused["gone"] and "no such file" in refused["gone"]
+    assert hk.BIN_HELD == []
+
+
+def test_a_batch_bigger_than_the_bins_maximum_says_so_instead_of_empty_the_bin(monkeypatch):
+    monkeypatch.setattr(hk, "BIN_HELD", [])
+    refused = check(["a"], volumes={"a": C}, caps={"{c-guid}": 97 * GIB}, used={"C:\\": 0},
+                    sizes={"a": 120 * GIB})
+    assert "more than the Recycle Bin" in refused["a"] and "Raise its maximum" in refused["a"]
+    assert "Empty the Recycle Bin" not in refused["a"]
+    assert hk.BIN_HELD == [("C:\\", "is too small for this cleanup (120.0 GiB against its 97.0 GiB maximum): "
+                                    "raise its maximum size (Recycle Bin > Properties)")]
+
+
+def test_an_administrators_smaller_bin_limit_wins(monkeypatch):
+    monkeypatch.setattr(hk, "BIN_HELD", [])
+    refused = check(["a"], volumes={"a": C}, caps={"{c-guid}": 100 * GIB}, used={"C:\\": 5 * GIB},
+                    sizes={"a": 6 * GIB}, policy=10 * GIB)
+    assert set(refused) == {"a"} and "10.0 GiB maximum" in refused["a"]
+
+
+def test_the_policy_limit_is_a_percentage_of_the_drive():
+    assert hk.policy_cap_bytes("C:\\", percent_of=lambda: 5, total_of=lambda r: 2000 * GIB) == 100 * GIB
+    assert hk.policy_cap_bytes("C:\\", percent_of=lambda: None, total_of=lambda r: 1 / 0) is None
+    with pytest.raises(OSError, match="percentage"):
+        hk.policy_cap_bytes("C:\\", percent_of=lambda: 250, total_of=lambda r: GIB)

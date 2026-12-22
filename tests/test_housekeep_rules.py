@@ -212,16 +212,20 @@ class DailyRunGovernance(Fixture):
     def test_a_run_held_by_a_full_recycle_bin_says_so_and_what_to_do(self):
         """A Bin that is never emptied sits at its maximum; the daily line must say why nothing was cleaned."""
         def held(*args, **kwargs):
-            h.BIN_FULL.append(("C:\\", 95 * h.GIB, 97 * h.GIB))
+            h.BIN_HELD.append(("C:\\", "is full (95.0 of 97.0 GiB): empty it to let cleanup run"))
+            h.BIN_HELD.append(("C:\\", "is full (95.0 of 97.0 GiB): empty it to let cleanup run"))
+            h.BIN_HELD.append(("D:\\", "could not be checked (access denied)"))
             return {"gib": 0, "failed": 3, "deferred": 0}
         g, l = self.quiet()
         with g, l, patch.object(h, "apply", side_effect=held), patch.object(h, "recycle", return_value={}):
             summary = hd.run(self.cfg)
         self.assertIn("Recycle Bin on C:\\ is full (95.0 of 97.0 GiB)", summary)
         self.assertIn("empty it to let cleanup run", summary)
+        self.assertEqual(summary.count("Recycle Bin on C:\\"), 1)                 # each held drive once
+        self.assertIn("Recycle Bin on D:\\ could not be checked (access denied)", summary)
 
     def test_an_earlier_full_bin_is_not_reported_for_a_run_that_was_not_held(self):
-        h.BIN_FULL.append(("C:\\", 95 * h.GIB, 97 * h.GIB))
+        h.BIN_HELD.append(("C:\\", "is full (95.0 of 97.0 GiB): empty it to let cleanup run"))
         g, l = self.quiet()
         with g, l, patch.object(h, "apply", return_value={"gib": 1, "failed": 0, "deferred": 0}), \
                 patch.object(h, "recycle", return_value={}):

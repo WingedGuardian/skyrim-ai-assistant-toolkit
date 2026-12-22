@@ -895,7 +895,11 @@ def storage_sense_note(*, read=None):
     enabled = allowed == 1 or read('user', STORAGE_SENSE_USER, '01') == 1
     days = read('policy', STORAGE_SENSE_POLICY, 'ConfigStorageSenseRecycleBinCleanupThreshold')
     if days is None:
-        days = 0 if read('user', STORAGE_SENSE_USER, '08') == 0 else (read('user', STORAGE_SENSE_USER, '256') or 0)
+        cleanup, days = read('user', STORAGE_SENSE_USER, '08'), read('user', STORAGE_SENSE_USER, '256')
+        if enabled and cleanup != 0 and days is None:
+            return ('Storage Sense is on and may permanently empty old Recycle Bin items (Settings > System > Storage '
+                    'shows after how many days)')
+        days = 0 if cleanup == 0 else days
     if not enabled or not isinstance(days, int) or isinstance(days, bool) or days <= 0:
         return ''
     return ('Storage Sense permanently empties Recycle Bin items older than {} days, so anything recycled is kept only '

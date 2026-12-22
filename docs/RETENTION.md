@@ -320,8 +320,10 @@ payload for each item and reports refusals individually. When a drive's Bin woul
 drive in the Recycle Bin's properties), Windows permanently deletes the Bin's oldest items to make room, without
 asking; those may be files you deleted by hand and meant to keep there. So every toolkit recycle first checks the
 room: a batch that would take the Bin past its maximum stays where it is, and the report gives the Bin's size, its
-maximum and the batch size, so you can empty the Bin or raise its maximum. A batch whose room cannot be checked also
-stays. If Windows' Storage Sense is set to empty the Bin after a number of days, the session note says so: the Bin
+maximum and the batch size, so you can empty the Bin or raise its maximum. A batch bigger than the Bin's maximum, or
+whose room cannot be checked, also stays, and the daily summary names each drive whose Bin held cleanup. An
+administrator's Recycle Bin size policy counts when it is smaller. Two cleanups that start at the same moment each
+check the room alone, so together they can still pass the maximum. If Windows' Storage Sense is set to empty the Bin after a number of days, the session note says so: the Bin
 then keeps what is recycled only that long.
 
 ### The archive

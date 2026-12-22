@@ -1619,15 +1619,19 @@ def bin_refusal(p) -> str:
 # there for a while, so a recycle that would push them out does not happen: the batch stays where it is and the user
 # gets the numbers (user ruling 2026-12-21). Anything that cannot be read also leaves the batch in place.
 BIN_SETTINGS = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume"
-# (drive root, bytes in its Bin, its maximum) for each batch held this process. A Bin that is never emptied sits at its
-# maximum, so every cleanup is held; the daily summary names it, or the user sees only "N refused/failed".
-BIN_FULL = []
+# (drive root, why) for each drive whose batch was held this process. A Bin that is never emptied sits at its maximum,
+# so every cleanup is held; the daily summary names each held drive, or the user sees only "N refused/failed".
+BIN_HELD = []
+# Windows stores a file in whole clusters; 4 KiB is the NTFS default. Counting each file rounded up to it keeps many
+# small files from being undercounted against the Bin's maximum (the error then only holds more, never less).
+CLUSTER = 4096
 
 
-def bin_room_refusals(paths, *, volume_of=None, cap_of=None, used_of=None, size_of=None) -> dict:
+def bin_room_refusals(paths, *, volume_of=None, cap_of=None, policy_of=None, used_of=None, size_of=None) -> dict:
     """{path: why it was left in place} for every path whose drive's Bin would pass its maximum size."""
     volume_of = volume_of or _bin_volume
     cap_of = cap_of or bin_cap_bytes
+    policy_of = policy_of or policy_cap_bytes
     used_of = used_of or bin_used_bytes
     size_of = size_of or tree_bytes
     refused, drives = {}, {}
@@ -1639,28 +1643,51 @@ def bin_room_refusals(paths, *, volume_of=None, cap_of=None, used_of=None, size_
     for (guid, root), batch in drives.items():
         try:
             cap, used = cap_of(guid), used_of(root)
-            size = sum(size_of(p) for p in batch)
+            policy = policy_of(root)
+            if policy is not None:
+                cap = min(cap, policy)
         except (OSError, ValueError) as exc:
             why = ("left in place: could not check the room in the Recycle Bin on {} ({}), and a full Bin permanently "
                    "deletes its oldest items".format(root, exc))
             refused.update(dict.fromkeys(batch, why))
+            BIN_HELD.append((root, "could not be checked ({})".format(exc)))
             continue
-        if used + size > cap:
-            BIN_FULL.append((root, used, cap))
+        sizes = {}
+        for p in batch:                      # one unreadable item holds itself, never the rest of the batch
+            try:
+                sizes[p] = size_of(p)
+            except (OSError, ValueError) as exc:
+                refused[p] = "left in place: could not read its size ({})".format(exc)
+        size = sum(sizes.values())
+        if size > cap:
+            BIN_HELD.append((root, "is too small for this cleanup ({:.1f} GiB against its {:.1f} GiB maximum): raise "
+                                   "its maximum size (Recycle Bin > Properties)".format(size / GIB, cap / GIB)))
+            why = ("left in place: these items ({:.1f} GiB) are more than the Recycle Bin on {} can hold (its maximum "
+                   "is {:.1f} GiB), so Windows would permanently delete its oldest items and still not fit them. Raise "
+                   "its maximum size (Recycle Bin > Properties), then run this again".format(size / GIB, root, cap / GIB))
+            refused.update(dict.fromkeys(sizes, why))
+        elif used + size > cap:
+            BIN_HELD.append((root, "is full ({:.1f} of {:.1f} GiB): empty it to let cleanup run".format(
+                used / GIB, cap / GIB)))
             why = ("left in place: the Recycle Bin on {} holds {:.1f} GiB of its {:.1f} GiB maximum, and these items "
                    "({:.1f} GiB) would take it past that, so Windows would permanently delete its oldest items to make "
                    "room. Empty the Recycle Bin or raise its maximum size (Recycle Bin > Properties), then run this "
                    "again".format(root, used / GIB, cap / GIB, size / GIB))
-            refused.update(dict.fromkeys(batch, why))
+            refused.update(dict.fromkeys(sizes, why))
     return refused
 
 
 def _bin_volume(path) -> tuple:
-    """(volume GUID in braces, drive root) of the drive a path is on: the key of that drive's Bin settings."""
+    """(volume GUID in braces, mount root) of the volume a path is on: the key of that volume's Bin settings. The
+    mount root is the drive letter, or the folder a volume is mounted into; its Bin folder lives there."""
     import ctypes
-    root = os.path.splitdrive(os.path.abspath(str(path)))[0] + "\\"
+    kernel = ctypes.windll.kernel32
+    mount = ctypes.create_unicode_buffer(32768)
+    if not kernel.GetVolumePathNameW(os.path.abspath(str(path)), mount, len(mount)):
+        raise OSError("Windows could not find the volume that holds {}".format(path))
+    root = mount.value if mount.value.endswith("\\") else mount.value + "\\"
     name = ctypes.create_unicode_buffer(64)
-    if not ctypes.windll.kernel32.GetVolumeNameForVolumeMountPointW(root, name, len(name)):
+    if not kernel.GetVolumeNameForVolumeMountPointW(root, name, len(name)):
         raise OSError("Windows could not identify the volume of {}".format(root))
     start, end = name.value.find("{"), name.value.find("}")
     if start < 0 or end < start:
@@ -1684,6 +1711,32 @@ def bin_cap_bytes(guid, *, read=None) -> int:
         raise OSError("the Recycle Bin's maximum size for volume {} is not recorded ({!r}); open Recycle Bin > "
                       "Properties and press OK to record it".format(guid, value))
     return value * 1024 * 1024
+
+
+BIN_POLICY = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+
+
+def _policy_percent():
+    """An administrator's RecycleBinSize policy (percent of each drive), machine policy first; None when not set."""
+    import winreg
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            with winreg.OpenKey(hive, BIN_POLICY) as settings:
+                return winreg.QueryValueEx(settings, "RecycleBinSize")[0]
+        except FileNotFoundError:
+            continue
+    return None
+
+
+def policy_cap_bytes(root, *, percent_of=None, total_of=None):
+    """The Bin's maximum on that drive under a RecycleBinSize policy, or None when no policy sets one."""
+    percent = (percent_of or _policy_percent)()
+    if percent is None:
+        return None
+    if isinstance(percent, bool) or not isinstance(percent, int) or not 0 <= percent <= 100:
+        raise OSError("the RecycleBinSize policy is not a percentage ({!r})".format(percent))
+    total = (total_of or (lambda r: shutil.disk_usage(r).total))(root)
+    return total * percent // 100
 
 
 def _user_sid() -> str:
@@ -1730,10 +1783,11 @@ def bin_used_bytes(root, *, sid=None) -> int:
 
 
 def tree_bytes(path) -> int:
-    """Logical size of a file, or of every file under a folder; links are not followed. An unreadable entry raises."""
+    """Size of a file, or of every file under a folder, each counted in whole CLUSTERs; links are not followed. An
+    unreadable entry raises."""
     top = os.lstat(path)
     if not stat.S_ISDIR(top.st_mode) or getattr(top, "st_file_attributes", 0) & REPARSE_POINT:
-        return top.st_size
+        return -(-top.st_size // CLUSTER) * CLUSTER
     total, stack = 0, [str(path)]
     while stack:
         with os.scandir(stack.pop()) as entries:
@@ -1742,7 +1796,7 @@ def tree_bytes(path) -> int:
                 if stat.S_ISDIR(info.st_mode) and not getattr(info, "st_file_attributes", 0) & REPARSE_POINT:
                     stack.append(e.path)
                 else:
-                    total += info.st_size
+                    total += -(-info.st_size // CLUSTER) * CLUSTER
     return total
 
 
