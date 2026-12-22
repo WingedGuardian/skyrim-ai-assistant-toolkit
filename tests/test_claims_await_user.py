@@ -17,6 +17,9 @@ sys.path.insert(0, str(REPO / "tools"))
 import shared_claims as sc  # noqa: E402
 
 ME = os.getpid()
+# A second live process that is not this one. Not ME + 1: Windows ignores a PID's two low bits, so ME + 1 is
+# this very process there, while on Linux it is usually no process at all and enqueue refuses it.
+OTHER = os.getppid()
 CONFIG, LIVE = sc.SLOTS
 live = lambda pid, start: True  # noqa: E731
 none = lambda: []  # noqa: E731
@@ -138,7 +141,7 @@ def test_the_holders_own_queued_run_clears_its_mark_so_no_test_cuts_in(L):
     sc.enqueue("dev", "dev's own check", ME, "background", alive=live, files=[])
     assert sc.take_turn("dev", alive=live, games=none)["turn"] is True
     assert "awaiting_user" not in sc.Ledger(L).details(CONFIG)
-    sc.enqueue("probe", "r", ME + 1, "background", alive=live, files=[])
+    sc.enqueue("probe", "r", OTHER, "background", alive=live, files=[])
     waiting = sc.take_turn("probe", alive=live, games=none)
     assert waiting["turn"] is False and sc.Ledger(L).value[CONFIG] == "dev"
 
@@ -169,7 +172,7 @@ def test_the_overtake_note_survives_later_turns_until_the_waiting_session_claims
     sc.take_turn("probe", alive=live, games=none)
     for slot in sc.SLOTS:
         sc.release(slot, "probe")
-    sc.enqueue("probe2", "second run", ME + 1, "background", alive=live, files=[])
+    sc.enqueue("probe2", "second run", OTHER, "background", alive=live, files=[])
     assert sc.take_turn("probe2", alive=live, games=none)["turn"] is True
     with pytest.raises(sc.Refused, match=r"released by probe .*first run"):
         sc.check(CONFIG, "dev")
@@ -238,7 +241,7 @@ def test_touch_keeps_the_await_user_mark(L):
 def test_a_ticket_behind_another_does_not_take_an_awaiting_slot(L):
     _staged_dev_session()
     sc.enqueue("first", "r", ME, "background", alive=live, files=[])
-    sc.enqueue("second", "r", ME + 1, "background", alive=live, files=[])
+    sc.enqueue("second", "r", OTHER, "background", alive=live, files=[])
     waiting = sc.take_turn("second", alive=live, games=none)
     assert waiting["turn"] is False and "ahead" in waiting["waiting_for"]
     assert sc.Ledger(L).value[CONFIG] == "dev"
