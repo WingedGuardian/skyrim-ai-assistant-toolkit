@@ -1680,6 +1680,8 @@ def bin_room_refusals(paths, *, volume_of=None, cap_of=None, policy_of=None, use
 def _bin_volume(path) -> tuple:
     """(volume GUID in braces, mount root) of the volume a path is on: the key of that volume's Bin settings. The
     mount root is the drive letter, or the folder a volume is mounted into; its Bin folder lives there."""
+    if os.name != "nt":
+        raise OSError("the Recycle Bin is a Windows feature")
     import ctypes
     kernel = ctypes.windll.kernel32
     mount = ctypes.create_unicode_buffer(32768)

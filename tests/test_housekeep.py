@@ -1046,6 +1046,7 @@ def _only(monkeypatch, trigger, tmp_path):
     # These tests are about the harness refusal, not the bin's capacity: bin_refusal() reads this machine's
     # registry and refuses without its key (every CI runner), which would stop short of the stubbed shell.
     monkeypatch.setattr(hk, "bin_refusal", lambda p: "")
+    monkeypatch.setattr(hk, "bin_room_refusals", lambda paths: {})     # same: the Bin's room is read from the registry
 
     def no_shell(*a, **k):
         raise AssertionError("the Recycle Bin shell call ran")
