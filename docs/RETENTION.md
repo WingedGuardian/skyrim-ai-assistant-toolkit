@@ -316,8 +316,13 @@ run. `"daily_enabled": false` turns the daily run off; `python tools/housekeep.p
 print right now.
 
 Windows receives each eligible item through its recycle-only operation. Housekeep verifies the returned
-payload for each item and reports refusals individually. Windows applies its normal Bin retention policy: when the
-Bin passes its maximum size (set per drive in the Recycle Bin's properties), it permanently deletes its oldest items.
+payload for each item and reports refusals individually. When a drive's Bin would pass its maximum size (set per
+drive in the Recycle Bin's properties), Windows permanently deletes the Bin's oldest items to make room, without
+asking; those may be files you deleted by hand and meant to keep there. So every toolkit recycle first checks the
+room: a batch that would take the Bin past its maximum stays where it is, and the report gives the Bin's size, its
+maximum and the batch size, so you can empty the Bin or raise its maximum. A batch whose room cannot be checked also
+stays. If Windows' Storage Sense is set to empty the Bin after a number of days, the session note says so: the Bin
+then keeps what is recycled only that long.
 
 ### The archive
 

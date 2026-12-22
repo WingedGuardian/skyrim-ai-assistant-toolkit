@@ -469,6 +469,7 @@ def run(cfg, dry=False, now=None) -> str:
                 reason = control.pause(force=True)
                 if reason:
                     raise DailyDeferred(reason)
+                housekeep.BIN_FULL.clear()
                 done = housekeep.apply(doc, cfg, deadline=time.time() + cfg["daily_minutes"] * 60,
                                        summary=True, pause=control.pause)
         if not ok:
@@ -482,6 +483,10 @@ def run(cfg, dry=False, now=None) -> str:
                 stamp, done["gib"], done["failed"], done["deferred"])
             if done.get("paused"):
                 summary += " (apply paused because {})".format(done["paused"])
+            if housekeep.BIN_FULL:
+                root, used, cap = housekeep.BIN_FULL[-1]
+                summary += "; cleanup held because the Recycle Bin on {} is full ({:.1f} of {:.1f} GiB): empty it " \
+                           "to let cleanup run".format(root, used / GIB, cap / GIB)
         outcome = "paused" if done and done.get("paused") else "completed"
     except DailyDeferred as exc:
         outcome = "paused"

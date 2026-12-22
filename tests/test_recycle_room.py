@@ -1,0 +1,176 @@
+"""A recycle never makes Windows evict the user's older Recycle Bin items (user ruling 2026-12-21).
+
+When a drive's Recycle Bin would pass its maximum size, Windows permanently deletes the Bin's OLDEST items to make
+room, without asking. Items the user deleted by hand and meant to keep there for a while would be pushed out by
+whatever housekeep, mod-install or kb-guard recycled. So housekeep.recycle checks the room first: a batch that would
+pass the cap stays where it is, and the user gets the numbers. Anything it cannot read also leaves the batch in place.
+"""
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tools"))
+import housekeep as hk  # noqa: E402
+import housekeep_backups as hb  # noqa: E402
+
+GIB = 1024 ** 3
+C = ("{c-guid}", "C:\\")
+D = ("{d-guid}", "D:\\")
+
+
+def check(paths, *, volumes, caps, used, sizes):
+    return hk.bin_room_refusals(
+        paths,
+        volume_of=lambda p: volumes[p],
+        cap_of=lambda guid: caps[guid] if not isinstance(caps[guid], Exception) else (_ for _ in ()).throw(caps[guid]),
+        used_of=lambda root: used[root] if not isinstance(used[root], Exception) else (_ for _ in ()).throw(used[root]),
+        size_of=lambda p: sizes[p] if not isinstance(sizes[p], Exception) else (_ for _ in ()).throw(sizes[p]))
+
+
+def test_a_batch_that_fits_under_the_cap_is_recycled():
+    refused = check(["a", "b"], volumes={"a": C, "b": C}, caps={"{c-guid}": 100 * GIB},
+                    used={"C:\\": 60 * GIB}, sizes={"a": 20 * GIB, "b": 10 * GIB})
+    assert refused == {}
+
+
+def test_a_batch_that_reaches_the_cap_exactly_still_fits():
+    refused = check(["a"], volumes={"a": C}, caps={"{c-guid}": 100 * GIB}, used={"C:\\": 60 * GIB},
+                    sizes={"a": 40 * GIB})
+    assert refused == {}
+
+
+def test_a_batch_that_would_pass_the_cap_stays_in_place_with_the_numbers():
+    refused = check(["a", "b"], volumes={"a": C, "b": C}, caps={"{c-guid}": 100 * GIB},
+                    used={"C:\\": 60 * GIB}, sizes={"a": 30 * GIB, "b": 11 * GIB})
+    assert set(refused) == {"a", "b"}            # the whole batch on that drive, not the part that fits
+    why = refused["a"]
+    assert why.startswith("left in place")
+    assert "oldest" in why and "60.0 GiB" in why and "100.0 GiB" in why and "41.0 GiB" in why
+
+
+def test_only_the_drive_whose_bin_would_overflow_is_held():
+    refused = check(["c1", "d1"], volumes={"c1": C, "d1": D}, caps={"{c-guid}": 100 * GIB, "{d-guid}": 50 * GIB},
+                    used={"C:\\": 99 * GIB, "D:\\": 0}, sizes={"c1": 2 * GIB, "d1": 2 * GIB})
+    assert set(refused) == {"c1"}
+
+
+@pytest.mark.parametrize("broken", ["cap", "used", "size", "volume"])
+def test_anything_unreadable_leaves_the_batch_in_place(broken):
+    error = OSError("access denied")
+    caps = {"{c-guid}": error if broken == "cap" else 100 * GIB}
+    used = {"C:\\": error if broken == "used" else 0}
+    sizes = {"a": error if broken == "size" else GIB}
+
+    def volume_of(p):
+        if broken == "volume":
+            raise error
+        return C
+
+    refused = hk.bin_room_refusals(
+        ["a"], volume_of=volume_of,
+        cap_of=lambda g: (_ for _ in ()).throw(caps[g]) if isinstance(caps[g], Exception) else caps[g],
+        used_of=lambda r: (_ for _ in ()).throw(used[r]) if isinstance(used[r], Exception) else used[r],
+        size_of=lambda p: (_ for _ in ()).throw(sizes[p]) if isinstance(sizes[p], Exception) else sizes[p])
+    assert set(refused) == {"a"}
+    assert refused["a"].startswith("left in place") and "access denied" in refused["a"]
+
+
+def test_the_cap_is_read_in_megabytes_from_the_volumes_bin_settings():
+    reads = []
+
+    def read(key, name):
+        reads.append((key, name))
+        return 97434
+
+    assert hk.bin_cap_bytes("{c0817606-0000}", read=read) == 97434 * 1024 * 1024
+    assert reads == [(r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{c0817606-0000}",
+                      "MaxCapacity")]
+
+
+def test_a_missing_cap_is_an_error_never_an_unlimited_bin():
+    with pytest.raises(OSError, match="maximum size"):
+        hk.bin_cap_bytes("{x}", read=lambda key, name: None)
+
+
+def test_the_bin_in_use_is_the_users_own_bin_folder_on_that_drive(tmp_path):
+    bin_dir = tmp_path / "$Recycle.Bin" / "S-1-5-21-test"
+    (bin_dir / "$Rabc" / "sub").mkdir(parents=True)
+    (bin_dir / "$Rabc" / "sub" / "f.bin").write_bytes(b"x" * 300)
+    (bin_dir / "$Iabc").write_bytes(b"y" * 20)
+    (tmp_path / "$Recycle.Bin" / "S-1-5-21-other").mkdir()
+    (tmp_path / "$Recycle.Bin" / "S-1-5-21-other" / "big").write_bytes(b"z" * 5000)
+    assert hk.bin_used_bytes(str(tmp_path), sid="S-1-5-21-test") == 320
+
+
+def test_a_drive_with_no_bin_folder_yet_has_an_empty_bin(tmp_path):
+    assert hk.bin_used_bytes(str(tmp_path), sid="S-1-5-21-test") == 0
+
+
+def test_the_batch_size_counts_a_folder_tree_and_a_single_file(tmp_path):
+    (tmp_path / "d" / "e").mkdir(parents=True)
+    (tmp_path / "d" / "e" / "f").write_bytes(b"x" * 100)
+    (tmp_path / "d" / "g").write_bytes(b"x" * 50)
+    (tmp_path / "one").write_bytes(b"x" * 7)
+    assert hk.tree_bytes(str(tmp_path / "d")) == 150
+    assert hk.tree_bytes(str(tmp_path / "one")) == 7
+
+
+def test_housekeep_recycle_never_hands_a_held_item_to_windows(monkeypatch):
+    handed = []
+    import modding_harness.windows_recycle as wr
+    monkeypatch.setattr(hk, "under_test_harness", lambda: False)
+    monkeypatch.setattr(hk, "has_recycle_bin", lambda: True)
+    monkeypatch.setattr(hk, "bin_refusal", lambda p: "")
+    monkeypatch.setattr(hk, "bin_room_refusals",
+                        lambda paths: {p: "left in place: the Recycle Bin is full" for p in paths if p == "held"})
+    monkeypatch.setattr(wr, "recycle", lambda paths, **kw: handed.extend(paths) or dict.fromkeys(paths))
+    result = hk.recycle(["held", "fine"])
+    assert handed == ["fine"]
+    assert result == {"held": "left in place: the Recycle Bin is full", "fine": None}
+
+
+def _policy(values):
+    return lambda hive, key, name: values.get((hive, name))
+
+
+def test_storage_sense_emptying_the_bin_is_named_in_the_session_note():
+    note = hb.storage_sense_note(read=_policy({("user", "01"): 1, ("user", "08"): 1, ("user", "256"): 30}))
+    assert "Storage Sense" in note and "30 days" in note
+
+
+@pytest.mark.parametrize("values", [
+    {("user", "01"): 0, ("user", "08"): 1, ("user", "256"): 30},     # Storage Sense off
+    {("user", "01"): 1, ("user", "08"): 0, ("user", "256"): 30},     # Bin cleanup off
+    {("user", "01"): 1, ("user", "08"): 1, ("user", "256"): 0},      # "never"
+    {},                                                                # never configured
+])
+def test_storage_sense_that_never_empties_the_bin_says_nothing(values):
+    assert hb.storage_sense_note(read=_policy(values)) == ""
+
+
+def test_a_storage_sense_policy_threshold_wins_over_the_users_setting():
+    note = hb.storage_sense_note(read=_policy({("user", "01"): 0, ("policy", "AllowStorageSenseGlobal"): 1,
+                                               ("policy", "ConfigStorageSenseRecycleBinCleanupThreshold"): 14}))
+    assert "14 days" in note
+
+
+def test_the_session_note_carries_the_storage_sense_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(hk.certainty, "recycle_bin_note", lambda cfg: "")
+    monkeypatch.setattr(hk.certainty, "storage_sense_note", lambda: "Storage Sense empties it after 30 days")
+    state = tmp_path / "disk-note.txt"
+    hk.add_bin_note({"root": tmp_path}, state)
+    assert "Storage Sense empties it after 30 days" in state.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the user's SID is read from the Windows process token")
+def test_the_users_sid_is_read_from_the_process_token():
+    assert hk._user_sid().startswith("S-1-5-")
+
+
+def test_a_held_batch_is_recorded_for_the_daily_summary(monkeypatch):
+    monkeypatch.setattr(hk, "BIN_FULL", [])
+    check(["a"], volumes={"a": C}, caps={"{c-guid}": 10 * GIB}, used={"C:\\": 10 * GIB}, sizes={"a": 1})
+    assert hk.BIN_FULL == [("C:\\", 10 * GIB, 10 * GIB)]

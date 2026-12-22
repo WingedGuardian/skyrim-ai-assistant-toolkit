@@ -1308,6 +1308,7 @@ def test_an_empty_or_odd_recycler_failure_never_reads_as_success(monkeypatch):
     monkeypatch.setattr(hk, "under_test_harness", lambda: False)
     monkeypatch.setattr(hk, "has_recycle_bin", lambda: True)
     monkeypatch.setattr(hk, "bin_refusal", lambda p: "")
+    monkeypatch.setattr(hk, "bin_room_refusals", lambda paths: {})        # the fake paths are not on any drive
     monkeypatch.setattr(wr, "recycle", lambda paths: {"a": "", "b": None, "c": 0, "d": "too big"})
     out = hk.recycle(["a", "b", "c", "d"])
     assert out["b"] is None and out["d"] == "too big"

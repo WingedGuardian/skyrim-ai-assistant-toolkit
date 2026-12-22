@@ -2070,6 +2070,20 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
                  "tests/test_review_v4_sonnet_tools.py::test_a_report_size_steps_over_a_link",
                  marks=pytest.mark.skipif(sys.platform != "win32", reason="a junction exists on Windows only"),
                  id="housekeep-size-skips-links"),
+    # --- Recycle Bin room (user ruling 2026-12-21): a full Bin evicts the user's oldest items, so a recycle that
+    # would overflow it stays in place; each clause broken alone.
+    pytest.param('tools/housekeep.py', '        if used + size > cap:\n', '        if False:\n', 'tests/test_recycle_room.py::test_a_batch_that_would_pass_the_cap_stays_in_place_with_the_numbers', id='housekeep-room-check-off'),
+    pytest.param('tools/housekeep.py', '        if used + size > cap:\n', '        if used + size >= cap:\n', 'tests/test_recycle_room.py::test_a_batch_that_reaches_the_cap_exactly_still_fits', id='housekeep-room-off-by-one'),
+    pytest.param('tools/housekeep.py', '    refused.update(bin_room_refusals([p for p in paths if p not in refused]))\n', '', 'tests/test_recycle_room.py::test_housekeep_recycle_never_hands_a_held_item_to_windows', id='housekeep-room-not-wired'),
+    pytest.param('tools/housekeep.py', '            refused.update(dict.fromkeys(batch, why))\n            continue\n', '            continue\n', 'tests/test_recycle_room.py::test_anything_unreadable_leaves_the_batch_in_place[cap]', id='housekeep-room-fails-open'),
+    pytest.param('tools/housekeep.py', '            refused[p] = "left in place: could not tell which drive\'s Recycle Bin it would go to ({})".format(exc)\n', '            pass\n', 'tests/test_recycle_room.py::test_anything_unreadable_leaves_the_batch_in_place[volume]', id='housekeep-room-volume-fails-open'),
+    pytest.param('tools/housekeep.py', '    if isinstance(value, bool) or not isinstance(value, int) or value < 0:\n', '    if False:\n', 'tests/test_recycle_room.py::test_a_missing_cap_is_an_error_never_an_unlimited_bin', id='housekeep-room-missing-cap-unlimited'),
+    pytest.param('tools/housekeep.py', '            BIN_FULL.append((root, used, cap))\n', '', 'tests/test_recycle_room.py::test_a_held_batch_is_recorded_for_the_daily_summary', id='housekeep-room-not-recorded'),
+    pytest.param('tools/housekeep_daily.py', '            if housekeep.BIN_FULL:\n', '            if False:\n', 'tests/test_housekeep_rules.py::DailyRunGovernance::test_a_run_held_by_a_full_recycle_bin_says_so_and_what_to_do', id='housekeep-room-daily-silent'),
+    pytest.param('tools/housekeep_daily.py', '                housekeep.BIN_FULL.clear()\n', '', 'tests/test_housekeep_rules.py::DailyRunGovernance::test_an_earlier_full_bin_is_not_reported_for_a_run_that_was_not_held', id='housekeep-room-daily-stale'),
+    pytest.param('tools/housekeep.py', '    note = "; ".join(n for n in (note, sense) if n)\n', '', 'tests/test_recycle_room.py::test_the_session_note_carries_the_storage_sense_line', id='housekeep-sense-not-in-note'),
+    pytest.param('tools/housekeep_backups.py', '    if not enabled or not isinstance(days, int)', '    if not isinstance(days, int)', 'tests/test_recycle_room.py::test_storage_sense_that_never_empties_the_bin_says_nothing[values0]', id='housekeep-sense-ignores-off'),
+    pytest.param('tools/housekeep_backups.py', "    days = read('policy', STORAGE_SENSE_POLICY, 'ConfigStorageSenseRecycleBinCleanupThreshold')\n", '    days = None\n', 'tests/test_recycle_room.py::test_a_storage_sense_policy_threshold_wins_over_the_users_setting', id='housekeep-sense-ignores-policy'),
     # --- housekeep after the 2026-10-28 incident (a recycled CommonLibSSE.lib a live build linked) + archive ---
     *[pytest.param(src, anchor, repl, test, id="housekeep-" + mid)
       for mid, src, anchor, repl, test in [

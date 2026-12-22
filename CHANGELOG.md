@@ -2,6 +2,11 @@
 
 ## v4.6.0 — unreleased
 
+- **Recycling no longer pushes your own items out of the Recycle Bin.** When a drive's Recycle Bin would pass its
+  maximum size, Windows permanently deletes its oldest items without asking. Housekeep, mod-install and kb-guard
+  now check the room first: a batch that would overflow the Bin stays where it is, and the report gives the Bin's
+  size, its maximum and the batch size. The session note also says when Storage Sense is set to empty the Bin after
+  a number of days.
 - **Codex hooks failed with exit 1 on Windows without PowerShell 7.** Codex can run a hook's Windows command under
   Windows PowerShell 5.1, which rejects the `||` in the old `pwsh … || powershell …` definition, so neither hook started
   and Codex ran every command unchecked. Each hook now starts Windows PowerShell directly. **After updating,
