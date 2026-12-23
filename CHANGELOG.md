@@ -19,10 +19,18 @@
   A budget or game-start pause keeps the previous complete plan. Apply verifies the current files and game status.
   A plan cut off by its budget is retried about an hour later with twice the time, up to `daily_plan_max_minutes`,
   and the session note says the plan is incomplete instead of letting earlier alerts expire.
-- skyrim-winner and House Carl share the active runtime plugin order. Full and light runtime FormIDs resolve through
-  their respective slot tables. On Skyrim VR the engine order of Dawnguard, HearthFires and Dragonborn varies between
-  installations: without `SKYRIM_RUNTIME_ORDER`, an answer that depends on their relative order is refused, House
-  Carl reads say so, and House Carl writes are refused. Unsupported VR overlay slot assignments are reported explicitly.
+- **Skyrim VR: House Carl writes are refused on every VR install for now.** skyrim-winner and House Carl now share the
+  active runtime plugin order. On Skyrim VR the engine order of Dawnguard, HearthFires and Dragonborn varies between
+  installations, and every VR install has all three, so without `SKYRIM_RUNTIME_ORDER` House Carl refuses every write,
+  its reads say the order is uncertain, and skyrim-winner refuses an answer that depends on their order (a bare FormID
+  in their load slots, or a chain one of them wins). No tool writes `SKYRIM_RUNTIME_ORDER` yet; reading it from the
+  save's co-save is planned for 4.7. SE and AE are unaffected. Full and light runtime FormIDs resolve through their
+  respective slot tables, and unsupported VR overlay slot assignments are reported explicitly.
+- skyrim-winner needs Python 3 as well as xeditlib (it reads the runtime order through the toolkit's Python helper),
+  and re-ranks xEdit's overrides by that order. `Plugin.esp:01000871` (a full FormID with a plugin) is now read as a
+  runtime FormID, and the plugin only has to appear in its chain. A bare local ID matches only its in-file FormID; an
+  ambiguous one asks you to name the defining plugin. `conflicts` gains an `undecided` row for records whose winner
+  depends on an order it cannot establish.
 - cosave-info reports each SKSE plugin block and its chunks while retaining aggregate opcode counts. Named header
   fields replace `headerFields`. Structural damage returns partial JSON with exit 1, even at high byte coverage.
 - Mod-release reviewers reproduce findings on scratch copies and keep installers and deployment tools outside the review.
@@ -42,9 +50,13 @@
 - `vr-headless stop --force-hung` ends an owned headless game that is proved hung, records the readings first,
   then restores as usual. Proved: for three minutes, over at least three readings, every main-thread task stalls
   while the frame counters stay put, or nothing listens for DevBench after a startup timeout or the quit command.
-  Plain `stop` still refuses a game it cannot quit in order and now names the option. Closes #87.
+  Plain `stop` still refuses a game it cannot quit in order and now names the option. The second case is an
+  unreachable DevBench, not a measured stall (the readings record it as `no DevBench`): a game whose DevBench is missing
+  or uses another port is ended too. Only the session's own game is ever ended. Closes #87.
 - Shared claims: a claim that another tool rewrote stays "ask the owner" until its own session acts again.
   Before, any other session's write made it trusted again, and 30 quiet minutes later `release-stale` could free it.
+  The ledger is shared by every toolkit on the machine: until the X4 toolkit has the same change, an X4 session's
+  write can still make such a claim trusted again.
 - Shared preservation core pinned to 931628c (unchanged).
 
 ## v4.5.1 — 2026-12-17
