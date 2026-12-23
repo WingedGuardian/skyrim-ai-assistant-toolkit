@@ -1222,7 +1222,7 @@ if [ "$CODEX_STATE" = "configured" ]; then
     # codex_trust only READS Codex's config; exit 0 = both hooks approved for this folder's current definitions.
     # The summary names the state (approved, not approved, disabled, unrunnable, unreadable) and what to do.
     if [ -n "$PY_FOUND" ]; then
-        codex_line=$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' $PY_FOUND "$GAME_ROOT_WIN/tools/skyguard/codex_trust.py" \
+        codex_line=$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' $PY_FOUND -B "$GAME_ROOT_WIN/tools/skyguard/codex_trust.py" \
                 report --root "$GAME_ROOT_WIN" --summary 2>/dev/null) || true
         echo "${codex_line:-Codex: whether the Skyrim toolkit hooks are approved could not be checked; check with /hooks in codex.}"
     fi
