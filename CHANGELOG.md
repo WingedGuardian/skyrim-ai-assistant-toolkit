@@ -1,6 +1,6 @@
 # Changelog
 
-## v4.6.0 — unreleased
+## v4.6.0 — 2026-12-23
 
 - **Recycling no longer pushes your own items out of the Recycle Bin.** When a drive's Recycle Bin would pass its
   maximum size, Windows permanently deletes its oldest items without asking. Housekeep, mod-install and kb-guard
