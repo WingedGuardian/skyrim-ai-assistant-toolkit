@@ -1640,10 +1640,18 @@ def bin_room_refusals(paths, *, volume_of=None, cap_of=None, policy_of=None, use
             drives.setdefault(volume_of(p), []).append(p)
         except (OSError, ValueError) as exc:
             refused[p] = "left in place: could not tell which drive's Recycle Bin it would go to ({})".format(exc)
+            BIN_HELD.append((os.path.splitdrive(os.path.abspath(str(p)))[0] or str(p),
+                             "could not be identified ({})".format(exc)))
     for (guid, root), batch in drives.items():
         try:
-            cap, used = cap_of(guid), used_of(root)
             policy = policy_of(root)
+            try:
+                cap = cap_of(guid)
+            except (OSError, ValueError):
+                if policy is None:
+                    raise
+                cap = policy                 # a Group Policy size may leave the per-drive setting unwritten
+            used = used_of(root)
             if policy is not None:
                 cap = min(cap, policy)
         except (OSError, ValueError) as exc:
@@ -1675,6 +1683,11 @@ def bin_room_refusals(paths, *, volume_of=None, cap_of=None, policy_of=None, use
                    "again".format(root, used / GIB, cap / GIB, size / GIB))
             refused.update(dict.fromkeys(sizes, why))
     return refused
+
+
+def held_by_drive(entries) -> dict:
+    """{drive: latest reason} from BIN_HELD entries: one line per held drive, however many batches it held."""
+    return {root: why for root, why in entries}
 
 
 def _bin_volume(path) -> tuple:
@@ -2062,10 +2075,14 @@ def report_archive_leftovers(archive, action, record, left) -> None:
 
 
 def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = None, deadline: float | None = None,
-          summary: bool = False, pause=None):
+          summary: bool = False, pause=None, room=None):
     """Do exactly the plan, re-checking each action. `deadline` (epoch): no new action starts after it; the rest is
     counted as deferred for the next run. summary=True returns {"gib", "failed", "deferred"} instead of an exit code.
-    Archive payloads go to the bin in batches at the end of the class, not one shell call per folder."""
+    Archive payloads go to the bin in batches at the end of the class, not one shell call per folder.
+    `room(paths) -> {path: why}` names the gzip and archive sources a Recycle Bin has no room for; their work is
+    skipped, since it pays off only once the source is recycled. Default: the real check with the real recycler."""
+    if room is None and recycler is recycle:
+        room = bin_room_refusals
     if any(a['class'] in {'archive','expire'} and (not only or a['class'] in only) for a in plan_doc['actions']):
         if cfg.get('approved_sha256') != cleanup_code_sha256():
             print('REFUSED: archive cleanup version has not been approved after first-output review: '+cleanup_code_sha256())
@@ -2094,12 +2111,20 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
             continue
         to_recycle, done = [], 0
         archived = []                       # (action, record) awaiting the batched recycle of their payload
+        # A .gz beside its source, or a zip on the NAS plus a stub, only frees space once the source goes to the Bin.
+        # A held source would keep both copies, and an archived folder's stub stops it from ever being retried, so
+        # the whole class's sources are checked first: if they all fit, every later recycle batch (a subset) fits.
+        held = room([a["path"] for a in acts]) if room is not None and cls in ("gzip", "archive") else {}
         for a in acts:
             if deadline is not None and time.time() > deadline:
                 deferred += 1
                 continue
             if paused():
                 deferred += 1
+                continue
+            if a["path"] in held:
+                print("  REFUSED  {:<11} {}  ({})".format(cls, a["path"], held[a["path"]]))
+                failed += 1
                 continue
             try:
                 why = check(a, cfg, guard, now, memo)
@@ -2474,6 +2499,8 @@ def session(cfg, state: Path) -> int:
             notes.append(note)
     except (OSError, ValueError) as exc:
         notes.append('task archive review unavailable: {}'.format(exc))
+    held_from = len(BIN_HELD)
+    sweep_held = {}
     if sweep_due:
         try:
             res = sweep_temp(cfg)
@@ -2486,6 +2513,7 @@ def session(cfg, state: Path) -> int:
         except Exception as e:                # same rule: the state file is still written
             notes.append("retired-store sweep failed ({}: {})".format(type(e).__name__, str(e)[:200]))
         r = res["rows"]
+        sweep_held = held_by_drive(BIN_HELD[held_from:])   # read before the daily run clears the list
     if daily_due:
         try:
             notes.append(daily.run(cfg))
@@ -2505,6 +2533,8 @@ def session(cfg, state: Path) -> int:
         notes.append("moved {} batch(es) of pruned guard-store files to the Recycle Bin{}".format(
             rr["recycled"], "; {} could not be recycled and were LEFT IN PLACE in .claude/retired (ask the user "
                             "before any permanent delete)".format(rr["failed"]) if rr["failed"] else ""))
+    for root, why in sweep_held.items():
+        notes.append("cleanup held because the Recycle Bin on {} {}".format(root, why))
     if rr["waiting: no Recycle Bin here"]:
         notes.append("{} batch(es) of pruned guard-store files ({:.1f} MiB) wait in .claude/retired: there is no "
                      "Recycle Bin to send them to here, so move them to your trash when you choose".format(

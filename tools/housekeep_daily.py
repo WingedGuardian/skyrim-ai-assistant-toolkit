@@ -483,7 +483,7 @@ def run(cfg, dry=False, now=None) -> str:
                 stamp, done["gib"], done["failed"], done["deferred"])
             if done.get("paused"):
                 summary += " (apply paused because {})".format(done["paused"])
-            for root, why in dict.fromkeys(housekeep.BIN_HELD):     # every held drive, each reason once
+            for root, why in housekeep.held_by_drive(housekeep.BIN_HELD).items():   # one line per held drive
                 summary += "; cleanup held because the Recycle Bin on {} {}".format(root, why)
         outcome = "paused" if done and done.get("paused") else "completed"
     except DailyDeferred as exc:

@@ -59,7 +59,8 @@ def test_only_the_drive_whose_bin_would_overflow_is_held():
 
 
 @pytest.mark.parametrize("broken", ["cap", "used", "size", "volume"])
-def test_anything_unreadable_leaves_the_batch_in_place(broken):
+def test_anything_unreadable_leaves_the_batch_in_place(broken, monkeypatch):
+    monkeypatch.setattr(hk, "BIN_HELD", [])
     error = OSError("access denied")
     caps = {"{c-guid}": error if broken == "cap" else 100 * GIB}
     used = {"C:\\": error if broken == "used" else 0}
@@ -215,3 +216,33 @@ def test_the_policy_limit_is_a_percentage_of_the_drive():
     assert hk.policy_cap_bytes("C:\\", percent_of=lambda: None, total_of=lambda r: 1 / 0) is None
     with pytest.raises(OSError, match="percentage"):
         hk.policy_cap_bytes("C:\\", percent_of=lambda: 250, total_of=lambda r: GIB)
+
+
+def test_a_group_policy_limit_stands_in_for_an_unwritten_per_drive_maximum(monkeypatch):
+    monkeypatch.setattr(hk, "BIN_HELD", [])
+    refused = check(["a"], volumes={"a": C}, caps={"{c-guid}": OSError("no MaxCapacity")}, used={"C:\\": 0},
+                    sizes={"a": GIB}, policy=10 * GIB)
+    assert refused == {}
+    refused = check(["a"], volumes={"a": C}, caps={"{c-guid}": OSError("no MaxCapacity")}, used={"C:\\": 0},
+                    sizes={"a": 11 * GIB}, policy=10 * GIB)
+    assert set(refused) == {"a"} and "10.0 GiB" in refused["a"]
+
+
+def test_a_drive_that_cannot_be_identified_is_named_in_the_summary(monkeypatch):
+    monkeypatch.setattr(hk, "BIN_HELD", [])
+
+    def volume_of(p):
+        raise OSError("no volume")
+
+    hk.bin_room_refusals(["C:\\x\\a.log"], volume_of=volume_of, cap_of=None, policy_of=lambda r: None,
+                         used_of=None, size_of=None)
+    [(drive, why)] = hk.BIN_HELD          # the drive letter on Windows; the whole path where there is none
+    assert drive.startswith("C:") and why == "could not be identified (no volume)"
+
+
+def test_the_summary_names_each_held_drive_once_with_its_latest_numbers():
+    held = [("C:\\", "is full (95.0 of 97.0 GiB): empty it to let cleanup run"),
+            ("D:\\", "could not be checked (access denied)"),
+            ("C:\\", "is full (96.0 of 97.0 GiB): empty it to let cleanup run")]
+    assert hk.held_by_drive(held) == {"C:\\": "is full (96.0 of 97.0 GiB): empty it to let cleanup run",
+                                      "D:\\": "could not be checked (access denied)"}
