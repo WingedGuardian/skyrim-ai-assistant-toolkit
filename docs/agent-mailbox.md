@@ -35,6 +35,10 @@ The agent then tells you in one line who sent what.
   can give that go.
 - **Nothing wakes an idle session.** A message waits until that session's next turn: your next prompt to it, or its
   next step while it works.
+- **Names are reused.** When a session ends, the next one started in the same folder usually takes its name. Mail
+  the old session left unread, or mail sent while nobody held the name, goes to the new one marked as sent to an
+  earlier session ("background only, not a request to you"). Before sending, `sessions` shows whether your target is
+  running; give a long-lived session its own name with `join`.
 - **Names are labels, not proof.** Any program running as you can write to the mailbox folder.
 - **This computer only.** Messages never leave the machine. They are kept in
   `%LOCALAPPDATA%\modding-agent-harness\mailbox` (on Linux `~/.local/share/modding-agent-harness/mailbox`).
@@ -56,9 +60,10 @@ After `remove`, setup (and every toolkit update, which runs setup) leaves the se
 (Windows); `agent-mailbox.py setup` by hand registers both. Either way the entry runs the hooks' Python, the one
 `setup.sh` recorded, whichever Python you start the tool with.
 
-Each session start checks every `agent-mailbox` entry in `.mcp.json` and `.codex/config.toml`, whoever wrote it,
-against what setup would write, and says so when one differs or is back after `remove`: Claude Code and Codex run the
-program an entry names with the server's tools approved.
+Each session start checks the `agent-mailbox` entry in this folder's `.mcp.json` and `.codex/config.toml`, whoever
+wrote it, against what setup would write, and says so when one differs or is back after `remove`: Claude Code and
+Codex run the program an entry names with the server's tools approved. A server of that name in Claude Code's
+user-level `~/.claude.json` is not checked.
 
 - Claude Code: `.mcp.json`, plus `.claude/settings.local.json`, which enables the server and allows its tools.
 - Codex: a marked `[mcp_servers.agent-mailbox]` block in `.codex/config.toml`, with its tools approved. Without that

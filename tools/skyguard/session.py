@@ -113,17 +113,31 @@ def _mailbox_drift(project):
     """"" or one banner: an agent-mailbox MCP entry in this install is not what tools/agent-mailbox.py writes now, or is
     back after `remove`. Claude Code pre-approves the server by NAME (settings.local.json) and Codex auto-approves its
     tools, so whatever program an entry names runs with those approvals; neither .mcp.json nor the Codex block's `args`
-    is in GUARD-FILES.sha256. EVERY host with an entry is checked, whoever wrote it (second review I1). Nothing to read,
-    nothing loaded: a file that does not mention the server costs one read. "missing" (no entry, or Claude Code's
-    settings no longer enable and allow it) runs nothing unprompted and says nothing."""
+    is in GUARD-FILES.sha256. Each host with an entry in THIS project's .mcp.json or .codex/config.toml is checked,
+    whoever wrote it. .mcp.json is PARSED (a JSON escape such as `agent\u002dmailbox` names the same server; one that
+    does not parse starts no server in Claude Code either). config.toml is matched as text: any edit outside the trailing block is
+    already a guard-file difference. Not checked: Claude Code's user-level ~/.claude.json, which can also define a
+    server of that name. "missing" (no entry, or Claude Code's settings no longer enable and allow it) runs nothing
+    unprompted and says nothing."""
+    import json
     root = Path(project)
     mentions = []
-    for host, rel in (("claude", ".mcp.json"), ("codex", ".codex/config.toml")):
+    try:
+        raw = (root / ".mcp.json").read_bytes()
+    except OSError:
+        raw = None
+    if raw is not None:
         try:
-            if b"agent-mailbox" in (root / rel).read_bytes()[:1 << 20]:
-                mentions.append(host)
-        except OSError:
-            pass
+            servers = json.loads(raw.decode("utf-8-sig")).get("mcpServers")
+            if isinstance(servers, dict) and "agent-mailbox" in servers:
+                mentions.append("claude")
+        except (ValueError, AttributeError):
+            pass                                    # Claude Code cannot load it either: no server of it runs
+    try:
+        if b"agent-mailbox" in (root / ".codex" / "config.toml").read_bytes():
+            mentions.append("codex")
+    except OSError:
+        pass
     if not mentions:
         return ""
     tool_file = root / "tools" / "agent-mailbox.py"

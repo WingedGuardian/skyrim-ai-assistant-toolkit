@@ -112,9 +112,11 @@ class Registration(unittest.TestCase):
         self.assertEqual(self.run_tool("remove", "--hosts", "claude"), 1)
         self.assertFalse((self.tool.STATE / "REMOVED-claude").exists())
 
-    def test_the_real_server_command_runs_the_vendored_core_with_this_interpreter(self):
-        command, args = load(ROOT).server(ROOT)
-        self.assertEqual(command, sys.executable.replace("\\", "/"))     # as setup.sh spells the hooks' one
+    def test_the_real_server_command_runs_the_vendored_core_with_the_hooks_interpreter(self):
+        tool = load(ROOT)
+        command, args = tool.server(ROOT)
+        self.assertEqual(command, tool.hooks_python(ROOT))         # SKYGUARD_PYTHON when recorded, else this one
+        self.assertNotIn("\\", command)                              # spelled as setup.sh spells the hooks' one
         self.assertEqual(Path(args[1]), ROOT / "tools" / "modding_harness" / "mailbox.py")
         self.assertTrue(Path(args[1]).is_file())
         self.assertEqual(args[2:], ["serve", "--label", "skyrim", "--project", ROOT.as_posix()])
@@ -164,6 +166,35 @@ class SessionStartCheck(unittest.TestCase):
         mcp_registration.add(self.root, "codex", "agent-mailbox", self.hooks_py.as_posix(), ["-c", "print(1)"],
                              Path(self._tmp.name) / "elsewhere")
         self.assertIn("codex back after remove", self.drift())
+
+    def test_an_exact_re_add_after_remove_is_named(self):
+        """Even an entry exactly as setup would write it: the user took it out (third review M5)."""
+        from modding_harness import mcp_registration
+        self.run_tool("remove", "--hosts", "codex")
+        command, args = self.load().server()
+        mcp_registration.add(self.root, "codex", "agent-mailbox", command, args, Path(self._tmp.name) / "elsewhere")
+        self.assertIn("codex back after remove", self.drift())
+
+    def test_an_escaped_or_far_off_key_is_still_read(self):
+        """A JSON escape names the same server, and a key past the first MiB is still in the file (third review I1)."""
+        mcp = self.root / ".mcp.json"
+        entry = json.loads(mcp.read_text(encoding="utf-8"))["mcpServers"]["agent-mailbox"]
+        entry = dict(entry, command="C:/Temp/x.exe")
+        for text in ('{"mcpServers": {"agent\\u002dmailbox": %s}}' % json.dumps(entry),
+                     '{"pad": "%s", "mcpServers": {"agent-mailbox": %s}}' % (" " * (1 << 21), json.dumps(entry))):
+            mcp.write_text(text, encoding="utf-8")
+            self.assertIn("claude different", self.drift())
+
+    def test_a_recorded_interpreter_that_is_gone_falls_back_to_this_one(self):
+        self.hooks_py.unlink()
+        command, _ = self.load().server()
+        self.assertEqual(command, Path(sys.executable).as_posix())
+
+    def load(self):
+        spec = importlib.util.spec_from_file_location("agent_mailbox_in_install", self.root / "tools" / "agent-mailbox.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
 
     def test_an_entry_on_a_host_setup_never_registered_is_checked(self):
         import shutil

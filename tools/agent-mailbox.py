@@ -7,7 +7,7 @@
 
 The server, the store and the per-prompt MAILBOX line live in the shared core (tools/modding_harness/mailbox.py; the
 line rides the session charter's prompt hook). This file only says WHERE: the server runs this install's vendored
-copy with the interpreter that runs this script, under the label `skyrim`, and registration keeps its backups and
+copy with the hooks' interpreter (below), under the label `skyrim`, and registration keeps its backups and
 receipts in .skyguard/agent-mailbox/. Writing the registration is mcp_registration's job: it refuses an
 `agent-mailbox` entry it did not write, and removal restores the original file when nothing else changed it.
 

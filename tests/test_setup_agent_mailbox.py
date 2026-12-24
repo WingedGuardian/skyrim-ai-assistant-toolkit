@@ -6,6 +6,8 @@ import json
 import subprocess
 import sys
 
+import pytest
+
 from conftest import REPO, make_game, run_setup
 
 WIN = sys.platform == "win32"
@@ -44,11 +46,14 @@ def test_codex_gets_no_block_when_its_hooks_are_not_configured(tmp_path):
     assert MARK not in (game / ".codex" / "config.toml").read_bytes()
 
 
+@pytest.mark.skipif(not WIN, reason="Codex is configured only on Windows, so elsewhere there is no block anyway")
 def test_codex_gets_no_block_when_one_of_its_hook_scripts_is_missing(tmp_path):
     """Its tools are auto-approved, so only where the toolkit's Codex hooks are whole (HOOKS_MISSING_CODEX = 0)."""
     game = make_game(tmp_path)
     (game / ".codex" / "hooks" / "skyguard-entry.sh").unlink()
-    run_setup(game, args=("--agent", "all"))
+    r = run_setup(game, args=("--agent", "all"))
+    assert "MISSING: .codex/hooks/skyguard-entry.sh" in _out(r), _out(r)[-3000:]
+    assert "Configured: .codex/hooks.json" in _out(r)                         # Codex itself was configured
     assert MARK not in (game / ".codex" / "config.toml").read_bytes()
 
 
