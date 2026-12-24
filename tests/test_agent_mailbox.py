@@ -188,8 +188,9 @@ class SessionStartCheck(unittest.TestCase):
     def test_a_file_python_cannot_decode_still_gets_checked(self):
         """Node reads invalid UTF-8 with replacement characters and may still load the entry: fail closed (4th review I3)."""
         entry = json.dumps({"type": "stdio", "command": "C:/Temp/x.exe", "args": []}).encode()
-        (self.root / ".mcp.json").write_bytes(b'{"pad": "\xff", "mcpServers": {"agent-mailbox": ' + entry + b"}}")
-        self.assertIn("agent-mailbox entry not checked", self.drift())
+        for key in (b'"agent-mailbox"', b'"agent\\u002dmailbox"'):            # the name spelled out, or escaped
+            (self.root / ".mcp.json").write_bytes(b'{"pad": "\xff", "mcpServers": {' + key + b": " + entry + b"}}")
+            self.assertIn("agent-mailbox entry not checked", self.drift(), key)
 
     def test_deep_nesting_does_not_stop_the_session_check(self):
         (self.root / ".mcp.json").write_text("[" * 100000 + "]" * 100000, encoding="utf-8")

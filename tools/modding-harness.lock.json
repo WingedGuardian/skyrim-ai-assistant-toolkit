@@ -1,7 +1,7 @@
 {
   "v": 1,
   "project": "modding-agent-harness",
-  "revision": "9acdd302d0d7c9c68583746a76dfb54c14fb076d",
+  "revision": "8c46fee726a2f1a45088619edc738556983790ab",
   "api_version": 1,
   "files": {
     "tools/modding_harness/LICENSE": "07a5c5e4aac6c4eda67565a716c8f4967dc318abe03098e5dee6a8fa7672d619",
