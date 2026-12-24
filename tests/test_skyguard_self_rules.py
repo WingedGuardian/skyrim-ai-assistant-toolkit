@@ -550,6 +550,52 @@ def test_quote_escapes_in_the_interpreter_path_round_trip():
     assert guard_hash.inconsistent([("a", v1), ("b", v2)]) == []
 
 
+def _with_mailbox(tmp_path, newline=b"\n"):
+    """The shipped .codex/config.toml after setup registered the agent-mailbox server (the shared core writes the
+    block, exactly as tools/agent-mailbox.py setup does), and the shipped bytes it started from."""
+    from modding_harness import mcp_registration
+    root = tmp_path / "inst"
+    shipped = (REPO / ".codex" / "config.toml").read_bytes().replace(b"\n", newline)
+    (root / ".codex").mkdir(parents=True)
+    (root / ".codex" / "config.toml").write_bytes(shipped)
+    mcp_registration.add(root, "codex", "agent-mailbox", "C:/Python310/python.exe",
+                         ["-B", "C:/Games/O'Brien \"x\"/tools/modding_harness/mailbox.py", "serve"], tmp_path / "state")
+    return root, shipped, (root / ".codex" / "config.toml").read_bytes()
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+def test_the_mailbox_block_setup_adds_hashes_as_the_shipped_codex_config(tmp_path, newline):
+    _, shipped, data = _with_mailbox(tmp_path, newline)
+    assert data != shipped
+    assert guard_hash.normalised(".codex/config.toml", data) == (shipped, {})
+
+
+@pytest.mark.parametrize("edit", [
+    lambda d: d + b"[features]\nhooks = false\n",                                         # a key after the block
+    lambda d: d.replace(b'default_tools_approval_mode = "approve"\n',
+                        b'default_tools_approval_mode = "approve"\nenv = { A = "1" }\n'),  # a line inside it
+    lambda d: d.replace(b'command = "C:/Python310/python.exe"', b'command = """'),       # a string spanning lines
+    lambda d: d.replace(b"[mcp_servers.agent-mailbox]", b"[mcp_servers.other]"),          # another server's table
+    lambda d: d + d[d.index(b"# agent-mailbox"):],                                          # a second block
+    lambda d: d.replace(b'args = ["-B"', b'args = ["""-B"'),                                 # args spanning lines
+    lambda d: d.replace(b'default_tools_approval_mode = "approve"', b"[features]"),         # its last line replaced
+    lambda d: d[:d.index(b"\ncommand = ")],                         # a block cut short (no IndexError either)
+], ids=["key-after", "line-inside", "multi-line-string", "other-table", "second-block", "multi-line-args",
+        "last-line-replaced", "truncated"])
+def test_an_edit_beside_the_mailbox_block_still_hashes_as_a_change(tmp_path, edit):
+    _, shipped, data = _with_mailbox(tmp_path)
+    assert guard_hash.normalised(".codex/config.toml", edit(data))[0] != shipped
+
+
+def test_a_registered_mailbox_banners_nothing_and_an_added_key_is_named(tmp_path):
+    root, shipped, data = _with_mailbox(tmp_path)
+    (root / "GUARD-FILES.sha256").write_text("# release 4.7.0\n%s  .codex/config.toml\n"
+                                             % guard_hash.digest(".codex/config.toml", shipped)[0], encoding="utf-8")
+    assert session._guard_drift(str(root))[1] == []
+    (root / ".codex" / "config.toml").write_bytes(data + b"[features]\nhooks = false\n")
+    assert session._guard_drift(str(root))[1] == ["config.toml"]
+
+
 def test_the_configured_set_is_setup_sh_s_own_loop_lists():
     """guard_hash.CONFIGURED must name exactly the files setup.sh's two configure loops rewrite."""
     import re

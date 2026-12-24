@@ -1,0 +1,114 @@
+"""tools/agent-mailbox.py: the agent-mailbox MCP server registered in an install for Claude Code and Codex."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(root: Path):
+    spec = importlib.util.spec_from_file_location("agent_mailbox_under_test", ROOT / "tools" / "agent-mailbox.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.ROOT = root
+    module.STATE = root / ".skyguard" / "agent-mailbox"
+    return module
+
+
+class Registration(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "install"
+        self.root.mkdir()
+        self.tool = load(self.root)
+        self.tool.server = lambda root=None, python=None: ("PY", ["-B", "srv.py", "serve", "--label", "skyrim",
+                                                                    "--project", self.root.as_posix()])
+        mailbox_dir = Path(self._tmp.name) / "mailbox"
+        old = os.environ.get("MODDING_HARNESS_MAILBOX_DIR")
+        os.environ["MODDING_HARNESS_MAILBOX_DIR"] = str(mailbox_dir)
+        self.addCleanup(lambda: os.environ.pop("MODDING_HARNESS_MAILBOX_DIR") if old is None
+                        else os.environ.__setitem__("MODDING_HARNESS_MAILBOX_DIR", old))
+
+    def run_tool(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = self.tool.main(list(argv))
+        self.out = out.getvalue()
+        return code
+
+    def test_setup_registers_the_server_for_claude_and_codex(self):
+        self.assertEqual(self.run_tool("setup"), 0)
+        servers = json.loads((self.root / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+        self.assertEqual(servers["agent-mailbox"]["args"][3:5], ["--label", "skyrim"])
+        self.assertIn("[mcp_servers.agent-mailbox]", (self.root / ".codex/config.toml").read_text(encoding="utf-8"))
+
+    def test_setup_twice_changes_nothing(self):
+        self.run_tool("setup")
+        before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file() and "agent-mailbox" not in p.parts}
+        self.assertEqual(self.run_tool("setup"), 0)
+        after = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file() and "agent-mailbox" not in p.parts}
+        self.assertEqual(before, after)
+
+    def test_a_foreign_entry_is_refused_with_exit_1(self):
+        (self.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"agent-mailbox": {"command": "theirs"}}}))
+        self.assertEqual(self.run_tool("setup", "--hosts", "claude"), 1)
+        self.assertEqual(json.loads((self.root / ".mcp.json").read_text())["mcpServers"]["agent-mailbox"],
+                         {"command": "theirs"})
+
+    def test_remove_restores_an_untouched_install(self):
+        self.run_tool("setup")
+        self.assertEqual(self.run_tool("remove"), 0)
+        self.assertFalse((self.root / ".mcp.json").exists())
+        self.assertFalse((self.root / ".codex/config.toml").exists())
+
+    def test_status_names_each_host_state(self):
+        self.run_tool("setup", "--hosts", "claude")
+        self.assertEqual(self.run_tool("status"), 0)
+        self.assertIn("claude: ok", self.out)
+        self.assertIn("codex: missing", self.out)
+        self.assertIn("sessions joined: 0", self.out)
+
+    def test_status_reports_an_outdated_entry_this_tool_wrote(self):
+        self.run_tool("setup")
+        self.tool.server = lambda root=None, python=None: ("PY2", ["-B", "srv.py"])
+        self.run_tool("status")
+        self.assertIn("claude: outdated", self.out)
+        self.assertIn("codex: outdated", self.out)
+
+    def test_after_remove_setup_sh_s_run_leaves_the_server_out(self):
+        self.run_tool("setup")
+        self.run_tool("remove")
+        self.assertEqual(self.run_tool("setup", "--unless-removed"), 0)
+        self.assertFalse((self.root / ".mcp.json").exists())
+        self.assertIn("left out", self.out)
+
+    def test_setup_by_hand_adds_it_back_and_clears_the_removal(self):
+        self.run_tool("setup")
+        self.run_tool("remove")
+        self.run_tool("setup")
+        self.assertTrue((self.root / ".mcp.json").exists())
+        self.run_tool("setup", "--unless-removed")
+        self.assertNotIn("left out", self.out)
+
+    def test_a_refused_remove_does_not_mark_the_server_removed(self):
+        (self.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"agent-mailbox": {"command": "theirs"}}}))
+        self.assertEqual(self.run_tool("remove", "--hosts", "claude"), 1)
+        self.assertFalse((self.tool.STATE / "REMOVED").exists())
+
+    def test_the_real_server_command_runs_the_vendored_core_with_this_interpreter(self):
+        command, args = load(ROOT).server(ROOT)
+        self.assertEqual(command, sys.executable)
+        self.assertEqual(Path(args[1]), ROOT / "tools" / "modding_harness" / "mailbox.py")
+        self.assertTrue(Path(args[1]).is_file())
+        self.assertEqual(args[2:], ["serve", "--label", "skyrim", "--project", ROOT.as_posix()])
+
+
+if __name__ == "__main__":
+    unittest.main()

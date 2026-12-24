@@ -142,8 +142,9 @@ def _guard_drift(project):
             continue
         key = rel.replace(chr(92), "/")
         try:
-            if key in guard_hash.CONFIGURED:
-                # Fix round 1 (C1): a file setup.sh configures is hashed in its repo form, and the interpreter it was
+            if guard_hash.normalises(key):
+                # Fix round 1 (C1): a file setup.sh configures is hashed in its repo form (its slots, or the mailbox
+                # block it registered), and the interpreter it was
                 # given is compared across those files (guard_hash). Small files; the same caps apply.
                 got = None
                 fits = st.st_size <= FILE_CAP and budget["bytes"] + st.st_size <= TOTAL_CAP

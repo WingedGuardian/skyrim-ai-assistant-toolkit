@@ -16,6 +16,13 @@ The value a slot held is returned too. setup.sh writes ONE interpreter (and one 
 compares them across files (consistent_values): a file whose value disagrees with the others was edited after setup
 and is reported as differing even though its normalised hash matches. Residue: an edit that sets the same value in all
 eight files at once is not seen by the hash (the per-call S-SELF-GUARD note still is).
+
+One more file is hashed without what setup adds to it: the shipped .codex/config.toml, where `tools/agent-mailbox.py
+setup` appends the agent-mailbox MCP server as one marked five-line block (the shared core's mcp_registration writes
+it). Only a block in exactly that shape is taken out, together with the blank line written before it: the marker
+comment, the `[mcp_servers.agent-mailbox]` header, `command` and `args` as single-line TOML strings, and the fixed
+approval line. Such a block can only describe that server. A string that runs over several lines, a line added inside
+the block, a second block or any key outside it is left in place and hashes as a difference.
 """
 from __future__ import annotations
 
@@ -46,8 +53,41 @@ CONFIGURED = {
 }
 
 
+# The servers mcp_registration may have appended to a shipped file, by the file (tools/agent-mailbox.py: NAME).
+REGISTERED = {".codex/config.toml": ("agent-mailbox",)}
+_MARK = "# {}: added by modding-agent-harness mcp_registration; remove it with the same tool"   # mcp_registration.MARK
+_TOML_STR = rb'"(?:[^"\\\x00-\x1f\x7f]|\\[btnfr"\\]|\\u[0-9A-Fa-f]{4})*"'               # one basic string, one line
+_COMMAND = re.compile(rb"command = " + _TOML_STR)
+_ARGS = re.compile(rb"args = \[(?:" + _TOML_STR + rb"(?:, " + _TOML_STR + rb")*)?\]")
+
+
+def normalises(rel: str) -> bool:
+    """Whether `rel` is hashed in a repo form other than its bytes as they are."""
+    rel = rel.replace("\\", "/")
+    return rel in CONFIGURED or rel in REGISTERED
+
+
+def _without_block(data: bytes, name: str) -> bytes:
+    """`data` without the first marked block for server `name`, when it has exactly the shape mcp_registration writes."""
+    nl = b"\r\n" if b"\r\n" in data else b"\n"
+    at = data.find(_MARK.format(name).encode("utf-8") + nl)
+    if at < 0:
+        return data
+    lines = data[at:].split(nl, 5)
+    if (len(lines) != 6 or lines[1] != "[mcp_servers.{}]".format(name).encode("utf-8")
+            or not _COMMAND.fullmatch(lines[2]) or not _ARGS.fullmatch(lines[3])
+            or lines[4] != b'default_tools_approval_mode = "approve"'):
+        return data
+    end = at + sum(len(line) + len(nl) for line in lines[:5])
+    start = at - len(nl) if data[:at].endswith(nl + nl) else at       # the blank line written before the block
+    return data[:start] + data[end:]
+
+
 def normalised(rel: str, data: bytes) -> Tuple[bytes, Dict[str, str]]:
-    """(the repo form of `data`, {slot: the value it held}). Files outside CONFIGURED come back unchanged."""
+    """(the repo form of `data`, {slot: the value it held}). Files in neither CONFIGURED nor REGISTERED come
+    back unchanged."""
+    for name in REGISTERED.get(rel.replace("\\", "/"), ()):
+        data = _without_block(data, name)
     slots = CONFIGURED.get(rel.replace("\\", "/"))
     if not slots:
         return data, {}
