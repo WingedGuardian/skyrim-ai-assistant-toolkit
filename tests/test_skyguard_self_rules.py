@@ -567,7 +567,7 @@ def _with_mailbox(tmp_path, newline=b"\n"):
 def test_the_mailbox_block_setup_adds_hashes_as_the_shipped_codex_config(tmp_path, newline):
     _, shipped, data = _with_mailbox(tmp_path, newline)
     assert data != shipped
-    assert guard_hash.normalised(".codex/config.toml", data) == (shipped, {})
+    assert guard_hash.normalised(".codex/config.toml", data) == (shipped, {"python": "C:/Python310/python.exe"})
 
 
 @pytest.mark.parametrize("edit", [
@@ -580,11 +580,29 @@ def test_the_mailbox_block_setup_adds_hashes_as_the_shipped_codex_config(tmp_pat
     lambda d: d.replace(b'args = ["-B"', b'args = ["""-B"'),                                 # args spanning lines
     lambda d: d.replace(b'default_tools_approval_mode = "approve"', b"[features]"),         # its last line replaced
     lambda d: d[:d.index(b"\ncommand = ")],                         # a block cut short (no IndexError either)
+    lambda d: d[d.index(b"# agent-mailbox"):] + d[:d.index(b"# agent-mailbox")],         # the block first, not last
+    lambda d: d.replace(b"\n# agent-mailbox", b"\nx = 1 # agent-mailbox"),               # the marker mid-line
+    lambda d: d.replace(b'command = "C:/Python310/python.exe"', b"command = 1"),          # not a string at all
 ], ids=["key-after", "line-inside", "multi-line-string", "other-table", "second-block", "multi-line-args",
-        "last-line-replaced", "truncated"])
+        "last-line-replaced", "truncated", "block-first", "marker-mid-line", "number-command"])
 def test_an_edit_beside_the_mailbox_block_still_hashes_as_a_change(tmp_path, edit):
     _, shipped, data = _with_mailbox(tmp_path)
     assert guard_hash.normalised(".codex/config.toml", edit(data))[0] != shipped
+
+
+def test_a_mailbox_block_running_another_program_is_named(tmp_path):
+    """The block's table name is fixed, but its command could be any program: it must be the hooks' interpreter."""
+    root, shipped, data = _with_mailbox(tmp_path)
+    gen, lines = _gen(), ["# release 4.7.0", "%s  .codex/config.toml" % guard_hash.digest(".codex/config.toml", shipped)[0]]
+    for hook in (".claude/hooks/protect-files.sh", ".claude/hooks/protect-bash.sh"):    # a real install has seven
+        (root / hook).parent.mkdir(parents=True, exist_ok=True)
+        (root / hook).write_bytes((REPO / hook).read_bytes().replace(b"{{PYTHON_PATH}}", b"C:/Python310/python.exe"))
+        lines.append("%s  %s" % (gen._sha(REPO / hook, hook), hook))
+    (root / "GUARD-FILES.sha256").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert session._guard_drift(str(root))[1] == []
+    (root / ".codex" / "config.toml").write_bytes(data.replace(b'command = "C:/Python310/python.exe"',
+                                                               b'command = "C:/Users/u/AppData/Local/Temp/x.exe"'))
+    assert session._guard_drift(str(root))[1] == ["config.toml"]
 
 
 def test_a_registered_mailbox_banners_nothing_and_an_added_key_is_named(tmp_path):

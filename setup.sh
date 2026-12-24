@@ -1484,13 +1484,16 @@ fi
 # did not write) is a warning, not a failed setup: nothing else depends on the mailbox.
 MBX_HOSTS=""
 if [ -n "$DO_CLAUDE" ]; then MBX_HOSTS="claude"; fi
-if [ -n "$DO_CODEX" ] && [ "$CODEX_STATE" = "configured" ]; then MBX_HOSTS="${MBX_HOSTS:+$MBX_HOSTS,}codex"; fi
+if [ -n "$DO_CODEX" ] && [ "$CODEX_STATE" = "configured" ] && [ "$HOOKS_MISSING_CODEX" = 0 ]; then
+    MBX_HOSTS="${MBX_HOSTS:+$MBX_HOSTS,}codex"            # its tools are auto-approved: only where its hooks are whole
+fi
 MBX_WARNING=""
 if [ -n "$MBX_HOSTS" ]; then
     echo ""
     echo "Agent mailbox: Claude Code and Codex sessions on this PC can message each other (docs/agent-mailbox.md)."
     if [ -z "$PYTHON_PATH" ]; then
         echo "  Not set up: it needs Python 3.10+. Install it and re-run setup.sh."
+        MBX_WARNING="  - WARNING: the agent mailbox is not set up: it needs Python 3.10+."$'\n'
     else
         MBX_RC=0
         MBX_OUT=$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$PYTHON_PATH" -B "$PY_ROOT/tools/agent-mailbox.py" \

@@ -288,15 +288,23 @@ def _mail_note(raw: str) -> str:
     (MEASURED, codex-cli 0.179.0: the session then calls the agent-mailbox `read` tool). It is computed after the
     verdict and never changes it. The shared core matches this hook's ancestor processes against the server's host
     (codex.exe) and costs one folder listing when no inbox on the machine has mail. A test reads only a mailbox it
-    named (MODDING_HARNESS_MAILBOX_DIR), never the machine's."""
+    named (MODDING_HARNESS_MAILBOX_DIR), never the machine's. Skipped past the engine's recovery deadline: a slow
+    mailbox folder must not run into the watchdog, whose exit the wrapper turns into a refusal."""
     in_test = os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("HARNESS_FIXTURE_ROOT")
     if in_test and not os.environ.get("MODDING_HARNESS_MAILBOX_DIR"):
+        return ""
+    if time.monotonic() > _recovery_deadline():
         return ""
     try:
         from modding_harness import mailbox
         return mailbox.notice_from_hook(raw.encode("utf-8", "surrogateescape"))
     except Exception:  # noqa: BLE001 -- information only: never fail or change the call
         return ""
+
+
+def _with_note(v, note: str):
+    """The verdict with `note` put FIRST in its context: codex._cap keeps the head of an oversized context."""
+    return v._replace(context=note + "\n\n" + v.context if v.context else note)
 
 
 def _codex(a, raw: str) -> int:
@@ -334,7 +342,7 @@ def _codex(a, raw: str) -> int:
     else:
         note = _mail_note(raw)
         if note:
-            v = v._replace(context=v.context + "\n\n" + note if v.context else note)
+            v = _with_note(v, note)
     _emit("SKYGUARD-OK\n" + codex.render(v))
     return 0
 

@@ -11,8 +11,13 @@ copy with the interpreter that runs this script, under the label `skyrim`, and r
 receipts in .skyguard/agent-mailbox/. Writing the registration is mcp_registration's job: it refuses an
 `agent-mailbox` entry it did not write, and removal restores the original file when nothing else changed it.
 
-`remove` leaves a REMOVED marker there, so the next setup.sh run (every toolkit update runs one) does not quietly add
-the server back. `setup` run by hand adds it again and clears the marker.
+`remove` leaves a REMOVED-<host> marker there for each host it took the server out of, so the next setup.sh run (every
+toolkit update runs one) does not quietly add it back for that host. `setup` run by hand adds it again and clears the
+marker of each host it set up.
+
+The command is this interpreter, spelled as setup.sh spells the hooks' interpreter (forward slashes): the session-start
+guard check compares the two (tools/skyguard/guard_hash.py) and session._mailbox_drift compares the whole entry with
+what this file would write now.
 
 Exit: 0 done (or nothing to do), 1 refused, 2 bad arguments.
 """
@@ -31,14 +36,15 @@ from modding_harness import mailbox, mcp_registration  # noqa: E402 -- after the
 NAME = "agent-mailbox"
 LABEL = "skyrim"
 STATE = ROOT / ".skyguard" / "agent-mailbox"
-REMOVED = "REMOVED"
+REMOVED = "REMOVED-{}"
 
 
 def server(root: Path = None, python: str = None):
     """(command, args) the hosts start: the vendored core server, run by this interpreter."""
     root = Path(root or ROOT)
     script = (root / "tools" / "modding_harness" / "mailbox.py").as_posix()
-    return python or sys.executable, ["-B", script, "serve", "--label", LABEL, "--project", root.as_posix()]
+    return ((python or sys.executable).replace("\\", "/"),
+            ["-B", script, "serve", "--label", LABEL, "--project", root.as_posix()])
 
 
 def main(argv=None) -> int:
@@ -46,38 +52,38 @@ def main(argv=None) -> int:
     parser.add_argument("command", choices=("setup", "status", "remove"))
     parser.add_argument("--hosts", default="claude,codex", help="comma-separated: claude, codex")
     parser.add_argument("--unless-removed", action="store_true",
-                        help="setup only: do nothing when `remove` took the server out earlier (setup.sh uses this)")
+                        help="setup only: skip each host `remove` took the server out of (setup.sh uses this)")
     args = parser.parse_args(argv)
     hosts = [h.strip() for h in args.hosts.split(",") if h.strip()]
-    marker = STATE / REMOVED
-    if args.command == "setup" and args.unless_removed and marker.is_file():
-        print("agent mailbox: left out, as `python tools/agent-mailbox.py remove` asked; `... setup` adds it again")
-        return 0
+    if args.command == "setup" and args.unless_removed:
+        left = [h for h in hosts if (STATE / REMOVED.format(h)).is_file()]
+        for host in left:
+            print("{}: left out, as `python tools/agent-mailbox.py remove` asked; `... setup` adds it again".format(host))
+        hosts = [h for h in hosts if h not in left]
     command, cmd_args = server()
     code = 0
     for host in hosts:
+        marker = STATE / REMOVED.format(host)
         try:
             if args.command == "setup":
                 changed = mcp_registration.add(ROOT, host, NAME, command, cmd_args, STATE)
                 print("{}: {}".format(host, "added ({})".format(", ".join(changed)) if changed else "already set up"))
+                marker.unlink(missing_ok=True)
             elif args.command == "remove":
                 changed = mcp_registration.remove(ROOT, host, NAME, command, cmd_args, STATE)
                 print("{}: {}".format(host, "removed ({})".format(", ".join(changed)) if changed else "not set up"))
+                STATE.mkdir(parents=True, exist_ok=True)
+                marker.write_text("removed {} by tools/agent-mailbox.py remove; setup.sh leaves the server out for {} "
+                                  "until `python tools/agent-mailbox.py setup` is run\n".format(
+                                      time.strftime("%Y-%m-%d %H:%M"), host), encoding="utf-8")
             else:
-                print("{}: {}".format(host, mcp_registration.check(ROOT, host, NAME, command, cmd_args, STATE)))
+                state = mcp_registration.check(ROOT, host, NAME, command, cmd_args, STATE)
+                print("{}: {}{}".format(host, state, " (removed by hand: setup.sh leaves it out)"
+                                        if marker.is_file() else ""))
         except mcp_registration.Refused as exc:
             print("{}: REFUSED: {}".format(host, exc))
             code = 1
-    if code == 0 and args.command == "remove":
-        STATE.mkdir(parents=True, exist_ok=True)
-        marker.write_text("removed {} by tools/agent-mailbox.py remove; setup.sh leaves the server out until "
-                          "`python tools/agent-mailbox.py setup` is run\n".format(time.strftime("%Y-%m-%d %H:%M")),
-                          encoding="utf-8")
-    elif code == 0 and args.command == "setup":
-        marker.unlink(missing_ok=True)
     if args.command == "status":
-        if marker.is_file():
-            print("removed by hand: setup.sh leaves it out until `python tools/agent-mailbox.py setup`")
         rows = mailbox.Mailbox().sessions()
         live = [r["name"] for r in rows if r["live"]]
         print("sessions joined: {} ({} live{})".format(len(rows), len(live), ": " + ", ".join(live) if live else ""))

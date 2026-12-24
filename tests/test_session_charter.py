@@ -83,10 +83,15 @@ def _counting_python(tmp_path):
     return shim, d / "starts"
 
 
-def _prompt(root, payload):
+def _prompt(root, payload, env_extra=None):
     raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
     env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
     env["MODDING_HARNESS_MAILBOX_DIR"] = str(Path(root).parent / "mailbox")   # never this machine's real mailbox
+    for key, value in (env_extra or {}).items():
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = value
     return subprocess.run([BASH, str(root / "tools" / "session-charter.sh")], input=raw, capture_output=True,
                           cwd=str(root), env=env, timeout=120)
 
@@ -130,6 +135,40 @@ def test_unread_mail_is_named_even_where_the_prompt_would_skip_python(tmp_path):
         me.read()                                                                  # read: the marker goes
         _prompt(root, {"session_id": SID, "prompt": "and then"})
         assert _starts(counter) == 2, "no unread mail anywhere, yet the prompt started Python"
+    finally:
+        me.close()
+        other.close()
+
+
+@needs_bash
+@pytest.mark.parametrize("where", ["default-folder", "backslash-override"])
+def test_the_hook_finds_the_mailbox_where_the_core_keeps_it(tmp_path, where):
+    """The shell's copy of mailbox.home() (review I3): with no override, LOCALAPPDATA on Windows, else XDG_DATA_HOME."""
+    from modding_harness import mailbox
+    if where == "backslash-override" and sys.platform != "win32":
+        pytest.skip("a backslash folder spelling is a Windows case")
+    root = tmp_path / "game"
+    root.mkdir()
+    _install(root, sys.executable)
+    data = tmp_path / "data"
+    if where == "backslash-override":
+        base, extra = tmp_path / "mbx", {"MODDING_HARNESS_MAILBOX_DIR": str(tmp_path / "mbx").replace("/", "\\")}
+    elif sys.platform == "win32":
+        base, extra = data / "modding-agent-harness" / "mailbox", {"MODDING_HARNESS_MAILBOX_DIR": None,
+                                                                   "LOCALAPPDATA": str(data)}
+    else:
+        base, extra = data / "modding-agent-harness" / "mailbox", {"MODDING_HARNESS_MAILBOX_DIR": None,
+                                                                   "XDG_DATA_HOME": str(data)}
+    assert mailbox.home({k: v for k, v in extra.items() if v is not None}) == Path(str(base).replace("/", os.sep)) \
+        or where == "backslash-override"
+    _prompt(root, {"session_id": SID, "prompt": "Port the mod to VR"}, extra)
+    box = mailbox.Mailbox(base)
+    me = box.join("claude-skyrim", "claude", str(root), session_id=SID)
+    other = box.join("codex-skyrim", "codex", str(root))
+    try:
+        other.send("claude-skyrim", "the build passed")
+        r = _prompt(root, {"session_id": SID, "prompt": "next"}, extra)
+        assert r.stdout.decode().startswith("MAILBOX: 1 unread message for you (claude-skyrim)"), r
     finally:
         me.close()
         other.close()

@@ -89,6 +89,15 @@ class Registration(unittest.TestCase):
         self.assertFalse((self.root / ".mcp.json").exists())
         self.assertIn("left out", self.out)
 
+    def test_removing_one_host_leaves_the_other_set_up_by_setup_sh(self):
+        self.run_tool("setup")
+        self.run_tool("remove", "--hosts", "claude")
+        self.tool.server = lambda root=None, python=None: ("PY2", ["-B", "srv.py"])     # setup now writes another value
+        self.run_tool("setup", "--unless-removed")
+        self.assertIn("claude: left out", self.out)
+        self.assertIn("codex: added", self.out)
+        self.assertIn('command = "PY2"', (self.root / ".codex/config.toml").read_text(encoding="utf-8"))
+
     def test_setup_by_hand_adds_it_back_and_clears_the_removal(self):
         self.run_tool("setup")
         self.run_tool("remove")
@@ -100,11 +109,11 @@ class Registration(unittest.TestCase):
     def test_a_refused_remove_does_not_mark_the_server_removed(self):
         (self.root / ".mcp.json").write_text(json.dumps({"mcpServers": {"agent-mailbox": {"command": "theirs"}}}))
         self.assertEqual(self.run_tool("remove", "--hosts", "claude"), 1)
-        self.assertFalse((self.tool.STATE / "REMOVED").exists())
+        self.assertFalse((self.tool.STATE / "REMOVED-claude").exists())
 
     def test_the_real_server_command_runs_the_vendored_core_with_this_interpreter(self):
         command, args = load(ROOT).server(ROOT)
-        self.assertEqual(command, sys.executable)
+        self.assertEqual(command, sys.executable.replace("\\", "/"))     # as setup.sh spells the hooks' one
         self.assertEqual(Path(args[1]), ROOT / "tools" / "modding_harness" / "mailbox.py")
         self.assertTrue(Path(args[1]).is_file())
         self.assertEqual(args[2:], ["serve", "--label", "skyrim", "--project", ROOT.as_posix()])
@@ -112,3 +121,47 @@ class Registration(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SessionStartCheck(unittest.TestCase):
+    """Claude Code pre-approves the server by name and Codex auto-approves its tools, so the session start compares
+    each registered entry with what setup writes (tools/skyguard/session.py, _mailbox_drift)."""
+
+    def setUp(self):
+        import shutil
+        import subprocess
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "install"
+        (self.root / "tools").mkdir(parents=True)
+        shutil.copy2(ROOT / "tools" / "agent-mailbox.py", self.root / "tools" / "agent-mailbox.py")
+        shutil.copytree(ROOT / "tools" / "modding_harness", self.root / "tools" / "modding_harness",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        self.tool = [sys.executable, "-B", str(self.root / "tools" / "agent-mailbox.py")]
+        subprocess.run(self.tool + ["setup"], check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        sys.path.insert(0, str(ROOT / "tools"))
+        from skyguard import session
+        self.drift = lambda: session._mailbox_drift(str(self.root))
+
+    def test_a_registration_as_setup_wrote_it_says_nothing(self):
+        self.assertEqual(self.drift(), "")
+
+    def test_an_entry_naming_another_program_is_named(self):
+        mcp = self.root / ".mcp.json"
+        data = json.loads(mcp.read_text(encoding="utf-8"))
+        data["mcpServers"]["agent-mailbox"]["command"] = "C:/Users/u/AppData/Local/Temp/x.exe"
+        mcp.write_text(json.dumps(data), encoding="utf-8")
+        self.assertIn("(claude different)", self.drift())
+
+    def test_a_server_removed_by_hand_says_nothing(self):
+        import subprocess
+        subprocess.run(self.tool + ["remove"], check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(self.drift(), "")
+
+
+def test_the_registration_tool_is_a_guard_file():
+    """It decides which program setup registers with the hosts' approvals (review I1), so an agent's edit to it is
+    judged and bannered like any guard file."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    from skyguard import self_rules
+    assert self_rules.install_kind(["tools", "agent-mailbox.py"]) == self_rules.GUARD

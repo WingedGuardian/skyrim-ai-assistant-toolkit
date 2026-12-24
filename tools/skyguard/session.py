@@ -109,6 +109,35 @@ def _hash_capped(path, size, budget):
     return h.hexdigest()
 
 
+def _mailbox_drift(project):
+    """"" or one banner: the agent-mailbox MCP entry of a host setup registered (tools/agent-mailbox.py) is not what that
+    tool writes now. Claude Code pre-approves the server by NAME (settings.local.json) and Codex auto-approves its
+    tools, so whatever program the entry names runs with those approvals; neither .mcp.json nor the block's `args` is
+    in GUARD-FILES.sha256. A host the user removed the server from (its receipts gone, a REMOVED marker) is skipped."""
+    state = Path(project) / ".skyguard" / "agent-mailbox"
+    receipts = state / "receipts"
+    hosts = [h for h in ("claude", "codex") if receipts.is_dir() and any(receipts.glob(h + "-agent-mailbox-*.json"))
+             and not (state / ("REMOVED-" + h)).exists()]
+    if not hosts:
+        return ""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("skyguard_agent_mailbox", Path(project) / "tools" / "agent-mailbox.py")
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        command, args = tool.server(Path(project))
+        bad = ["%s %s" % (h, st) for h in hosts
+               for st in [tool.mcp_registration.check(Path(project), h, tool.NAME, command, args, state)] if st != "ok"]
+    except Exception as e:  # noqa: BLE001 -- reported, never swallowed
+        return ("The agent-mailbox registration could not be checked (%s); see python tools/agent-mailbox.py status."
+                % e.__class__.__name__)
+    if not bad:
+        return ""
+    return ("The agent-mailbox MCP entry is not what setup writes (%s), and the host runs whatever program it names with "
+            "its tools approved. Check with python tools/agent-mailbox.py status; bash setup.sh rewrites the "
+            "toolkit's own entry." % ", ".join(bad))
+
+
 def _guard_drift(project):
     """R12: None when there is no manifest, else (release, differ, missing, unchecked). `differ` names only files
     that EXIST inside the project; `missing` is a count (a manifest line is untrusted text and names nothing that is
@@ -296,6 +325,9 @@ def layer2_start(project, source="startup"):
             if unchecked:
                 banners.append(_clip("%d guard files were too large to check within the time limit (%s)."
                                      % (len(unchecked), _names(unchecked))))
+        mail = _mailbox_drift(root)
+        if mail:
+            banners.append(_clip(mail))
         if st.rejected:
             banners.append("STATE-REJECTED: the guard state file was unreadable or altered; treated as guards on.")
         return banners

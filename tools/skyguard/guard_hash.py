@@ -21,13 +21,18 @@ One more file is hashed without what setup adds to it: the shipped .codex/config
 setup` appends the agent-mailbox MCP server as one marked five-line block (the shared core's mcp_registration writes
 it). Only a block in exactly that shape is taken out, together with the blank line written before it: the marker
 comment, the `[mcp_servers.agent-mailbox]` header, `command` and `args` as single-line TOML strings, and the fixed
-approval line. Such a block can only describe that server. A string that runs over several lines, a line added inside
-the block, a second block or any key outside it is left in place and hashes as a difference.
+approval line, at the END of the file (where `add` puts it). A string that runs over several lines, a line added inside
+the block, a block anywhere but last, a second block or any key outside it is left in place and hashes as a
+difference. The table name is fixed, but `command` could name any program: so its value is returned as the `python`
+slot, and inconsistent() reports the file when it is not the interpreter setup.sh wrote into the hooks
+(tools/agent-mailbox.py registers that same interpreter). The session start also compares the whole registration with
+what setup writes (session._mailbox_drift), which covers `args` and Claude Code's .mcp.json.
 """
 from __future__ import annotations
 
 import collections
 import hashlib
+import json
 import re
 from typing import Dict, Iterable, List, Tuple
 
@@ -67,27 +72,33 @@ def normalises(rel: str) -> bool:
     return rel in CONFIGURED or rel in REGISTERED
 
 
-def _without_block(data: bytes, name: str) -> bytes:
-    """`data` without the first marked block for server `name`, when it has exactly the shape mcp_registration writes."""
+def _without_block(data: bytes, name: str) -> Tuple[bytes, Dict[str, str]]:
+    """(`data` without the marked block for server `name`, {"python": its command}) when the block has exactly the shape
+    mcp_registration writes and ends the file; else (data, {})."""
     nl = b"\r\n" if b"\r\n" in data else b"\n"
     at = data.find(_MARK.format(name).encode("utf-8") + nl)
-    if at < 0:
-        return data
+    if at < 0:                          # (text before the marker on its line stays in what is hashed)
+        return data, {}
     lines = data[at:].split(nl, 5)
-    if (len(lines) != 6 or lines[1] != "[mcp_servers.{}]".format(name).encode("utf-8")
+    if (len(lines) != 6 or lines[5] != b"" or lines[1] != "[mcp_servers.{}]".format(name).encode("utf-8")
             or not _COMMAND.fullmatch(lines[2]) or not _ARGS.fullmatch(lines[3])
             or lines[4] != b'default_tools_approval_mode = "approve"'):
-        return data
-    end = at + sum(len(line) + len(nl) for line in lines[:5])
+        return data, {}
+    try:
+        command = json.loads(lines[2][len(b"command = "):].decode("utf-8"))    # a TOML basic string is JSON here
+    except ValueError:
+        return data, {}
     start = at - len(nl) if data[:at].endswith(nl + nl) else at       # the blank line written before the block
-    return data[:start] + data[end:]
+    return data[:start], {"python": command}
 
 
 def normalised(rel: str, data: bytes) -> Tuple[bytes, Dict[str, str]]:
     """(the repo form of `data`, {slot: the value it held}). Files in neither CONFIGURED nor REGISTERED come
     back unchanged."""
     for name in REGISTERED.get(rel.replace("\\", "/"), ()):
-        data = _without_block(data, name)
+        data, held = _without_block(data, name)
+        if held:
+            return data, held
     slots = CONFIGURED.get(rel.replace("\\", "/"))
     if not slots:
         return data, {}

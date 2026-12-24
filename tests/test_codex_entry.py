@@ -306,8 +306,30 @@ def test_a_test_run_never_reads_the_machine_s_mailbox(monkeypatch):
     monkeypatch.setattr(mailbox, "notice_from_hook", lambda raw: "MAILBOX: from the machine's store")
     monkeypatch.delenv("MODDING_HARNESS_MAILBOX_DIR", raising=False)
     assert run._mail_note("{}") == ""                    # PYTEST_CURRENT_TEST is set: no mailbox was named
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setenv("HARNESS_FIXTURE_ROOT", "x")                 # the other test marker
+    assert run._mail_note("{}") == ""
     monkeypatch.setenv("MODDING_HARNESS_MAILBOX_DIR", "named-by-the-test")
     assert run._mail_note("{}") == "MAILBOX: from the machine's store"
+
+
+def test_the_mail_note_comes_before_a_guard_s_own_advice():
+    """codex._cap keeps the head of an oversized context, so a long warning must not push the note out."""
+    from skyguard import run
+    from skyguard.verdict import Verdict
+    v = run._with_note(Verdict("allow", context="x" * 9000), "MAILBOX: 1 unread")
+    assert v.context.startswith("MAILBOX: 1 unread\n\n") and v.decision == "allow"
+    assert run._with_note(Verdict("allow"), "MAILBOX: 1 unread").context == "MAILBOX: 1 unread"
+
+
+def test_the_mail_note_is_skipped_past_the_engine_deadline(monkeypatch):
+    """A slow mailbox folder must not run into the watchdog, whose exit the wrapper turns into a refusal."""
+    from skyguard import run
+    from modding_harness import mailbox
+    monkeypatch.setattr(mailbox, "notice_from_hook", lambda raw: "MAILBOX: x")
+    monkeypatch.setenv("MODDING_HARNESS_MAILBOX_DIR", "named-by-the-test")
+    monkeypatch.setattr(run, "_recovery_deadline", lambda: 0.0)
+    assert run._mail_note("{}") == ""
 
 
 @pytest.mark.parametrize("entry", ENTRIES)

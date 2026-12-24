@@ -119,6 +119,10 @@ def install_kind(rel: List[str]) -> str:
         return GUARD
     if rel in (["tools", "session-charter.sh"], ["tools", "kb-guard.sh"]):   # registered hooks, outside .claude/hooks
         return GUARD
+    # agent-mailbox.py decides which program setup registers with the hosts' approvals (Claude Code by name, Codex
+    # auto-approve): an edit there would reach the hosts at the next setup or update (4.7 review I1).
+    if rel == ["tools", "agent-mailbox.py"]:
+        return GUARD
     return ""
 
 

@@ -28,6 +28,13 @@ REPO = Path(__file__).resolve().parent.parent
 # No test, and no hook a test runs (most copy os.environ), may launch the real session-start temp sweep or reach the
 # real Recycle Bin (tools/skyguard/run.py, tools/housekeep.py). A test that means to exercise either sets it back.
 os.environ["SKYGUARD_HOUSEKEEP_SWEEP"] = "off"
+# The shared core's prompt hook names unread agent-mailbox mail from the machine's store; run inside a real agent session
+# with mail, a test of that hook would print it. Tests read a store that does not exist unless they name one (reading
+# never creates it).
+if not os.environ.get("MODDING_HARNESS_MAILBOX_DIR"):
+    import tempfile as _tempfile
+    os.environ["MODDING_HARNESS_MAILBOX_DIR"] = os.path.join(_tempfile.gettempdir(),
+                                                             "skyrim-tests-no-mailbox-%d" % os.getpid())
 BIN = Path(__file__).resolve().parent / "bin"
 BS = chr(92)  # backslash, spelled this way to keep escapes out of this file
 # THE install path of the guard corpus and of every test that replays or extends its rows: tests/guard_corpus/
