@@ -888,6 +888,8 @@ def require_context_turn(owner, *, cold=False):
     keys = ("owner", "kind", "claimed_at", "reason")
     details = [book.details(slot) or {} for slot in sc.SLOTS]
     turns = [{key: row.get(key) for key in keys} for row in details]
+    # The file-level check is deliberate: this is the owner verifying its OWN turn, and a row another tool may have
+    # rewritten still has to match the turn's identity below. The per-row mark protects against OTHER sessions.
     if (not book.trusted() or any(book.value.get(slot) != owner for slot in sc.SLOTS)
             or turns[0] != turns[1] or turns[0]["owner"] != owner or turns[0]["kind"] != "process"
             or not str(turns[0]["reason"]).startswith("queued launch:")):
