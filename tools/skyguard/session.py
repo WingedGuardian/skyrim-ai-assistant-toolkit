@@ -115,9 +115,10 @@ def _mailbox_drift(project):
     tools, so whatever program an entry names runs with those approvals; neither .mcp.json nor the Codex block's `args`
     is in GUARD-FILES.sha256. Each host with an entry in THIS project's .mcp.json or .codex/config.toml is checked,
     whoever wrote it. .mcp.json is PARSED (a JSON escape such as `agent\u002dmailbox` names the same server; one that
-    does not parse starts no server in Claude Code either). config.toml is matched as text: any edit outside the trailing block is
-    already a guard-file difference. Not checked: Claude Code's user-level ~/.claude.json, which can also define a
-    server of that name. "missing" (no entry, or Claude Code's settings no longer enable and allow it) runs nothing
+    does not parse starts no server in Claude Code either, unless it names the server: then it is "not checked"). config.toml is matched as text: any edit outside the trailing block is
+    already a guard-file difference. Not checked: Claude Code's ~/.claude.json (user and local scope; a local entry
+    for this project overrides .mcp.json) and Codex's ~/.codex/config.toml, which can also define a server of that
+    name. "missing" (no entry, or Claude Code's settings no longer enable and allow it) runs nothing
     unprompted and says nothing."""
     import json
     root = Path(project)
@@ -131,8 +132,12 @@ def _mailbox_drift(project):
             servers = json.loads(raw.decode("utf-8-sig")).get("mcpServers")
             if isinstance(servers, dict) and "agent-mailbox" in servers:
                 mentions.append("claude")
-        except (ValueError, AttributeError):
-            pass                                    # Claude Code cannot load it either: no server of it runs
+        except (ValueError, AttributeError, RecursionError):
+            # Strict JSON in Claude Code rejects most of what Python rejects, but Node reads invalid UTF-8 with
+            # replacement characters and may still load the entry: if the server is named at all, check it (the check
+            # then reports it could not read the file).
+            if b"agent-mailbox" in raw or b"\\u" in raw:
+                mentions.append("claude")
     try:
         if b"agent-mailbox" in (root / ".codex" / "config.toml").read_bytes():
             mentions.append("codex")

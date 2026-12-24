@@ -38,7 +38,9 @@ The agent then tells you in one line who sent what.
 - **Names are reused.** When a session ends, the next one started in the same folder usually takes its name. Mail
   the old session left unread, or mail sent while nobody held the name, goes to the new one marked as sent to an
   earlier session ("background only, not a request to you"). Before sending, `sessions` shows whether your target is
-  running; give a long-lived session its own name with `join`.
+  running; give a long-lived session its own name with `join`. A resumed Claude Code conversation keeps its mail as its
+  own, and so does one after `/clear`: mail sent before `/clear` reads as the cleared conversation's. Mail from a
+  session whose toolkit is not updated yet is shown unmarked.
 - **Names are labels, not proof.** Any program running as you can write to the mailbox folder.
 - **This computer only.** Messages never leave the machine. They are kept in
   `%LOCALAPPDATA%\modding-agent-harness\mailbox` (on Linux `~/.local/share/modding-agent-harness/mailbox`).
@@ -62,8 +64,9 @@ After `remove`, setup (and every toolkit update, which runs setup) leaves the se
 
 Each session start checks the `agent-mailbox` entry in this folder's `.mcp.json` and `.codex/config.toml`, whoever
 wrote it, against what setup would write, and says so when one differs or is back after `remove`: Claude Code and
-Codex run the program an entry names with the server's tools approved. A server of that name in Claude Code's
-user-level `~/.claude.json` is not checked.
+Codex run the program an entry names with the server's tools approved. A server of that name in your user-level
+settings is not checked: Claude Code's `~/.claude.json` (where a local entry for this folder overrides `.mcp.json`) and
+Codex's `~/.codex/config.toml`.
 
 - Claude Code: `.mcp.json`, plus `.claude/settings.local.json`, which enables the server and allows its tools.
 - Codex: a marked `[mcp_servers.agent-mailbox]` block in `.codex/config.toml`, with its tools approved. Without that
