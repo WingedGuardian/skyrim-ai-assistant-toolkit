@@ -171,6 +171,10 @@ def context(config, snapshot):
     if config["edition"] == "VR":
         limits.append("The VR supplemental archive list is ranked with the base archives, so a BSA-vs-BSA winner "
                       "involving it may differ from the engine; presence is unaffected.")
+    if getattr(snapshot, "uncertain_dlc", None):
+        limits.append("The engine order of " + ", ".join(snapshot.uncertain_dlc) + " varies between Skyrim VR "
+                      "installations and is not known here: where two of them change the same record, or their archives "
+                      "supply the same asset, the reported winner may be wrong; active_plugins lists them in a default order. Writes are refused until SKYRIM_RUNTIME_ORDER is set.")
     if not coverage["complete"]:
         limits.append("Archive coverage is incomplete (see archive_coverage.uncertain): an asset reported absent may "
                       "still be supplied by an archive that was not scanned.")

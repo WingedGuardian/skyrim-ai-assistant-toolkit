@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 
@@ -12,9 +13,12 @@ from .files import contained, plain_plugin, sha
 from modding_harness.durable import identity
 
 BASE = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
+# SkyrimVRESL DataHandler.h and tesfilehooks.h define this as a separate file type.
+VR_OVERLAY = 1 << 20
+MO2_PLUGINS_ENCODING = "mbcs" if os.name == "nt" else "cp1252"
 
 
-def plugin_header(path):
+def plugin_header(path, *, include_version=False):
     with Path(path).open("rb") as stream:
         raw = stream.read(24)
         if len(raw) != 24 or raw[:4] != b"TES4":
@@ -26,6 +30,7 @@ def plugin_header(path):
     if len(body) != size:
         raise Refusal("Truncated TES4 header: " + str(path))
     masters, pos, extended = [], 0, None
+    version = None
     while pos < len(body):
         if pos + 6 > len(body):
             raise Refusal("Truncated TES4 subrecord: " + str(path))
@@ -43,16 +48,21 @@ def plugin_header(path):
             raise Refusal("Truncated TES4 subrecord payload: " + str(path))
         if sig == b"MAST":
             masters.append(plain_plugin(body[pos:pos + length].rstrip(b"\0").decode("cp1252")))
+        elif include_version and sig == b"HEDR" and length >= 4:
+            version = round(struct.unpack_from("<f", body, pos)[0], 2)
         pos += length
     if extended is not None:
         raise Refusal("Dangling extended TES4 subrecord: " + str(path))
-    return {"flags": flags, "masters": masters,
-            "master": bool(flags & 1) or Path(path).suffix.lower() in (".esm", ".esl"),
-            "light": bool(flags & 0x200) or Path(path).suffix.lower() == ".esl"}
+    header = {"flags": flags, "masters": masters,
+              "master": bool(flags & 1) or Path(path).suffix.lower() in (".esm", ".esl"),
+              "light": bool(flags & 0x200) or Path(path).suffix.lower() == ".esl"}
+    if include_version:
+        header["version"] = version
+    return header
 
 
-def parse_plugins(raw):
-    text = raw.decode("utf-8-sig") if raw.startswith(b"\xef\xbb\xbf") else raw.decode("cp1252")
+def parse_plugins(raw, *, encoding="cp1252"):
+    text = raw.decode("utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else encoding)
     rows, seen = [], set()
     for line in text.splitlines():
         line = line.strip()
@@ -198,20 +208,25 @@ def archive_inputs(config, plugin_paths, roots):
     return coverage, json.dumps(sources, sort_keys=True).encode()
 
 
-def capture(config):
+def read_order(config, *, hash_contents=False):
+    """Resolve current active files once for House Carl and skyrim-winner."""
+    edition = config["edition"]
+    if edition not in ("VR", "SE", "AE"):
+        raise Refusal("Unsupported Skyrim runtime for load-order resolution: " + edition)
     data = Path(config["data_dir"])
     source = Path(config["plugins_txt"])
     raw = source.read_bytes()
-    rows = parse_plugins(raw)
+    provider = config.get("asset_provider")
+    mo2 = provider in ("mo2", "mo2-vfs")
+    rows = parse_plugins(raw, encoding=MO2_PLUGINS_ENCODING) if mo2 else parse_plugins(raw)
     priority = config.get("asset_roots", [])
     disk = {p.name.casefold(): p for p in data.iterdir()
             if p.is_file() and p.suffix.lower() in (".esp", ".esm", ".esl")}
     extra = b""
-    if config.get("asset_provider") == "mo2":
-        profile = source.parent
+    profile = source.parent
+    if mo2:
         mods_raw = (profile / "modlist.txt").read_bytes()
-        order_raw = (profile / "loadorder.txt").read_bytes()
-        extra += mods_raw + order_raw
+        extra += mods_raw
         priority = [str(Path(config["mods_dir"]) / line[1:].strip())
                     for line in mods_raw.decode("utf-8-sig").splitlines()
                     if line.startswith("+") and not line.strip().endswith("_separator")]
@@ -224,17 +239,25 @@ def capture(config):
                 for p in Path(directory).iterdir():
                     if p.is_file() and p.suffix.lower() in (".esp", ".esm", ".esl"):
                         disk[p.name.casefold()] = p
+        order_raw = (profile / "loadorder.txt").read_bytes()
+        extra += order_raw
         active_set = {n.casefold() for n, enabled in rows if enabled}
-        order_names = [n for n, _ in parse_plugins(order_raw)]
+        # MO2 writes loadorder.txt in UTF-8 and plugins.txt in the Windows code page.
+        try:
+            order_rows = parse_plugins(order_raw, encoding="utf-8-sig")
+        except UnicodeDecodeError:
+            order_rows = parse_plugins(order_raw, encoding=MO2_PLUGINS_ENCODING)
+        order_names = [name for name, _ in order_rows]
         missing = active_set - {n.casefold() for n in order_names}
         if missing:
             raise Refusal("MO2 profile order omits checked plugins: " + ", ".join(sorted(missing)))
         rows = [(n, n.casefold() in active_set) for n in order_names]
-        config = {**config, "asset_roots": priority}
-    fixed = list(BASE) + (["SkyrimVR.esm"] if config["edition"] == "VR" else [])
+    fixed = list(BASE) + (["SkyrimVR.esm"] if edition == "VR" else [])
     ccc = data.parent / "Skyrim.ccc"
-    if ccc.exists():
-        fixed += [n for n, _active in parse_plugins(ccc.read_bytes())]
+    if edition != "VR" and ccc.is_file():
+        ccc_raw = ccc.read_bytes()
+        extra += ccc_raw
+        fixed += [n for n, _active in parse_plugins(ccc_raw)]
     fixed = list(dict.fromkeys(disk[n.casefold()].name for n in fixed if n.casefold() in disk))
     if not fixed or fixed[0].casefold() != "skyrim.esm":
         raise Refusal("Skyrim.esm is missing from the configured Data folder.")
@@ -244,19 +267,46 @@ def capture(config):
         if name.casefold() not in disk:
             raise Refusal("Enabled plugin missing from deployed Data: " + name)
         path = disk[name.casefold()]
+        if provider == "mo2-vfs":
+            virtual = data / path.name
+            if not virtual.is_file() or not virtual.samefile(path):
+                raise Refusal("MO2 virtual Data cannot see the profile's active file: " + path.name
+                              + ". Run skyrim-winner inside that MO2 profile.")
         before = identity(path)
         paths[path.name] = path
         headers[path.name] = plugin_header(path)
-        content[path.name] = sha(path)
+        if hash_contents:
+            content[path.name] = sha(path)
         if identity(path) != before:
             raise Refusal("Plugin changed during capture; retry: " + path.name)
-    if config["edition"] == "VR" and any(h["light"] for h in headers.values()):
-        if not any((Path(p) / "SKSE/Plugins/skyrimvresl.dll").is_file() for p in [data, *priority]):
-            raise Refusal("Light plugins on VR require installed Skyrim VR ESL Support; not found.")
-    # Wrye displays stable master/non-master blocks, with forced masters first.
+    light_supported = edition != "VR" or any(
+        (Path(p) / "SKSE/Plugins/skyrimvresl.dll").is_file() for p in [data, *priority]
+    )
+    if not light_supported and any(h["light"] for h in headers.values()):
+        raise Refusal("Light plugins on VR require installed Skyrim VR ESL Support; not found.")
+    if edition == "VR" and light_supported:
+        overlays = [n for n, h in headers.items() if h["flags"] & VR_OVERLAY]
+        if overlays:
+            raise Refusal("VR overlay plugin slot assignment is unsupported: " + ", ".join(overlays))
+    # Both authorities preserve order within the master and regular blocks.
+    # Use runtime evidence for VR's implicit prefix when the DLC order can vary.
     fixed_set = {n.casefold() for n in fixed}
     names = fixed + sorted([n for n in paths if n.casefold() not in fixed_set],
                            key=lambda n: not headers[n]["master"])
+    evidence_path = config.get("runtime_order") or os.environ.get("SKYRIM_RUNTIME_ORDER")
+    uncertain = []
+    if evidence_path:
+        evidence_bytes = Path(evidence_path).read_bytes()
+        names = validate_runtime_order(evidence_bytes, edition, names, fixed_set)
+        extra += evidence_bytes
+    elif edition == "VR":
+        # Skyrim VR loads its DLC masters in an order that differs between installations, always after Update.esm
+        # and before SkyrimVR.esm. Without evidence, keep the default order but name them, so each consumer can
+        # refuse just the answers that rest on their relative order instead of refusing every answer.
+        dlc = {n.casefold() for n in BASE[2:]}
+        uncertain = [n for n in fixed if n.casefold() in dlc]
+        if len(uncertain) < 2:
+            uncertain = []
     enabled = {n.casefold() for n in names}
     positions = {n.casefold(): i for i, n in enumerate(names)}
     for name, h in headers.items():
@@ -265,12 +315,46 @@ def capture(config):
             raise Refusal(name + " has inactive/missing masters: " + ", ".join(missing))
         if any(positions[m.casefold()] >= positions[name.casefold()] for m in h["masters"]):
             raise Refusal(name + " loads before one of its masters; resolve the order in its authority.")
+    if source.read_bytes() != raw:
+        raise Refusal("Authoritative plugins.txt changed during capture; retry.")
+    if mo2:
+        if ((profile / "loadorder.txt").read_bytes() != order_raw
+                or (profile / "modlist.txt").read_bytes() != mods_raw):
+            raise Refusal("MO2 profile changed during capture; retry.")
+    slots = {"names": names, "full": [n for n in names if not headers[n]["light"]],
+             "light": [n for n in names if headers[n]["light"]], "lightSupported": light_supported,
+             "uncertain": uncertain}
+    if len(slots["full"]) > (254 if light_supported else 255) or len(slots["light"]) > 4096:
+        raise Refusal("Active plugin counts exceed the runtime's FormID slots.")
+    return slots, rows, paths, headers, content, priority, raw, extra
+
+
+def validate_runtime_order(raw, edition, names, fixed_set):
+    evidence = json.loads(raw)
+    same_runtime = ("SE", "AE") if edition in ("SE", "AE") else ("VR",)
+    if not isinstance(evidence, dict) or evidence.get("edition") not in same_runtime:
+        raise Refusal("Runtime order evidence does not match the selected Skyrim edition.")
+    ordered = evidence.get("plugins")
+    if not isinstance(ordered, list):
+        raise Refusal("Runtime order evidence must list plugins in engine load order.")
+    keys = [plain_plugin(n).casefold() for n in ordered]
+    current = {n.casefold(): n for n in names}
+    if len(keys) != len(current) or set(keys) != set(current):
+        raise Refusal("Runtime order evidence does not match the active plugin set.")
+    if (set(keys[:len(fixed_set)]) != fixed_set or keys[0] != "skyrim.esm"
+            or [k for k in keys if k not in fixed_set] != [k for k in current if k not in fixed_set]):
+        raise Refusal("Runtime order evidence disagrees with the current profile order.")
+    return [current[k] for k in keys]
+
+
+def capture(config):
+    slots, rows, paths, headers, content, priority, raw, extra = read_order(config, hash_contents=True)
+    names = slots["names"]
+    source = Path(config["plugins_txt"])
     stamps = [(n, paths[n].stat().st_size, paths[n].stat().st_mtime_ns) for n in names]
     for name in ("Skyrim.ini", "SkyrimVR.ini", "SkyrimPrefs.ini"):
         p = Path(config["config_dir"]) / name
         extra += p.read_bytes() if p.is_file() else b""
-    if ccc.is_file():
-        extra += ccc.read_bytes()
     coverage, archive_material = archive_inputs(config, names, priority)
     extra += archive_material
     digest = hashlib.sha256(raw + extra + json.dumps([config["edition"], stamps, headers, content], sort_keys=True).encode()).hexdigest()
@@ -282,6 +366,7 @@ def capture(config):
         raise Refusal("Wrye-managed plugins.txt changed during capture; retry.")
     snap = Snapshot(names, paths, headers, digest, str(source), [n for n, a in rows if not a], stamps)
     snap.asset_roots = priority
+    snap.uncertain_dlc = slots["uncertain"]
     snap.archive_coverage = coverage
     return snap
 

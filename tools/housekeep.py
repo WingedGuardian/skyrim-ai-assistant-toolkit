@@ -56,6 +56,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
+from contextvars import ContextVar
 from urllib.parse import unquote
 from pathlib import Path
 import importlib.util
@@ -119,6 +121,8 @@ DEFAULTS = {
     # The daily run (tools/housekeep_daily.py) is started only by a Claude Code session, announced in it first.
     "daily_enabled": True,
     "daily_every_hours": 20,          # at most one run per this many hours
+    "daily_plan_minutes": 10,         # separate limit for the background inventory and plan
+    "daily_plan_max_minutes": 80,     # a plan cut off at its limit gets double the time next run, up to this
     "daily_minutes": 10,              # time box: no new action starts after this; the rest waits for the next run
     "pause_while_running": ["SkyrimVR.exe", "SkyrimSE.exe", "vrserver.exe", "vrcompositor.exe"],
     "min_bytes": 1048576,             # recreatable / link candidates below this are not worth a hash
@@ -158,6 +162,12 @@ def load_config(path: Path | None) -> dict:
     elif path:
         raise ValueError("config not found: {}".format(p))
     cfg["root"] = Path(cfg.get("root") or TOOLKIT_ROOT)
+    minutes = cfg["daily_plan_minutes"]
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or not math.isfinite(minutes) or minutes <= 0:
+        raise ValueError("daily_plan_minutes must be finite and positive")
+    cap = cfg["daily_plan_max_minutes"]
+    if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not math.isfinite(cap) or cap < minutes:
+        raise ValueError("daily_plan_max_minutes must be a finite number no smaller than daily_plan_minutes")
     days = cfg["superseded_after_days"]
     if isinstance(days, bool) or not isinstance(days, (int, float)) or not math.isfinite(days) or days < 0:
         raise ValueError("superseded_after_days must be a finite nonnegative number")
@@ -182,9 +192,34 @@ def _key(p) -> str:
     return os.path.normcase(os.path.abspath(str(p)))
 
 
+# Scoped to the daily planning pass. Interactive planning and all apply-time proofs read fresh data.
+daily_planning = ContextVar("daily_planning", default=None)
+
+
+def planning_checkpoint():
+    control = daily_planning.get()
+    if control is not None:
+        control.check()
+
+
+def planning_phase(name):
+    control = daily_planning.get()
+    if control is not None:
+        control.phase(name)
+
+
+def planning_timeout(limit):
+    control = daily_planning.get()
+    return limit if control is None else min(limit, control.remaining())
+
+
 def blake(path, chunk=1 << 20) -> str:
     """A current content proof; never rewind a concurrent writer's timestamps."""
-    return _archive_module()._retirement_hash(Path(path), float('inf'), chunk)
+    control = daily_planning.get()
+    if control is None:
+        return _archive_module()._retirement_hash(Path(path), float('inf'), chunk)
+    return control.hash_file(Path(path), lambda: _archive_module()._retirement_hash(
+        Path(path), float('inf'), chunk, checkpoint=planning_checkpoint))
 
 
 
@@ -202,7 +237,33 @@ def activity(folder: Path) -> tuple:
 
 def newest_activity(folder: Path) -> float:
     """Newest write or read of any file (activity), or newest directory write (newest_mtime; uncertain = active)."""
+    if os.name == "nt" and daily_planning.get() is not None:
+        return _daily_task_activity(folder)
     return max(*activity(folder), newest_mtime(folder))
+
+
+def _daily_task_activity(folder: Path) -> float:
+    """Collect activity from Windows directory-entry metadata in one planning pass."""
+    latest = 0.0
+    pending = [folder]
+    while pending:
+        planning_checkpoint()
+        directory = pending.pop()
+        info = directory.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+            raise OSError(f"symbolic link or reparse point is not a cleanup target: {directory}")
+        latest = max(latest, info.st_mtime)
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                planning_checkpoint()
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                    raise OSError(f"symbolic link or reparse point inside cleanup target: {entry.path}")
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(Path(entry.path))
+                else:
+                    latest = max(latest, info.st_mtime, info.st_atime)
+    return latest
 
 
 _READS_RECORDED = {}
@@ -227,6 +288,7 @@ def newest_mtime(folder: Path) -> float:
         newest = folder.stat().st_mtime
         for dp, dirs, files in os.walk(folder, onerror=walk_error):
             for name in dirs + files:
+                planning_checkpoint()
                 newest = max(newest, os.stat(os.path.join(dp, name)).st_mtime)
         return newest
     except OSError:
@@ -261,9 +323,10 @@ def tracked_files(root: Path) -> set:
     is in a work tree -- dubious ownership, a broken index, a timeout, no runnable git -- instead of returning an empty
     set that switches the git-tracked protection off without a word (sweep 2026-10-25; X4 679bc4a)."""
     try:
-        out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, timeout=120,
+        out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, timeout=planning_timeout(120),
                              **NO_WINDOW)
     except (OSError, subprocess.SubprocessError) as e:
+        planning_checkpoint()
         if isinstance(e, OSError) and not _in_git_work_tree(root):
             return set()                         # no git, and no repository either: nothing here is tracked
         raise ProtectionUnavailable("git tracked-file protection unavailable ({}: {})".format(type(e).__name__, e)) from e
@@ -318,6 +381,7 @@ def evidence_links(cfg) -> set:
         views |= {re.sub(r"\\([!\"#$%&'()*+,./:;<=>?@\[\]^_`{|}~\\-])", r"\1", s) for s in tuple(views)}
         for view in views:
             for number, line in enumerate(view.splitlines(), 1):
+                planning_checkpoint()
                 for pattern, base in ((start_re, cfg["root"]), (doc_re, p.parent)):
                     if pattern is None:
                         continue
@@ -339,6 +403,7 @@ def evidence_links(cfg) -> set:
                         seen.add(identity)
                         ends = [i for i, ch in enumerate(tail) if ch.isspace() or ch in ")]\"'`<>|.,;:*"]
                         for end in ends + [len(tail)]:
+                            planning_checkpoint()
                             candidate = tail[:end]
                             if candidate:
                                 budget -= len(candidate)
@@ -435,6 +500,7 @@ def task_folders(cfg, held=None):
 
     def visit(folder: Path):
         for e in sorted(os.scandir(folder), key=lambda e: e.name):
+            planning_checkpoint()
             p = Path(e.path)
             try:
                 info = p.lstat()
@@ -533,6 +599,7 @@ def is_done(task: Path, idle_days: float, tokens: set, cwds: list, guard) -> str
     if any(c == k or c.startswith(k + os.sep) for c in cwds):
         return "a running rb job works here"
     for dp, dirs, files in os.walk(task):
+        planning_checkpoint()
         if ".git" in dirs or ".git" in files:
             return "a git repository"
         for f in files:
@@ -590,6 +657,7 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
             rows[row] = rows.get(row, 0) + n
 
     for t, days, from_root in cands:
+        planning_checkpoint()
         try:
             fp, wrote, read = archive_facts(t)
         except OSError as exc:
@@ -614,6 +682,7 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
     measured = total
     over = cfg["budget_gib"] and total > cfg["budget_gib"] * GIB
     for _, _, t, days, fp, idle, closed, from_root in info:
+        planning_checkpoint()
         if (t / KEEP_PIN).exists() and fp[1] >= cfg["pin_warn_gib"] * GIB:
             pins.append((t, fp[1]))
         # The budget lowers the bar for agent_output only; an archive_roots entry's own age is the user's number.
@@ -654,9 +723,11 @@ def walk_files(target: Path, strict=False):
         yield target
         return
     for dp, dirs, fn in os.walk(target, onerror=failed):
+        planning_checkpoint()
         if strict:
             os.stat(dp)
         for name in dirs + fn:
+            planning_checkpoint()
             p = Path(dp) / name
             if linked(p):
                 raise OSError("symbolic link or reparse point inside cleanup target: {}".format(p))
@@ -722,6 +793,77 @@ def protected_inside(guard, folder: Path, cls: str = "") -> str:
 
 # --------------------------------------------------------------------------- planning
 
+def _live_listing(directory, collect_rows, control):
+    children, files = [], {}
+    try:
+        with os.scandir(directory) as listing:
+            for entry in listing:
+                planning_checkpoint()
+                try:
+                    is_dir = entry.is_dir()
+                except OSError:
+                    if control is not None:
+                        raise
+                    is_dir = False
+                if is_dir:
+                    children.append(entry.name)
+                else:
+                    files[entry.name] = entry
+    except OSError:
+        if control is not None:
+            raise
+        return None  # An unreadable reference directory supplies no hints.
+    # The daily cache batches files by name. Give direct scans the same order, and keep
+    # traversal stable so fresh and resumed plans pick the same first matching reference.
+    children.sort()
+    rows = (collect_rows(files, sorted(files), strict=False) if control is None else
+            list(control.directory(directory, files, lambda batch: collect_rows(files, batch, strict=True))))
+    return children, rows
+
+
+def _live_listing_valid(listing):
+    def name_is_valid(name):
+        if not isinstance(name, str) or name in ("", ".", "..") or chr(0) in name:
+            return False
+        return (os.path.basename(name) == name
+                and (os.name != "nt" or (":" not in name and name == name.rstrip(" ."))))
+
+    if not isinstance(listing, (list, tuple)) or len(listing) != 2:
+        return False
+    children, rows = listing
+    return (isinstance(children, list) and isinstance(rows, list)
+            and all(name_is_valid(name) for name in children)
+            and all(isinstance(row, (list, tuple)) and len(row) == 2 and type(row[0]) is int
+                    and row[0] >= 0 and name_is_valid(row[1]) for row in rows))
+
+
+def _live_directory_entries(root, collect_rows, control):
+    """Traverse live roots, reusing identity-checked completed listings for daily plans."""
+    pending = [root]
+    while pending:
+        planning_checkpoint()
+        directory = pending.pop()
+        if directory != root and os.path.islink(directory):
+            continue  # As with os.walk, skip symlinked subdirectories.
+        if control is None:
+            listing = _live_listing(directory, collect_rows, None)
+        else:
+            try:
+                listing = control.live_listing(directory, lambda: _live_listing(directory, collect_rows, control),
+                                               _live_listing_valid)
+            except OSError:
+                # Use the available hints now, but let another run retry an incomplete listing.
+                listing = _live_listing(directory, collect_rows, None)
+        if listing is not None:
+            children, rows = listing
+            pending.extend(directory / name for name in reversed(children))
+            yield directory, rows
+
+
+def _state_reference(name, state_extensions):
+    return os.path.splitext(name)[1].lower() in state_extensions
+
+
 def live_index(cfg):
     """{size: [paths]} of every CONTENT file under the live roots at or above min_bytes -- stat only, hashed lazily.
 
@@ -730,21 +872,34 @@ def live_index(cfg):
     snapshots of the live SkyrimNet memory database were byte-identical to it at plan time."""
     idx = {}
     state = {e.lower() for e in cfg["state_exts"]}
+    control = daily_planning.get()
+
+    def files(entries, names, *, strict):
+        rows = []
+        for name in names:
+            planning_checkpoint()
+            if _state_reference(name, state):
+                continue
+            try:
+                size = entries[name].stat().st_size
+            except OSError:
+                if strict:
+                    raise
+                continue
+            if size >= cfg["min_bytes"]:
+                rows.append((size, name))
+        return rows
+
     for r in cfg["live_roots"]:
+        planning_checkpoint()
         root = _abs(cfg, r)
         if not root.is_dir():
             continue
-        for dp, _, fn in os.walk(root):
-            for f in fn:
-                if os.path.splitext(f)[1].lower() in state:
-                    continue
-                p = os.path.join(dp, f)
-                try:
-                    s = os.path.getsize(p)
-                except OSError:
-                    continue
-                if s >= cfg["min_bytes"]:
-                    idx.setdefault(s, []).append(p)
+        for directory, rows in _live_directory_entries(root, files, control):
+            for size, name in rows:
+                planning_checkpoint()
+                if size >= cfg["min_bytes"] and not _state_reference(name, state):
+                    idx.setdefault(size, []).append(str(directory / name))
     return idx
 
 
@@ -837,6 +992,7 @@ def manifest_references(cfg):
             if not plain_path(Path(dp)) or not all(plain_path(Path(dp) / name) for name in dirs):
                 raise ValueError("manifest directory is a link")
             for name in files:
+                planning_checkpoint()
                 path = Path(dp) / name
                 if not plain_path(path):
                     raise ValueError("manifest is a link")
@@ -974,12 +1130,14 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
     action of an unrequested class as kept, so the rows still sum to what was scanned."""
     cfg = dict(cfg, archive_root=str(_abs(cfg,cfg['archive_root'] or '.claude/archive')))
     now = time.time() if now is None else now
+    planning_phase("protection and evidence")
     guard = guard or Guard(cfg)
     actions, rows = [], {}
     unreadable_paths = []
     wants = (lambda *classes: True) if not only else (lambda *classes: bool(set(classes) & set(only)))
 
     def count(row, n):
+        planning_checkpoint()
         rows[row] = rows.get(row, 0) + n
 
     def act(action, row):
@@ -1004,6 +1162,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
             count(row, action["bytes"])
 
     # ---- agent output: recreatable, build, link
+    planning_phase("task inventory")
     held = []
     all_tasks = task_folders(cfg, held) if wants("derived", "recreatable", "build", "link", "archive") else []
     # ---- archive first: a folder going to the NAS whole is not also picked over file by file
@@ -1011,6 +1170,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
     plan_pins, agent_total = [], None
     archive_inventory = {}
     if cfg["archive_enabled"] and wants("archive"):
+        planning_phase("archive candidates")
         # A staging folder is never archived whole: the superseded rules decide it, and a rollback source stays.
         staged = [_real(_abs(cfg, r)) for r in cfg["staging_roots"]]
         archivable = [(t, s) for t, s in all_tasks
@@ -1027,8 +1187,10 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
                  if not any(_key(t) == k or _key(t).startswith(k + os.sep) for k in held_keys)]
     tasks = ([(t, s) for t, s in all_tasks if _key(t) not in archived]
              if wants("derived", "recreatable", "build", "link") else [])
+    planning_phase("live reference inventory")
     live = live_index(cfg) if tasks else {}
     live_hash = {}
+    reference_state = {ext.lower() for ext in cfg["state_exts"]}
     by_size = {}
 
     def queue_duplicate(f, task, size, digest=None):
@@ -1039,7 +1201,9 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
         else:
             by_size.setdefault(size, []).append((f, task, digest))
 
+    planning_phase("file candidates and content proofs")
     for task, state in tasks:
+        planning_checkpoint()
         for f in walk_files(task):
             if wants("superseded") and any(not staging_root_refusal(_abs(cfg, r), cfg) and
                                            _strictly_inside(_real(f), _real(_abs(cfg, r)))
@@ -1087,8 +1251,13 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
                 h = blake(f)
                 match = None
                 for lp in live[size]:
+                    planning_checkpoint()
                     if lp not in live_hash:
-                        live_hash[lp] = blake(lp)
+                        try:
+                            resolved = Path(lp).resolve(strict=True)
+                            live_hash[lp] = None if _state_reference(resolved, reference_state) else blake(resolved)
+                        except OSError:
+                            live_hash[lp] = None  # an unavailable reference supplies no content proof
                     if live_hash[lp] == h:
                         match = lp
                         break
@@ -1128,6 +1297,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
                     "plan: duplicate -> hard link (bytes freed)")
 
     # ---- launch logs
+    planning_phase("launch logs, snapshots, archives and staging")
     for r in (cfg["launch_logs"] if wants("gzip", "launch") else []):
         root = _abs(cfg, r)
         if not root.is_dir():
@@ -1347,6 +1517,7 @@ def recycle(paths, *, deadline=None) -> dict:
         # No Recycle Bin implementation here (Windows only). Never a delete instead: every item stays, and says so.
         return {p: "no Recycle Bin on this platform: left in place" for p in paths}
     refused = {p: reason for p in paths if (reason := bin_refusal(p))}
+    refused.update(bin_room_refusals([p for p in paths if p not in refused]))
     eligible = [p for p in paths if p not in refused]
     if eligible:
         from modding_harness.windows_recycle import recycle as recycle_items
@@ -1443,6 +1614,207 @@ def bin_refusal(p) -> str:
     return ""
 
 
+# A drive's Recycle Bin has a maximum size. When an item would take it past that size, Windows permanently deletes
+# the Bin's OLDEST items to make room, without asking. Those may be files the user deleted by hand and meant to keep
+# there for a while, so a recycle that would push them out does not happen: the batch stays where it is and the user
+# gets the numbers (user ruling 2026-12-21). Anything that cannot be read also leaves the batch in place.
+BIN_SETTINGS = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume"
+# (drive root, why) for each drive whose batch was held this process. A Bin that is never emptied sits at its maximum,
+# so every cleanup is held; the daily summary names each held drive, or the user sees only "N refused/failed".
+BIN_HELD = []
+# Windows stores a file in whole clusters; 4 KiB is the NTFS default. Counting each file rounded up to it keeps many
+# small files from being undercounted against the Bin's maximum (the error then only holds more, never less).
+CLUSTER = 4096
+
+
+def bin_room_refusals(paths, *, volume_of=None, cap_of=None, policy_of=None, used_of=None, size_of=None) -> dict:
+    """{path: why it was left in place} for every path whose drive's Bin would pass its maximum size."""
+    volume_of = volume_of or _bin_volume
+    cap_of = cap_of or bin_cap_bytes
+    policy_of = policy_of or policy_cap_bytes
+    used_of = used_of or bin_used_bytes
+    size_of = size_of or tree_bytes
+    refused, drives = {}, {}
+    for p in paths:
+        try:
+            drives.setdefault(volume_of(p), []).append(p)
+        except (OSError, ValueError) as exc:
+            refused[p] = "left in place: could not tell which drive's Recycle Bin it would go to ({})".format(exc)
+            BIN_HELD.append((os.path.splitdrive(os.path.abspath(str(p)))[0] or str(p),
+                             "could not be identified ({})".format(exc)))
+    for (guid, root), batch in drives.items():
+        try:
+            policy = policy_of(root)
+            try:
+                cap = cap_of(guid)
+            except (OSError, ValueError):
+                if policy is None:
+                    raise
+                cap = policy                 # a Group Policy size may leave the per-drive setting unwritten
+            used = used_of(root)
+            if policy is not None:
+                cap = min(cap, policy)
+        except (OSError, ValueError) as exc:
+            why = ("left in place: could not check the room in the Recycle Bin on {} ({}), and a full Bin permanently "
+                   "deletes its oldest items".format(root, exc))
+            refused.update(dict.fromkeys(batch, why))
+            BIN_HELD.append((root, "could not be checked ({})".format(exc)))
+            continue
+        sizes = {}
+        for p in batch:                      # one unreadable item holds itself, never the rest of the batch
+            try:
+                sizes[p] = size_of(p)
+            except (OSError, ValueError) as exc:
+                refused[p] = "left in place: could not read its size ({})".format(exc)
+        size = sum(sizes.values())
+        if size > cap:
+            BIN_HELD.append((root, "is too small for this cleanup ({:.1f} GiB against its {:.1f} GiB maximum): raise "
+                                   "its maximum size (Recycle Bin > Properties)".format(size / GIB, cap / GIB)))
+            why = ("left in place: these items ({:.1f} GiB) are more than the Recycle Bin on {} can hold (its maximum "
+                   "is {:.1f} GiB), so Windows would permanently delete its oldest items and still not fit them. Raise "
+                   "its maximum size (Recycle Bin > Properties), then run this again".format(size / GIB, root, cap / GIB))
+            refused.update(dict.fromkeys(sizes, why))
+        elif used + size > cap:
+            BIN_HELD.append((root, "is full ({:.1f} of {:.1f} GiB): empty it to let cleanup run".format(
+                used / GIB, cap / GIB)))
+            why = ("left in place: the Recycle Bin on {} holds {:.1f} GiB of its {:.1f} GiB maximum, and these items "
+                   "({:.1f} GiB) would take it past that, so Windows would permanently delete its oldest items to make "
+                   "room. Empty the Recycle Bin or raise its maximum size (Recycle Bin > Properties), then run this "
+                   "again".format(root, used / GIB, cap / GIB, size / GIB))
+            refused.update(dict.fromkeys(sizes, why))
+    return refused
+
+
+def held_by_drive(entries) -> dict:
+    """{drive: latest reason} from BIN_HELD entries: one line per held drive, however many batches it held."""
+    return {root: why for root, why in entries}
+
+
+def _bin_volume(path) -> tuple:
+    """(volume GUID in braces, mount root) of the volume a path is on: the key of that volume's Bin settings. The
+    mount root is the drive letter, or the folder a volume is mounted into; its Bin folder lives there."""
+    if os.name != "nt":
+        raise OSError("the Recycle Bin is a Windows feature")
+    import ctypes
+    kernel = ctypes.windll.kernel32
+    mount = ctypes.create_unicode_buffer(32768)
+    if not kernel.GetVolumePathNameW(os.path.abspath(str(path)), mount, len(mount)):
+        raise OSError("Windows could not find the volume that holds {}".format(path))
+    root = mount.value if mount.value.endswith("\\") else mount.value + "\\"
+    name = ctypes.create_unicode_buffer(64)
+    if not kernel.GetVolumeNameForVolumeMountPointW(root, name, len(name)):
+        raise OSError("Windows could not identify the volume of {}".format(root))
+    start, end = name.value.find("{"), name.value.find("}")
+    if start < 0 or end < start:
+        raise OSError("unexpected volume name {!r}".format(name.value))
+    return name.value[start:end + 1], root
+
+
+def _registry_value(key, name):
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as settings:
+            return winreg.QueryValueEx(settings, name)[0]
+    except FileNotFoundError:
+        return None
+
+
+def bin_cap_bytes(guid, *, read=None) -> int:
+    """The maximum size, in bytes, the user set (or Windows chose) for the Bin on that volume."""
+    value = (read or _registry_value)(BIN_SETTINGS + "\\" + guid, "MaxCapacity")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise OSError("the Recycle Bin's maximum size for volume {} is not recorded ({!r}); open Recycle Bin > "
+                      "Properties and press OK to record it".format(guid, value))
+    return value * 1024 * 1024
+
+
+BIN_POLICY = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+
+
+def _policy_percent():
+    """An administrator's RecycleBinSize policy (percent of each drive), machine policy first; None when not set."""
+    import winreg
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            with winreg.OpenKey(hive, BIN_POLICY) as settings:
+                return winreg.QueryValueEx(settings, "RecycleBinSize")[0]
+        except FileNotFoundError:
+            continue
+    return None
+
+
+def policy_cap_bytes(root, *, percent_of=None, total_of=None):
+    """The Bin's maximum on that drive under a RecycleBinSize policy, or None when no policy sets one."""
+    percent = (percent_of or _policy_percent)()
+    if percent is None:
+        return None
+    if isinstance(percent, bool) or not isinstance(percent, int) or not 0 <= percent <= 100:
+        raise OSError("the RecycleBinSize policy is not a percentage ({!r})".format(percent))
+    total = (total_of or (lambda r: shutil.disk_usage(r).total))(root)
+    return total * percent // 100
+
+
+def _user_sid() -> str:
+    """The current user's SID as text: the name of the user's own Bin folder on every drive."""
+    import ctypes
+    from ctypes import wintypes
+    advapi, kernel = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    advapi.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                           ctypes.POINTER(wintypes.DWORD)]
+    advapi.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    token = wintypes.HANDLE()
+    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x0008, ctypes.byref(token)):   # TOKEN_QUERY
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        size = wintypes.DWORD()
+        advapi.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))                     # TokenUser
+        buffer = ctypes.create_string_buffer(size.value)
+        if not advapi.GetTokenInformation(token, 1, buffer, size, ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        text = wintypes.LPWSTR()
+        sid = ctypes.cast(buffer, ctypes.POINTER(ctypes.c_void_p))[0]                          # TOKEN_USER.User.Sid
+        if not advapi.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return text.value
+        finally:
+            kernel.LocalFree(text)
+    finally:
+        kernel.CloseHandle(token)
+
+
+def bin_used_bytes(root, *, sid=None) -> int:
+    """Bytes in the current user's Bin on that drive, added up from its folder. Windows' own total
+    (SHQueryRecycleBinW) reads every Bin record: measured 111 s for 22,634 items, against 0.23 s for this walk. The
+    walk also counts the Bin's small per-item record files, so it errs high, toward leaving a batch in place."""
+    folder = os.path.join(root, "$Recycle.Bin", sid or _user_sid())
+    if not os.path.lexists(folder):
+        return 0                                   # nothing has been recycled on this drive yet
+    return tree_bytes(folder)
+
+
+def tree_bytes(path) -> int:
+    """Size of a file, or of every file under a folder, each counted in whole CLUSTERs; links are not followed. An
+    unreadable entry raises."""
+    top = os.lstat(path)
+    if not stat.S_ISDIR(top.st_mode) or getattr(top, "st_file_attributes", 0) & REPARSE_POINT:
+        return -(-top.st_size // CLUSTER) * CLUSTER
+    total, stack = 0, [str(path)]
+    while stack:
+        with os.scandir(stack.pop()) as entries:
+            for e in entries:
+                info = e.stat(follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode) and not getattr(info, "st_file_attributes", 0) & REPARSE_POINT:
+                    stack.append(e.path)
+                else:
+                    total += -(-info.st_size // CLUSTER) * CLUSTER
+    return total
+
+
 def _drive_type(path: str) -> int:
     try:
         import ctypes
@@ -1492,7 +1864,14 @@ def check(action, cfg, guard: Guard, now: float, memo: _Memo | None = None) -> s
         if memo.task_newest(action["task"]) > now - cfg["active_hours"] * 3600:
             return "task folder written to since the plan (active)"
     if action["class"] == "recreatable":
-        if not Path(action["live"]).is_file() or memo.hash(action["live"]) != action["hash"]:
+        live = Path(action["live"])
+        if os.name == "nt" and (":" in live.name or live.name != live.name.rstrip(" .")):
+            return "invalid live reference name"
+        resolved = live.resolve()
+        state_extensions = {ext.lower() for ext in cfg["state_exts"]}
+        if _state_reference(live, state_extensions) or _state_reference(resolved, state_extensions):
+            return "state files cannot serve as live references"
+        if not resolved.is_file() or resolved.samefile(p) or memo.hash(resolved) != action["hash"]:
             return "live file no longer identical"
     if action["class"] == "derived":
         source = Path(action["source"])
@@ -1600,18 +1979,33 @@ def link(action, canonical_links=1):
     _set_readonly(canon)                                          # one attribute, shared by every link
 
 
+def gzip_digest(path: Path, size: int) -> str:
+    if not plain_path(path) or not path.is_file():
+        raise OSError("gzip replacement is not a plain file")
+    digest = hashlib.blake2b(digest_size=16)
+    try:
+        with gzip.open(path, "rb") as stream:
+            while block := stream.read(min(1 << 20, size + 1)):
+                size -= len(block)
+                if size < 0:
+                    return ""  # longer than the planned original
+                digest.update(block)
+    except (EOFError, zlib.error) as exc:
+        raise OSError("gzip replacement could not be decoded") from exc
+    return digest.hexdigest()
+
+
 def compress(action) -> Path:
     src = Path(action["path"])
     gz = src.with_name(src.name + ".gz")
-    if gz.exists():
-        raise OSError("{} already exists".format(gz.name))
-    with open(src, "rb") as fi, gzip.open(gz, "wb", compresslevel=6) as fo:
+    if os.path.lexists(gz):
+        # A paused run may already have verified this sibling. Leave it untouched.
+        if gzip_digest(gz, action["bytes"]) == action["hash"] == blake(src):
+            return gz
+        raise OSError("{} already exists with different contents".format(gz.name))
+    with open(src, "rb") as fi, gzip.open(gz, "xb", compresslevel=6) as fo:
         shutil.copyfileobj(fi, fo, 1 << 20)
-    d = hashlib.blake2b(digest_size=16)
-    with gzip.open(gz, "rb") as f:
-        for b in iter(lambda: f.read(1 << 20), b""):
-            d.update(b)
-    if d.hexdigest() != action["hash"] or blake(src) != action["hash"]:
+    if gzip_digest(gz, action["bytes"]) != action["hash"] or blake(src) != action["hash"]:
         recycle([gz])                                             # our own bad output -- still the bin, never a delete
         raise OSError("gzip round trip does not reproduce the original")
     st = src.stat()
@@ -1652,7 +2046,8 @@ def review_archives(cfg, guard=None):
     except (OSError, ValueError) as exc:
         return dict(state='partial',root=str(root),rows=[],held=[dict(path=str(root),reason=str(exc))])
     return _archive_module().review_archives(dict(cfg,archive_root=str(root)),
-                                             protect=lambda p:archive_protection(guard,p))
+                                             protect=lambda p:archive_protection(guard,p),
+                                             checkpoint=planning_checkpoint)
 
 
 _ARCHIVE_MODULE = None
@@ -1673,19 +2068,40 @@ def cleanup_code_sha256():
     return _daily_module().code_sha256()
 
 
+def report_archive_leftovers(archive, action, record, left) -> None:
+    print("  PARTIAL  archive     {}  ({} item(s) still need review: {}; verified zip: {})".format(
+        action["path"], len(left), next(iter(left.values())), record["zip"]))
+    archive.note_leftovers(Path(action["path"]), left)
+
+
 def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = None, deadline: float | None = None,
-          summary: bool = False):
+          summary: bool = False, pause=None, room=None):
     """Do exactly the plan, re-checking each action. `deadline` (epoch): no new action starts after it; the rest is
     counted as deferred for the next run. summary=True returns {"gib", "failed", "deferred"} instead of an exit code.
-    Archive payloads go to the bin in batches at the end of the class, not one shell call per folder."""
+    Archive payloads go to the bin in batches at the end of the class, not one shell call per folder.
+    `room(paths) -> {path: why}` names the gzip and archive sources a Recycle Bin has no room for; their work is
+    skipped, since it pays off only once the source is recycled. Default: the real check with the real recycler."""
+    if room is None and recycler is recycle:
+        room = bin_room_refusals
     if any(a['class'] in {'archive','expire'} and (not only or a['class'] in only) for a in plan_doc['actions']):
         if cfg.get('approved_sha256') != cleanup_code_sha256():
             print('REFUSED: archive cleanup version has not been approved after first-output review: '+cleanup_code_sha256())
             return {'gib':0,'failed':1,'deferred':0} if summary else 1
+    pause_reason = ""
+
+    def paused(*, force=False):
+        nonlocal pause_reason
+        if pause is not None and not pause_reason:
+            pause_reason = pause(force=force)
+        return bool(pause_reason)
+
     now = time.time() if now is None else now
+    order = [c for c in CLASSES if not only or c in only]
+    if paused():
+        deferred = sum(a["class"] in order for a in plan_doc["actions"])
+        return {"gib": 0, "failed": 0, "deferred": deferred, "paused": pause_reason} if summary else 1
     guard = Guard(cfg)
     memo = _Memo()
-    order = [c for c in CLASSES if not only or c in only]
     recycle_deadline = None if deadline is None else time.monotonic() + (deadline - time.time())
     failed = deferred = 0
     totals = {}
@@ -1695,9 +2111,20 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
             continue
         to_recycle, done = [], 0
         archived = []                       # (action, record) awaiting the batched recycle of their payload
+        # A .gz beside its source, or a zip on the NAS plus a stub, only frees space once the source goes to the Bin.
+        # A held source would keep both copies, and an archived folder's stub stops it from ever being retried, so
+        # the whole class's sources are checked first: if they all fit, every later recycle batch (a subset) fits.
+        held = room([a["path"] for a in acts]) if room is not None and cls in ("gzip", "archive") else {}
         for a in acts:
             if deadline is not None and time.time() > deadline:
                 deferred += 1
+                continue
+            if paused():
+                deferred += 1
+                continue
+            if a["path"] in held:
+                print("  REFUSED  {:<11} {}  ({})".format(cls, a["path"], held[a["path"]]))
+                failed += 1
                 continue
             try:
                 why = check(a, cfg, guard, now, memo)
@@ -1710,6 +2137,9 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
             if why:
                 print("  REFUSED  {:<11} {}  ({})".format(cls, a["path"], why))
                 failed += 1
+                continue
+            if paused(force=cls in ("link", "gzip")) or (deadline is not None and deadline < time.time()):
+                deferred += 1
                 continue
             try:
                 if cls == "link":
@@ -1724,6 +2154,9 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
                     ha = _archive_module()
                     k = _key(a["path"]) + os.sep
                     extra = [x for x in guard.tracked | guard.links if x.startswith(k)] + archive_keeps(Path(a["path"]), guard)
+                    if paused(force=True) or (deadline is not None and deadline < time.time()):
+                        deferred += 1
+                        continue
                     archived.append((a, ha.archive_folder(Path(a["path"]), Path(a["nas"]), None, extra)))
                 else:
                     to_recycle.append(a)
@@ -1736,6 +2169,14 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
             ha = _archive_module()
             ready_archives = []
             for a, rec in archived:
+                if paused():
+                    left = {str(v): pause_reason for v in rec["victims"]}
+                    if left:
+                        report_archive_leftovers(ha, a, rec, left)
+                        failed += 1
+                    else:
+                        done += a["bytes"]
+                    continue
                 try:
                     ha.verify_source(Path(a['path']), rec)
                     ready_archives.append((a, rec))
@@ -1751,27 +2192,29 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
             # grace still caps a stalled Shell (4.4.0 release review and its fix round).
             payload_deadline = None if recycle_deadline is None else recycle_deadline + ARCHIVE_PAYLOAD_GRACE_S
             for i in range(0, len(victims), RECYCLE_BATCH):
+                if paused(force=True):
+                    break
                 res.update(_recycle_batch(recycler, victims[i:i + RECYCLE_BATCH], payload_deadline))
             for a, rec in archived:
-                left = {v: res.get(str(v), "no result reported") for v in rec["victims"]}
+                left = {v: res.get(str(v), pause_reason or "no result reported") for v in rec["victims"]}
                 left = {str(v): e for v, e in left.items() if e}
                 if left:
-                    ha.note_leftovers(Path(a["path"]), left)
-                    print("  PARTIAL  {:<11} {}  ({} item(s) not confirmed recycled: {}; zip is complete: {})".format(
-                        cls, a["path"], len(left), next(iter(left.values())), rec["zip"]))
+                    report_archive_leftovers(ha, a, rec, left)
                     failed += 1
                 else:
                     done += a["bytes"]
         if to_recycle:
             ready = []
             for a in to_recycle:
+                if paused():
+                    deferred += 1
+                    continue
                 try:
                     if a['class'] == 'gzip':
-                        d = hashlib.blake2b(digest_size=16)
-                        with gzip.open(a['path']+'.gz', 'rb') as stream:
-                            for block in iter(lambda:stream.read(1<<20), b''):
-                                d.update(block)
-                        why = '' if blake(Path(a['path'])) == a['hash'] == d.hexdigest() else 'gzip replacement/source changed'
+                        src = Path(a['path'])
+                        compressed = src.with_name(src.name + '.gz')
+                        why = ('' if blake(src) == a['hash'] == gzip_digest(compressed, a['bytes'])
+                               else 'gzip replacement/source changed')
                     else:
                         why = check(a, cfg, guard, time.time(), _Memo())
                     if a['class'] == 'snapshot' and any(
@@ -1790,8 +2233,13 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
             paths = [a["path"] for a in to_recycle]
             res = {}
             for i in range(0, len(paths), RECYCLE_BATCH):
+                if paused(force=True):
+                    break
                 res.update(_recycle_batch(recycler, paths[i:i + RECYCLE_BATCH], recycle_deadline))
             for a in to_recycle:
+                if pause_reason and a["path"] not in res:
+                    deferred += 1
+                    continue
                 err = res.get(a["path"], "no result reported")
                 if err:
                     print("  FAILED   {:<11} {}  (Recycle Bin: {})".format(cls, a["path"], err))
@@ -1800,10 +2248,13 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
                     done += a["bytes"]
         totals[cls] = done
         print("  {:<11} {:>4} action(s), {:.2f} GiB done".format(cls, len(acts), done / GIB))
-    print("applied: {:.2f} GiB; {} refused/failed; {} deferred (deadline)".format(
-        sum(totals.values()) / GIB, failed, deferred))
+    print("applied: {:.2f} GiB; {} refused/failed; {} deferred ({})".format(
+        sum(totals.values()) / GIB, failed, deferred, pause_reason or "deadline"))
     if summary:
-        return {"gib": sum(totals.values()) / GIB, "failed": failed, "deferred": deferred}
+        result = {"gib": sum(totals.values()) / GIB, "failed": failed, "deferred": deferred}
+        if pause_reason:
+            result["paused"] = pause_reason
+        return result
     return 1 if failed else 0
 
 
@@ -1993,6 +2444,11 @@ def add_bin_note(cfg, state: Path) -> None:
         note = certainty.recycle_bin_note(cfg)
     except Exception as exc:                          # the note says it; session start must still get its line
         note = "Recycle Bin check failed ({}: {})".format(type(exc).__name__, str(exc)[:200])
+    try:
+        sense = certainty.storage_sense_note()
+    except Exception as exc:
+        sense = "Storage Sense check failed ({}: {})".format(type(exc).__name__, str(exc)[:200])
+    note = "; ".join(n for n in (note, sense) if n)
     if not note:
         return
     try:
@@ -2043,6 +2499,8 @@ def session(cfg, state: Path) -> int:
             notes.append(note)
     except (OSError, ValueError) as exc:
         notes.append('task archive review unavailable: {}'.format(exc))
+    held_from = len(BIN_HELD)
+    sweep_held = {}
     if sweep_due:
         try:
             res = sweep_temp(cfg)
@@ -2055,6 +2513,7 @@ def session(cfg, state: Path) -> int:
         except Exception as e:                # same rule: the state file is still written
             notes.append("retired-store sweep failed ({}: {})".format(type(e).__name__, str(e)[:200]))
         r = res["rows"]
+        sweep_held = held_by_drive(BIN_HELD[held_from:])   # read before the daily run clears the list
     if daily_due:
         try:
             notes.append(daily.run(cfg))
@@ -2074,6 +2533,8 @@ def session(cfg, state: Path) -> int:
         notes.append("moved {} batch(es) of pruned guard-store files to the Recycle Bin{}".format(
             rr["recycled"], "; {} could not be recycled and were LEFT IN PLACE in .claude/retired (ask the user "
                             "before any permanent delete)".format(rr["failed"]) if rr["failed"] else ""))
+    for root, why in sweep_held.items():
+        notes.append("cleanup held because the Recycle Bin on {} {}".format(root, why))
     if rr["waiting: no Recycle Bin here"]:
         notes.append("{} batch(es) of pruned guard-store files ({:.1f} MiB) wait in .claude/retired: there is no "
                      "Recycle Bin to send them to here, so move them to your trash when you choose".format(

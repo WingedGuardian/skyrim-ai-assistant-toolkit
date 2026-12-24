@@ -1,19 +1,7 @@
 // skyrim-winner -- "which plugin actually wins this record?"
 //
-// xEdit already computes conflict resolution correctly and Skyrim's load order
-// is explicit and total, so this deliberately builds NO index and keeps no
-// cache: it asks xEdit, through xelib, and prints the answer. There is exactly
-// one source of truth and it is not this script.
-//
-// Why it exists: tools/xelib/ holds 276 one-off scripts, 43 of which inspect
-// override chains -- and 17 of those load a HAND-PICKED subset of plugins
-// rather than the real order. A who-wins answer computed against a guessed
-// subset is only as complete as the guess: a plugin outside the list can win
-// and the script will never see it. Proven live -- the real MUSCombat chain
-// contains Skyrim Extended Cut, which the existing hand-rolled script's
-// 7-plugin list omitted. Worse, a short list can silently load NOTHING and
-// still resolve (CLAUDE.md #10), giving a confident answer from an empty tree.
-// This always loads the full active order. Measured cost: ~4s.
+// Load the authoritative active set, then rank xEdit's override records in
+// runtime order. xEdit's file ordinals are internal to its own loaded tree.
 //
 // Usage:
 //   node tools/skyrim-winner.js winner    <formid> [plugin]
@@ -24,6 +12,10 @@
 // Plugin.esp:0003418E (the form tools/resaver-resolve-names.js uses). Anything
 // else is REJECTED rather than sanitised -- silently stripping stray characters
 // turns a typo into a different, real, wrong record and prints RESULT: OK.
+//
+// On Skyrim VR the engine order of Dawnguard, HearthFires and Dragonborn differs
+// between installations. Without SKYRIM_RUNTIME_ORDER, an answer that rests on
+// their relative order is refused; every other answer is given as usual.
 //
 // [plugin] scopes the lookup to a file that CONTAINS the record (defining it or
 // overriding it); masters are always searched either way.
@@ -36,7 +28,10 @@
 // resident when stdio flushes, so it exits 127 on full success (CLAUDE.md #12).
 // Judge the RESULT: line, or use skyrim-winner.sh which does it for you.
 
+const fs = require('fs');
 const path = require('path');
+const { spawnSync } = require('child_process');
+const { configuredGameRoot, configuredValue, defaultPluginsTxt, runtimeOf } = require('./xelib/active-plugins');
 
 // The game root is the PARENT of tools/, so it needs no configuration and no
 // per-machine path baked into the source. $GAME_ROOT overrides it when the tool
@@ -54,7 +49,6 @@ function ensureTrailingSep(dir) {
     return (last === path.posix.sep || last === path.win32.sep) ? dir : dir + path.sep;
 }
 
-const GAME_PATH = ensureTrailingSep(process.env.GAME_ROOT || path.resolve(__dirname, '..'));
 const UNKNOWN = '(unknown file)';
 
 // xelib sits in one of two places depending on how the toolkit was installed:
@@ -62,7 +56,7 @@ const UNKNOWN = '(unknown file)';
 // are resolved LAZILY, so this file can be require()d -- and its argument
 // parsing tested -- on a machine with neither koffi nor XEditLib.dll present.
 let xelib = null;
-let loadActive = null;
+let order, ranks;
 
 function loadXelib() {
     if (xelib) return;
@@ -81,7 +75,6 @@ function loadXelib() {
             + 'from the toolkit ROOT (every bundled script finds it by upward lookup). '
             + 'Tried: ' + brief);
     }
-    ({ loadActive } = require(path.join(__dirname, 'xelib', 'active-plugins')));
 }
 
 function die(msg) {
@@ -170,152 +163,214 @@ function openFile(name) {
 
 // --------------------------------------------------------------------------
 
-function main(argv) {
-    parseArgv(argv);
-    loadXelib();
-
-    xelib.init();
-    xelib.setLanguage('English');
-    xelib.setGamePath(GAME_PATH);
-    xelib.setGameMode(xelib.GM_SSE);
-    xelib.clearMessages();
-
-    const t0 = Date.now();
-    const active = loadActive(xelib);
-
-    xelib.waitForLoader().then(() => {
-        xelib.clearMessages();
-        console.log('# loaded ' + active.length + ' active plugins in '
-            + ((Date.now() - t0) / 1000).toFixed(1) + 's (full order)');
-        try {
-            run();
-        } catch (e) {
-            die(String(e && e.message ? e.message : e));
-        }
-    }).catch(e => {
-        // Only a genuine loader rejection reaches here. Everything thrown by the
-        // command bodies is handled above, so this label cannot send someone
-        // debugging the wrong layer.
-        die('loader failed: ' + (e.message || '(empty message)'));
-    });
+function resolveOrder(game) {
+    const edition = runtimeOf(game);
+    if (!edition) throw new Error('cannot identify Skyrim VR or SE/AE from the game executable');
+    const plugins = path.resolve(defaultPluginsTxt(undefined, game));
+    const args = [path.join(__dirname, 'skyrim-order.py'), edition.toUpperCase(), game, plugins];
+    const profile = path.dirname(plugins);
+    if (fs.existsSync(path.join(profile, 'modlist.txt'))) {
+        const mods = process.env.SKYRIM_MO2_MODS || configuredValue('SKYRIM_MO2_MODS');
+        const overwrite = process.env.SKYRIM_MO2_OVERWRITE || configuredValue('SKYRIM_MO2_OVERWRITE');
+        if (!mods) throw new Error('MO2 profile selected but SKYRIM_MO2_MODS is unconfigured');
+        args.push('--mo2-mods', mods);
+        if (overwrite) args.push('--mo2-overwrite', overwrite);
+    }
+    // On Windows try the Python launcher before a python.exe that may be a Store alias.
+    const interpreters = process.platform === 'win32' ? [['py', '-3'], ['python']] : [['python3'], ['python']];
+    for (const [exe, ...flags] of interpreters) {
+        const result = spawnSync(exe, [...flags, '-B', ...args], { encoding: 'utf8', windowsHide: true });
+        if (result.error && result.error.code === 'ENOENT') continue;
+        if (result.error) throw result.error;
+        if (result.status !== 0) throw new Error(result.stderr.trim() || 'runtime order resolver failed');
+        return JSON.parse(result.stdout);
+    }
+    throw new Error('Python 3 is required to resolve the runtime plugin order');
 }
 
-function findByLocalID(file, localID) {
-    // getRecord() wants a FULL FormID -- load-order index in the high byte. A
-    // caller writing "Plugin.esp:000871" means the LOCAL id, and passing that
-    // straight through searched index 00 (Skyrim.esm) instead, so a record that
-    // plainly existed came back as "no record". That false negative is exactly
-    // what this tool exists to prevent, so match on the low 3 bytes instead --
-    // the same thing the existing hand-rolled scripts do. Its overrides can share low bytes across masters (Skyrim.esm and
-    // Dawnguard.esm both have a 003363), so the full id decides when it matches, and two candidates with none refuse.
-    // A bare local id (no load-order byte) names the plugin's OWN record. An override of a master record with
-    // the same low bytes (Skyrim.esm 00001234 overridden here, beside this plugin's own xx001234) used to win
-    // the exact-match test, so `chain` traced the master's record instead. Prefer the plugin's own record.
-    const bare = (localID >>> 24) === 0;
-    const same = [];
-    const keepOnly = keep => same.forEach(s => { if (s !== keep) { try { xelib.release(s); } catch (e) {} } });
-    for (const r of xelib.getRecords(file, '', true)) {     // true: its overrides too, as the header promises
-        let fid;
-        try { fid = xelib.getFormID(r, false); } catch (e) { continue; }
-        if (!bare && fid === localID) {
-            keepOnly(null);
-            return r;
+// Skyrim VR loads its DLC masters after Update.esm and before SkyrimVR.esm, in an order that differs between
+// installations. Without runtime evidence the resolver lists them in slots.uncertain. Report which of them a chain
+// holds when it holds two or more, and whether the winner is one of them (then the winner itself is unknown).
+function unknownOrderIn(rows, slots) {
+    const unknown = new Set((slots.uncertain || []).map(name => name.toLowerCase()));
+    const among = rows.filter(name => unknown.has(name.toLowerCase()));
+    if (among.length < 2) return { winner: false, chain: [] };
+    return { winner: among.includes(rows.at(-1)), chain: among };
+}
+
+const SET_RUNTIME_ORDER = 'set SKYRIM_RUNTIME_ORDER to an engine-observed plugin order (docs/housecarl.md)';
+
+// What one command may report for one override chain: { winner }, { refuse: message } or, for conflicts,
+// { undecided: true }. Only what rests on the unknown relative order of the VR DLC masters is withheld.
+function answerFor(command, rows, slots) {
+    const unknown = unknownOrderIn(rows, slots);
+    if (command === 'chain' && unknown.chain.length) {
+        return { refuse: 'the order of ' + unknown.chain.join(', ') + ' in this chain is not known on this install '
+            + '(Skyrim VR DLC order varies); '
+            + (unknown.winner ? '' : 'the winner, ' + rows.at(-1) + ', is certain (use winner); ')
+            + SET_RUNTIME_ORDER };
+    }
+    if (unknown.winner) {
+        if (command === 'conflicts') return { undecided: true };
+        return { refuse: 'which of ' + unknown.chain.join(', ') + ' wins this record is not known on this install '
+            + '(Skyrim VR DLC order varies); ' + SET_RUNTIME_ORDER };
+    }
+    return { winner: rows.at(-1) };
+}
+
+function runtimeTarget(formID, slots) {
+    const index = formID >>> 24;
+    if (index === 0xff) throw new Error('FF FormIDs are runtime-created and have no plugin origin');
+    const light = index === 0xfe && slots.lightSupported;
+    if (index === 0xfe && !light && !slots.full[index]) {
+        throw new Error('FE FormID has no full slot and light-plugin support is unavailable');
+    }
+    const plugin = light ? slots.light[(formID >>> 12) & 0xfff] : slots.full[index];
+    if (!plugin) throw new Error('FormID refers to an unset runtime plugin slot');
+    if (!light && (slots.uncertain || []).some(name => name.toLowerCase() === plugin.toLowerCase())) {
+        throw new Error('load index ' + index.toString(16).padStart(2, '0').toUpperCase() + ' is a Skyrim VR DLC '
+            + 'slot whose engine order is not known on this install; name the record as Plugin.esp:LOCALID or '
+            + SET_RUNTIME_ORDER);
+    }
+    return { plugin, localID: formID & (light ? 0xfff : 0xffffff) };
+}
+
+function verifyLoaded(expected, loaded) {
+    const names = new Set(loaded.map(name => name.toLowerCase()));
+    if (loaded.length !== names.size || expected.length !== names.size
+            || expected.some(name => !names.has(name.toLowerCase()))) {
+        throw new Error('xEdit loaded a different plugin set from the current runtime order');
+    }
+}
+
+function main(argv) {
+    parseArgv(argv);
+    const game = path.resolve(process.env.GAME_ROOT || configuredGameRoot());
+    const t0 = Date.now();
+    try {
+        order = resolveOrder(game);
+        ranks = new Map(order.names.map((name, i) => [name.toLowerCase(), i]));
+        loadXelib();
+        xelib.init();
+        xelib.setLanguage('English');
+        xelib.setGamePath(ensureTrailingSep(game));
+        xelib.setGameMode(xelib.GM_SSE);
+        xelib.clearMessages();
+        // Supply the complete sequence. Disable smartLoad and useDummies.
+        xelib.loadPlugins(order.names.join('\n'), false, false);
+    } catch (e) {
+        return die(e.message);
+    }
+
+    xelib.waitForLoader().then(() => {
+        try {
+            const loaded = xelib.getElements(0).map(file => {
+                const name = xelib.name(file);
+                xelib.release(file);
+                return name;
+            });
+            verifyLoaded(order.names, loaded);
+            console.log('# loaded ' + loaded.length + ' active plugins in '
+                + ((Date.now() - t0) / 1000).toFixed(1) + 's (full order)');
+            run();
+        } catch (e) {
+            die(e.message);
         }
-        if ((fid & 0x00FFFFFF) === (localID & 0x00FFFFFF)) same.push(r);
-        else { try { xelib.release(r); } catch (e) {} }
+    }, e => die('loader failed: ' + (e.message || '(empty message)')));
+}
+
+function findByLocalID(file, localID, originOnly = false) {
+    const candidates = [];
+    const own = [];
+    for (const record of xelib.getRecords(file, '', !originOnly)) {
+        // Native here means file-local encoding. Its high byte describes a master
+        // position, independent of both the engine FormID and xEdit's global IDs.
+        if ((xelib.getFormID(record, true) & 0xffffff) === localID) {
+            candidates.push(record);
+            if (!xelib.isOverride(record)) own.push(record);
+        } else {
+            xelib.release(record);
+        }
     }
-    if (bare) {
-        const own = same.filter(r => { try { return !xelib.isOverride(r); } catch (e) { return false; } });
-        if (own.length === 1) { keepOnly(own[0]); return own[0]; }
-        const exact = same.filter(r => { try { return xelib.getFormID(r, false) === localID; } catch (e) { return false; } });
-        if (own.length === 0 && exact.length === 1) { keepOnly(exact[0]); return exact[0]; }
+    const matching = own.length ? own : originOnly ? [] : candidates;
+    const match = matching.length === 1 ? matching[0] : null;
+    for (const record of candidates) {
+        if (record !== match) xelib.release(record);
     }
-    if (same.length > 1) {
-        throw new Error(same.length + ' records in this plugin share the low bytes of ' + localID.toString(16) +
-                        '; give the full FormID with its load-order byte');
+    if (matching.length > 1) {
+        throw new Error('ambiguous local FormID; qualify it with the defining plugin');
     }
-    return same[0] || null;
+    return match;
 }
 
 function run() {
     if (command === 'conflicts') return conflicts(arg1);
 
-    let rec = null;
-    if (target.plugin) {
-        // Scoped: the id is local to that plugin.
-        rec = findByLocalID(openFile(target.plugin), target.formID);
-        if (!rec) {
-            die('no record with local FormID 0x'
-                + (target.formID & 0x00FFFFFF).toString(16).toUpperCase().padStart(6, '0')
-                + ' in ' + target.plugin);
-        }
-    } else {
-        // Unscoped: treat the input as a full FormID, as before.
-        try {
-            rec = xelib.getRecord(0, target.formID, true);
-        } catch (e) {
-            rec = null;
-        }
-        if (!rec) {
-            die('no record with FormID ' + arg1
-                + ' -- for a plugin-local id use Plugin.esp:' + arg1);
-        }
+    const scoped = target.plugin && target.formID <= 0xffffff;
+    const { plugin, localID } = scoped
+        ? { plugin: target.plugin, localID: target.formID }
+        : runtimeTarget(target.formID, order);
+    const rec = findByLocalID(openFile(plugin), localID, !scoped);
+    if (!rec) throw new Error('no record with local FormID 0x' + localID.toString(16) + ' in ' + plugin);
+    if (!scoped && target.plugin
+            && !overrideChain(rec).some(name => name.toLowerCase() === target.plugin.toLowerCase())) {
+        throw new Error('runtime FormID does not occur in the specified plugin');
     }
-
     return command === 'winner' ? winner(rec) : chain(rec);
 }
 
-// --- commands --------------------------------------------------------------
-
 function baseRecord(rec) {
-    // getRecord(scope, ...) hands back the record AS IT EXISTS IN scope, which
-    // is an override when the named plugin does not define it. Labelling that
-    // row "defines" would name the wrong file and drop the real master from the
-    // chain entirely.
-    try {
-        const master = xelib.getMasterRecord(rec);
-        return master || rec;
-    } catch (e) {
-        return rec;
-    }
+    return xelib.getMasterRecord(rec);
 }
 
-function resolveWinner(rec) {
-    const name = fileName(xelib.getWinningOverride(rec));
-    if (name === UNKNOWN) {
-        die("could not resolve the winning override's file -- refusing to "
-            + 'report a placeholder as an answer');
+function rankChain(defining, overrides, position) {
+    const rankOf = name => {
+        const rank = position.get(name.toLowerCase());
+        if (rank === undefined) throw new Error('override belongs to an unexpected file: ' + name);
+        return rank;
+    };
+    const baseRank = rankOf(defining);
+    const sorted = overrides.map(name => [name, rankOf(name)]).sort((a, b) => a[1] - b[1]);
+    if (sorted.some((row, i) => row[1] <= (i ? sorted[i - 1][1] : baseRank))) {
+        throw new Error('override chain is inconsistent with the current runtime order');
     }
-    return name;
+    return [defining, ...sorted.map(([name]) => name)];
+}
+
+function overrideChain(base) {
+    const defining = fileNameOrThrow(base);
+    const overrides = xelib.getOverrides(base);
+    try {
+        return rankChain(defining, overrides.map(fileNameOrThrow), ranks);
+    } finally {
+        overrides.forEach(record => xelib.release(record));
+    }
 }
 
 function winner(rec) {
     const base = baseRecord(rec);
+    const rows = overrideChain(base);
+    const answer = answerFor('winner', rows, order);
+    if (answer.refuse) throw new Error(answer.refuse);
     console.log('record   : ' + describe(base));
-    console.log('defined  : ' + fileName(base));
-    console.log('overrides: ' + xelib.getOverrides(base).length);
-    console.log('WINNER   : ' + resolveWinner(base));
+    console.log('defined  : ' + rows[0]);
+    console.log('overrides: ' + (rows.length - 1));
+    console.log('WINNER   : ' + rows.at(-1));
     console.log('RESULT: OK');
 }
 
 function chain(rec) {
     const base = baseRecord(rec);
-    const winFile = resolveWinner(base);
+    const rows = overrideChain(base);
+    const answer = answerFor('chain', rows, order);
+    if (answer.refuse) throw new Error(answer.refuse);
     console.log('record   : ' + describe(base));
-
-    const rows = [[fileName(base), 'defines']];
-    for (const o of xelib.getOverrides(base)) rows.push([fileName(o), 'overrides']);
-
     console.log('chain    : ' + rows.length + ' entr' + (rows.length === 1 ? 'y' : 'ies'));
-    rows.forEach(([f, kind], i) => {
-        console.log('  ' + String(i).padStart(2) + '. ' + f + '  [' + kind + ']'
+    rows.forEach((file, i) => {
+        console.log('  ' + String(i).padStart(2) + '. ' + file + (i ? '  [overrides]' : '  [defines]')
             + (i === rows.length - 1 ? '   <-- WINS' : ''));
     });
-    if (rows[rows.length - 1][0] !== winFile) {
-        console.log('  !! xEdit reports the winner as ' + winFile
-            + ', which is NOT the last row above. Trust xEdit.');
-    }
-    console.log('WINNER   : ' + winFile);
+    console.log('WINNER   : ' + rows.at(-1));
     console.log('RESULT: OK');
 }
 
@@ -328,14 +383,14 @@ function conflicts(pluginArg) {
     if (canonical === UNKNOWN) die('could not resolve a canonical name for ' + pluginArg);
 
     const records = xelib.getRecords(file, '', true);
-    let overridden = 0, checked = 0, unreadable = 0;
+    let overridden = 0, checked = 0, unreadable = 0, undecided = 0;
     const losers = [];
 
     for (const r of records) {
         checked++;
-        let winFile;
+        let rows;
         try {
-            winFile = fileNameOrThrow(xelib.getWinningOverride(r));
+            rows = overrideChain(baseRecord(r));
         } catch (e) {
             // A handle we cannot read is UNREADABLE, not a conflict. Counting it
             // as "lost to (unknown file)" is exactly the lie the denominator
@@ -343,6 +398,12 @@ function conflicts(pluginArg) {
             unreadable++;
             continue;
         }
+        const answer = answerFor('conflicts', rows, order);
+        if (answer.undecided) {
+            undecided++;
+            continue;
+        }
+        const winFile = answer.winner;
         if (winFile !== canonical) {
             overridden++;
             if (losers.length < 40) losers.push([describe(r), winFile]);
@@ -353,6 +414,10 @@ function conflicts(pluginArg) {
     console.log('plugin      : ' + canonical);
     console.log('records     : ' + checked);
     console.log('unreadable  : ' + unreadable);
+    // Printed even at zero, like every row of the denominator.
+    console.log('undecided   : ' + undecided + ((order.uncertain || []).length
+        ? ' (won by one of ' + order.uncertain.join(', ') + ', whose order is not known on this install: '
+          + SET_RUNTIME_ORDER + ')' : ''));
     console.log('overridden  : ' + overridden + ' of ' + checked
         + ' (this plugin does NOT win these)');
     if (losers.length) {
@@ -366,4 +431,4 @@ if (require.main === module) main(process.argv);
 
 // Exported for tests: the pure half needs no DLL, and the argument parsing is
 // where a silently-sanitised typo would turn into a real, wrong record.
-module.exports = { parseTarget, main, ensureTrailingSep };
+module.exports = { parseTarget, main, ensureTrailingSep, runtimeTarget, rankChain, verifyLoaded, unknownOrderIn, answerFor };

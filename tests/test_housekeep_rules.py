@@ -151,7 +151,7 @@ class DailyRunGovernance(Fixture):
         declare(self.cfg, self.out/'task/build/a.obj')
 
     def quiet(self):
-        return patch.object(hd, "running_games", lambda names: []), patch.object(hd, "low_priority", lambda: None)
+        return patch.object(hd, "running_games", lambda names, **_kwargs: []), patch.object(hd, "low_priority", lambda: None)
 
     def test_old_daily_evidence_is_not_truncated(self):
         hd.log(self.cfg, 'unique first receipt\n'+'entry\n'*3100)
@@ -209,6 +209,29 @@ class DailyRunGovernance(Fixture):
         self.assertLessEqual(apply.call_args.kwargs["deadline"], time.time() + self.cfg["daily_minutes"] * 60)
         self.assertIn("today's run", summary)
 
+    def test_a_run_held_by_a_full_recycle_bin_says_so_and_what_to_do(self):
+        """A Bin that is never emptied sits at its maximum; the daily line must say why nothing was cleaned."""
+        def held(*args, **kwargs):
+            h.BIN_HELD.append(("C:\\", "is full (95.0 of 97.0 GiB): empty it to let cleanup run"))
+            h.BIN_HELD.append(("C:\\", "is full (95.0 of 97.0 GiB): empty it to let cleanup run"))
+            h.BIN_HELD.append(("D:\\", "could not be checked (access denied)"))
+            return {"gib": 0, "failed": 3, "deferred": 0}
+        g, l = self.quiet()
+        with g, l, patch.object(h, "apply", side_effect=held), patch.object(h, "recycle", return_value={}):
+            summary = hd.run(self.cfg)
+        self.assertIn("Recycle Bin on C:\\ is full (95.0 of 97.0 GiB)", summary)
+        self.assertIn("empty it to let cleanup run", summary)
+        self.assertEqual(summary.count("Recycle Bin on C:\\"), 1)                 # each held drive once
+        self.assertIn("Recycle Bin on D:\\ could not be checked (access denied)", summary)
+
+    def test_an_earlier_full_bin_is_not_reported_for_a_run_that_was_not_held(self):
+        h.BIN_HELD.append(("C:\\", "is full (95.0 of 97.0 GiB): empty it to let cleanup run"))
+        g, l = self.quiet()
+        with g, l, patch.object(h, "apply", return_value={"gib": 1, "failed": 0, "deferred": 0}), \
+                patch.object(h, "recycle", return_value={}):
+            summary = hd.run(self.cfg)
+        self.assertNotIn("Recycle Bin", summary)
+
     def test_session_runs_the_daily_only_when_due_and_leaves_its_summary_as_the_next_note(self):
         state = self.d / "note.txt"
         g, l = self.quiet()
@@ -225,8 +248,9 @@ class DailyRunGovernance(Fixture):
     def test_the_deadline_defers_instead_of_running_long(self):
         doc = h.plan(self.cfg)
         self.assertTrue(doc["actions"])
-        res = h.apply(doc, self.cfg, recycler=lambda ps: {str(x): None for x in ps}, deadline=time.time() - 1,
-                      summary=True)
+        with patch.object(h, "check", side_effect=AssertionError("expired action was rechecked")):
+            res = h.apply(doc, self.cfg, recycler=lambda ps: {str(x): None for x in ps}, deadline=time.time() - 1,
+                          summary=True)
         self.assertEqual(len(doc["actions"]), res["deferred"])
         self.assertTrue((self.out / "task" / "build" / "a.obj").exists())
 
@@ -346,6 +370,7 @@ class DeadlineAndStaleReview(unittest.TestCase):
             return {"actions": [{"bytes": 1}], "rows": [], "coverage": {}}
         with tempfile.TemporaryDirectory() as scratch, patch.object(daily, "low_priority"), \
              patch.object(daily, "approved", return_value=True), \
+             patch.object(daily, "running_games", return_value=[]), \
              patch.object(daily.housekeep, "plan", side_effect=slow_plan), \
              patch.object(daily.housekeep, "print_coverage"), patch.object(daily.housekeep, "print_rows"), \
              patch.object(daily.housekeep, "apply", return_value={"gib": 0, "failed": 0, "deferred": 0}) as apply, \

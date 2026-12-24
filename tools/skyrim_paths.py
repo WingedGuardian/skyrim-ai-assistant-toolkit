@@ -9,12 +9,13 @@ folders under Documents/My Games at once -- a VR install and an SE install, or
 one left behind by an uninstall -- and they are structurally identical. Reading
 the wrong one does not fail. It produces a complete, plausible triage of a log
 nobody asked about, and a clean bill of health is exactly what it looks like.
-So when there is more than one candidate, say so, and say how to override it.
+Warn when there is still a choice after checking the runtime, and say how to override it.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -22,6 +23,34 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))   # tools/, for the gua
 # The folder names (SE/AE including its GOG and Epic folders, VR, LE). ONE list, owned by the guard: a second copy
 # here would drift from the one the guard uses. game_folders() orders it by the runtime of the game folder.
 from skyguard.paths import GAME_FOLDERS, game_folders, runtime_of  # noqa: E402,F401
+
+
+PRODUCT_VERSION_KEY = "ProductVersion".encode("utf-16-le") + b"\0\0"
+VERSION_TEXT = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+
+
+def exe_version(path: Path):
+    """Return the executable's ProductVersion triple, or None when unreadable.
+
+    SkyrimVR reports its runtime in ProductVersion even when the fixed version
+    resource reports 1.0.0.0.
+    """
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    at = data.find(PRODUCT_VERSION_KEY)
+    if at < 0:
+        return None
+    pos = at + len(PRODUCT_VERSION_KEY)
+    while (pos + 1 < len(data) and data[pos:pos + 2] == b"\0\0"
+           and (pos - at) < len(PRODUCT_VERSION_KEY) + 4):
+        pos += 2
+    end = pos
+    while end + 1 < len(data) and data[end:end + 2] != b"\0\0" and end - pos < 64:
+        end += 2
+    match = VERSION_TEXT.match(data[pos:end].decode("utf-16-le", "replace"))
+    return tuple(int(part) for part in match.groups()) if match else None
 
 
 def _recorded_documents() -> str:
@@ -59,22 +88,24 @@ def my_games() -> Path:
     return Path(profile) / "Documents" / "My Games"
 
 
-def runtime_folders(environ=None) -> tuple[str, ...]:
-    """GAME_FOLDERS ordered by the runtime of this install's game folder (game_root()): SkyrimSE.exe puts the SE/AE
-    folders first, SkyrimVR.exe the VR one. VR first only when the runtime is unknown (no exe, both, unreadable config)."""
+def _game_runtime(environ=None) -> str:
     try:
         root, _ = game_root(environ)
     except ValueError:
-        return game_folders("")
-    return game_folders(runtime_of(str(root)))
+        return ""
+    return runtime_of(str(root))
+
+
+def runtime_folders(environ=None) -> tuple[str, ...]:
+    """GAME_FOLDERS ordered by the runtime of this install's game folder."""
+    return game_folders(_game_runtime(environ))
 
 
 def find_game_dir(subpath: str, base: Path | None = None,
                   games: tuple[str, ...] | None = None):
     """Return (chosen, others) for <base>/<game>/<subpath>, trying `games` in order (default: runtime_folders()).
 
-    `others` is every rival that also exists. Callers are expected to surface
-    it rather than drop it -- see the module docstring.
+    `others` is every rival that also exists, for callers that report an ambiguous choice.
     """
     if games is None:
         games = runtime_folders()
@@ -93,14 +124,19 @@ def resolve_dir(env_var: str, subpath: str, base: Path | None = None):
     if override:
         return Path(override), []
 
-    chosen, others = find_game_dir(subpath, base=base)
-    if others:
+    root = Path(base) if base is not None else my_games()
+    runtime = _game_runtime()
+    games = game_folders(runtime)
+    chosen, others = find_game_dir(subpath, base=root, games=games)
+    runtime_decided = runtime == "vr" and chosen == root / games[0] / subpath
+    if others and not runtime_decided:
         lines = ["[skyrim_paths] more than one candidate exists; using:",
                  f"  {chosen}"]
         lines += [f"  ignoring: {o}" for o in others]
         lines += ["  They can belong to different installs, and the wrong one",
-                  f"  reads perfectly. If this picked wrong, set {env_var}",
-                  "  (or SKYRIM_GAME_ROOT, so the game's runtime picks)."]
+                  f"  reads perfectly. If this picked wrong, set {env_var}."]
+        if not runtime:
+            lines += ["  Set SKYRIM_GAME_ROOT to choose by runtime."]
         print("\n".join(lines), file=sys.stderr)
     return chosen, others
 

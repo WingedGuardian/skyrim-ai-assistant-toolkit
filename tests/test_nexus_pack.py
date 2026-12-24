@@ -59,9 +59,9 @@ def _stage(tmp_path: Path, with_zip=True):
     if with_zip:
         (dest / ZIP).write_bytes(b"PK\x03\x04stub")
     cl = tmp_path / "changelog.txt"
-    cl.write_text("Fixed - a thing\nAdded - another thing\n", encoding="utf-8")
+    cl.write_bytes(b"Fixed - a thing\nAdded - another thing\n")
     de = tmp_path / "description.txt"
-    de.write_text("[b]Toolkit[/b] page text\n", encoding="utf-8")
+    de.write_bytes(b"[b]Toolkit[/b] page text\n")
     return dest, cl, de
 
 
@@ -72,6 +72,30 @@ def test_a_complete_pack_has_exactly_the_required_shape(tmp_path):
     got = {f.name for f in dest.iterdir()}
     assert REQUIRED <= got, "missing from pack: %s" % (REQUIRED - got)
     assert not (got - REQUIRED), "unexpected strays in pack: %s" % (got - REQUIRED)
+
+
+@pytest.mark.parametrize(("text", "reason"), [
+    (b"a\r\nb\r\n", "CRLF"),
+    (b"a<BR />b\n", "HTML break tags"),
+    (b"a &amp; b\n", "HTML entities"),
+    (b"a &#x5c; b\n", "HTML entities"),
+])
+def test_bad_authored_text_cannot_replace_a_ready_pack(tmp_path, text, reason):
+    dest, cl, de = _stage(tmp_path)
+    ready = dest / f"NEXUS-DESCRIPTION-{TAG}.txt"
+    ready.write_bytes(b"[b]Ready[/b] & readable\n")
+    de.write_bytes(text)
+    p = _run(tmp_path, TAG, str(cl), str(de))
+    assert p.returncode == 1 and reason in p.stderr
+    assert ready.read_bytes() == b"[b]Ready[/b] & readable\n"
+    assert "PACK COMPLETE" not in p.stdout
+
+
+def test_reused_staged_text_is_also_checked(tmp_path):
+    dest, cl, _ = _stage(tmp_path)
+    (dest / f"NEXUS-DESCRIPTION-{TAG}.txt").write_bytes(b"Decide<br>later\n")
+    p = _run(tmp_path, TAG, str(cl))
+    assert p.returncode == 1 and "HTML break tags" in p.stderr
 
 
 def test_a_failed_product_slug_read_refuses_before_a_download(tmp_path):

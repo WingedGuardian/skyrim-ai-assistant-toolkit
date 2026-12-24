@@ -288,6 +288,7 @@ def test_recycler_propagates_native_refusal_without_a_capacity_estimate(tmp_path
         return {path: "test refusal" for path in paths}
 
     monkeypatch.setattr(windows_recycle, "recycle", refuse)
+    monkeypatch.setattr(h, "bin_room_refusals", lambda paths: {})  # the room check reads this machine's Bin; not under test here
     assert h.recycle([p]) == {str(p): "test refusal"}
     assert seen == [str(p)] and p.read_bytes() == b"unique"
 

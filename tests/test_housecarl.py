@@ -307,9 +307,26 @@ def test_mo2_uses_checked_membership_and_highest_supplier(install):
     snapshot = order.capture(install)
     assert snapshot.paths["Sword.esp"] == mods / "High/Sword.esp"
     assert "Disabled.esp" not in snapshot.names
+    with pytest.raises(Refusal, match="MO2 virtual Data"):
+        order.read_order({**install, "asset_provider": "mo2-vfs"})
     (profile / "loadorder.txt").write_text("Skyrim.esm\n")
     with pytest.raises(Refusal, match="omits checked"):
         order.capture(install)
+
+
+@pytest.mark.parametrize("list_encoding", ["utf-8", "utf-8-sig", "cp1252"])
+def test_mo2_preserves_localized_plugin_names(install, monkeypatch, list_encoding):
+    data = Path(install["data_dir"])
+    source = Path(install["plugins_txt"])
+    mods = Path(install["root"]) / "mods"
+    mods.mkdir()
+    plugin(data / "Épée.esp", masters=["Skyrim.esm"])
+    source.write_bytes("*Épée.esp\n".encode("cp1252"))
+    source.with_name("modlist.txt").write_bytes(b"")
+    source.with_name("loadorder.txt").write_bytes("Skyrim.esm\nÉpée.esp\n".encode(list_encoding))
+    install.update(asset_provider="mo2", authority="mo2-profile", mods_dir=str(mods))
+    monkeypatch.setattr(order, "MO2_PLUGINS_ENCODING", "cp1252")
+    assert order.capture(install).paths["Épée.esp"] == data / "Épée.esp"
 
 
 def test_dependency_after_dependent_refuses_instead_of_sorting(install):
@@ -1298,3 +1315,99 @@ def test_record_keys_refuses_an_out_of_range_master_index(tmp_path):
     plugin(path, 0, ["Skyrim.esm"], records=[(b"WEAP", 0x05000800)])
     with pytest.raises(Refusal, match="out-of-range master index"):
         gateway.record_keys(path)
+
+
+def test_vr_dlc_order_uses_runtime_evidence_in_capture(install, monkeypatch):
+    monkeypatch.delenv("SKYRIM_RUNTIME_ORDER", raising=False)
+    data = Path(install["data_dir"])
+    install["edition"] = "VR"
+    observed = ["Skyrim.esm", "Update.esm", "HearthFires.esm", "Dragonborn.esm",
+                "Dawnguard.esm", "SkyrimVR.esm", "LateMaster.esp", "Sword.esp"]
+    for name in observed[1:6]:
+        plugin(data / name, 1, ["Skyrim.esm"])
+    # Without evidence the order still resolves; the DLC masters whose engine order is unknown are named.
+    snap = order.capture(install)
+    assert snap.uncertain_dlc == ["Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"]
+    slots, *_ = order.read_order(install)
+    assert slots["uncertain"] == ["Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"]
+
+    evidence = Path(install["root"]) / "runtime-order.json"
+    evidence.write_text(json.dumps({"edition": "VR", "plugins": observed}), encoding="utf-8")
+    install["runtime_order"] = str(evidence)
+    assert order.capture(install).names == observed
+    assert order.capture(install).uncertain_dlc == []
+    slots, *_ = order.read_order(install)
+    assert slots["full"] == observed
+    assert slots["light"] == []
+    assert slots["uncertain"] == []
+
+    evidence.write_text(json.dumps({"edition": "VR", "plugins": observed[:-1]}), encoding="utf-8")
+    with pytest.raises(Refusal, match="active plugin set"):
+        order.capture(install)
+    evidence.write_text(json.dumps({"edition": "VR", "plugins": observed[:-2] + observed[-2:][::-1]}),
+                        encoding="utf-8")
+    with pytest.raises(Refusal, match="disagrees with the current profile order"):
+        order.capture(install)
+
+
+def test_one_vr_dlc_master_leaves_nothing_uncertain(install, monkeypatch):
+    monkeypatch.delenv("SKYRIM_RUNTIME_ORDER", raising=False)
+    data = Path(install["data_dir"])
+    install["edition"] = "VR"
+    for name in ("Update.esm", "Dawnguard.esm", "SkyrimVR.esm"):
+        plugin(data / name, 1, ["Skyrim.esm"])
+    assert order.capture(install).uncertain_dlc == []
+
+
+def _vr_with_all_dlc(install, monkeypatch):
+    monkeypatch.delenv("SKYRIM_RUNTIME_ORDER", raising=False)
+    data = Path(install["data_dir"])
+    install["edition"] = "VR"
+    for name in ("Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm", "SkyrimVR.esm"):
+        plugin(data / name, 1, ["Skyrim.esm"])
+
+
+def test_reads_on_vr_without_runtime_order_say_the_dlc_order_is_unknown(install, monkeypatch):
+    _vr_with_all_dlc(install, monkeypatch)
+    obj = asyncio.run(gateway.Gateway(install).call("toolkit_housecarl_status", {}))
+    limits = " ".join(obj["context"]["limits"])
+    assert "Dawnguard.esm, HearthFires.esm, Dragonborn.esm" in limits
+    assert "SKYRIM_RUNTIME_ORDER" in limits
+
+
+def test_writes_on_vr_without_runtime_order_are_refused_before_any_transaction(install, monkeypatch):
+    _vr_with_all_dlc(install, monkeypatch)
+    monkeypatch.setattr(gateway, "Backend", lambda *_a: pytest.fail("a write reached the backend"))
+    with pytest.raises(Refusal, match="SKYRIM_RUNTIME_ORDER"):
+        asyncio.run(gateway.Gateway(install).call("housecarl_create_plugin", {"patch": "New.esp"}))
+    assert not (Path(install["state_dir"]) / "transactions").exists()
+
+
+@pytest.mark.parametrize("edition", ["SE", "AE"])
+def test_se_family_keeps_its_official_and_ccc_order(install, edition):
+    install["edition"] = edition
+    data = Path(install["data_dir"])
+    official = ["Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"]
+    for name in official[1:]:
+        plugin(data / name, 1, ["Skyrim.esm"])
+    plugin(data / "Creation.esl", 0x200, ["Skyrim.esm"])
+    (data.parent / "Skyrim.ccc").write_text("Creation.esl\n", encoding="utf-8")
+    slots, *_ = order.read_order(install)
+    assert slots["names"] == official + ["Creation.esl", "LateMaster.esp", "Sword.esp"]
+    assert slots["full"] == official + ["LateMaster.esp", "Sword.esp"]
+    assert slots["light"] == ["Creation.esl"]
+
+    install["edition"] = "LE"
+    with pytest.raises(Refusal, match="Unsupported Skyrim runtime"):
+        order.read_order(install)
+
+
+def test_vr_overlay_is_refused_before_assigning_slots(install):
+    install["edition"] = "VR"
+    data = Path(install["data_dir"])
+    supported = data / "SKSE/Plugins"
+    supported.mkdir(parents=True)
+    (supported / "skyrimvresl.dll").touch()
+    plugin(data / "Sword.esp", 0x100000, ["Skyrim.esm"])
+    with pytest.raises(Refusal, match=r"VR overlay plugin slot assignment is unsupported: Sword\.esp"):
+        order.read_order(install)

@@ -236,6 +236,21 @@ def test_cli_exit_codes(ledger, capsys):
 
 # --------------------------------------------------------------------------- review fixes (2026-11-15)
 
+def test_another_sessions_write_does_not_make_a_rewritten_claim_trusted_again(ledger):
+    """The trust stamp is per file, so any later write here re-stamped stale details as trusted, and a claim another
+    tool rewrote became quiet-releasable after 30 minutes (2026-12-21). It stays ask-the-owner until its owner acts."""
+    session_claim("gateway", minutes=0)
+    value = json.loads(ledger.read_text())
+    value["updated"] = "2026-11-15T03:00:00-05:00"
+    ledger.write_text(json.dumps(value, indent=1))
+    sc.claim(LIVE, "delirium", "its own test", now=at(60))          # another session's ordinary write
+    assert verdict_at(120)["verdict"] == "legacy-ask-owner"
+    with pytest.raises(sc.Refused, match="legacy-ask-owner"):
+        sc.release_stale(SHARED, "delirium", now=at(120), alive=dead, games=nothing_running)
+    sc.touch("gateway", now=at(121))                                # the owner acting is what restores trust
+    assert verdict_at(125)["verdict"] == "live"
+
+
 def test_a_foreign_rewrite_makes_details_untrusted_until_the_owner_touches(ledger):
     # gateway change_slots releases and re-claims by editing only the slot and `updated`: old details must not count.
     session_claim("gateway", minutes=0)

@@ -38,7 +38,7 @@ async def serve(config):
                             "Native pairing, facegen provenance, runtime FormIDs and existing-patch closure copy are unavailable. "
                             "Use in_place/into with a plugin basename for an existing file; patch creates an inactive staged file. "
                             + (tool.description or ""))
-    tools.append(Tool(name="toolkit_housecarl_status", description="Integration inputs, capabilities and exact active order.",
+    tools.append(Tool(name="toolkit_housecarl_status", description="Integration inputs, capabilities and the active order (context.limits names any part not known exactly).",
                       input_schema={"type": "object", "properties": {}, "additionalProperties": False}))
 
     async def list_tools(_ctx, _params):

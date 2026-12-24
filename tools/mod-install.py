@@ -438,7 +438,7 @@ def recycle(paths):
 CARRY_OVER = ("meta.ini",)
 
 # Said BEFORE anything goes to the bin. An item too big for it stays in place and is reported, with no prompt.
-BIN_NOTICE = "Moving {} to the Recycle Bin; if it is too big for the bin it stays where it is."
+BIN_NOTICE = "Moving {} to the Recycle Bin; if it is too big for the bin, or would push older items out of a full bin, it stays where it is."
 
 
 def install(sevenz, arc, name, group, data: Path, plan, replacing=None) -> int:

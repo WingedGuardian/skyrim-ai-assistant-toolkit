@@ -635,6 +635,62 @@ def test_a_gzip_that_does_not_round_trip_keeps_the_original(tree, monkeypatch):
     assert [os.path.basename(p) for p in fake.got] == ["SkyrimNet.log.gz"]
 
 
+def _no_room(paths):
+    return {p: "left in place: the Recycle Bin on C:\\ is full" for p in paths}
+
+
+def test_a_log_the_recycle_bin_has_no_room_for_is_not_compressed(tree, monkeypatch):
+    monkeypatch.setattr(hk, "has_recycle_bin", lambda: True)
+    week = launch(tree, time.strftime("launch-%Y%m%d-%H%M%S", time.localtime(time.time() - 10 * DAY)), 10)
+    cfg = cfg_for(tree)
+    doc = hk.plan(cfg, only={"gzip"})
+    assert planned(doc, "gzip") == {key(week / "SkyrimNet.log")}
+    fake = FakeBin(tree)
+    assert hk.apply(doc, cfg, recycler=fake, room=_no_room) != 0
+    # A .gz beside a source the Bin cannot take would leave both copies, and be redone every day.
+    assert (week / "SkyrimNet.log").exists() and not (week / "SkyrimNet.log.gz").exists()
+    assert fake.got == []
+
+
+def test_the_real_recycler_checks_the_bins_room_before_compressing(tree, monkeypatch):
+    monkeypatch.setattr(hk, "has_recycle_bin", lambda: True)
+    monkeypatch.setattr(hk, "bin_room_refusals", _no_room)
+    week = launch(tree, time.strftime("launch-%Y%m%d-%H%M%S", time.localtime(time.time() - 10 * DAY)), 10)
+    cfg = cfg_for(tree)
+    doc = hk.plan(cfg, only={"gzip"})
+    # The default recycler is the real one; held before any work, so it is never called (it refuses under tests).
+    assert hk.apply(doc, cfg) != 0
+    assert not (week / "SkyrimNet.log.gz").exists()
+
+
+def test_a_log_the_recycle_bin_has_room_for_is_compressed_and_recycled(tree, monkeypatch):
+    monkeypatch.setattr(hk, "has_recycle_bin", lambda: True)
+    week = launch(tree, time.strftime("launch-%Y%m%d-%H%M%S", time.localtime(time.time() - 10 * DAY)), 10)
+    cfg = cfg_for(tree)
+    doc = hk.plan(cfg, only={"gzip"})
+    asked = []
+    assert hk.apply(doc, cfg, recycler=FakeBin(tree), room=lambda ps: asked.extend(ps) or {}) == 0
+    assert [key(p) for p in asked] == [key(week / "SkyrimNet.log")]
+    assert (week / "SkyrimNet.log.gz").exists() and not (week / "SkyrimNet.log").exists()
+
+
+def test_a_folder_the_recycle_bin_has_no_room_for_is_never_archived(tree, monkeypatch):
+    folder = write(tree / "_CLAUDE_OUTPUT" / "done-task" / "notes.md", b"x").parent
+    cfg = dict(cfg_for(tree), approved_sha256=hk.cleanup_code_sha256())
+    archived = []
+
+    class Archive:
+        def archive_folder(self, *args, **kwargs):
+            archived.append(args)
+            raise AssertionError("archived although its local copy could never be recycled")
+
+    monkeypatch.setattr(hk, "_archive_module", lambda: Archive())
+    doc = {"actions": [{"class": "archive", "path": str(folder), "nas": str(tree / "nas"), "bytes": 1}]}
+    result = hk.apply(doc, cfg, only={"archive"}, recycler=FakeBin(tree), room=_no_room, summary=True)
+    # Zipping first would write the stub that stops every later run from retrying the held local copy.
+    assert archived == [] and result["failed"] == 1 and folder.exists()
+
+
 # --------------------------------------------------------------------------- legacy snapshots
 
 def test_a_snapshot_repeating_the_previous_one_is_planned_and_distinct_and_newest_ones_stay(tree):
@@ -915,6 +971,27 @@ def test_a_failed_retired_sweep_never_hides_temp_dirs_left_in_place(tmp_path, mo
     assert "retired-store sweep failed" in note and "2 could not be recycled and were LEFT IN PLACE" in note, note
 
 
+def test_the_session_note_names_the_full_bin_that_held_its_sweep(tmp_path, monkeypatch):
+    monkeypatch.delenv("SKYGUARD_HOUSEKEEP_SWEEP", raising=False)   # conftest switches the sweep off for every test
+    cfg = sweep_cfg()
+    cfg.update(codex_sessions_warn_gib=10 ** 6, worktrees_warn=10 ** 6, free_floor_gib=0, root=tmp_path,
+               sweep_every_hours=6)
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setattr(hk, "BIN_HELD", [])
+
+    def held_sweep(cfg):
+        hk.BIN_HELD.append(("C:\\", "is full (95.0 of 97.0 GiB): empty it to let cleanup run"))
+        return {"rows": {"recycled": 0, "failed": 1}}
+
+    monkeypatch.setattr(hk, "sweep_temp", held_sweep)
+    monkeypatch.setattr(hk, "sweep_retired", lambda roots: {"rows": {"recycled": 0, "failed": 0,
+                                                                     "waiting: no Recycle Bin here": 0}})
+    state = tmp_path / "state" / "note.txt"
+    hk.session(cfg, state)
+    note = state.read_text(encoding="utf-8")
+    assert "cleanup held because the Recycle Bin on C:\\ is full (95.0 of 97.0 GiB)" in note, note
+
+
 # --------------------------------------------------------------------------- accounting
 
 def test_report_rows_sum_to_every_byte_scanned(tree):
@@ -1046,6 +1123,7 @@ def _only(monkeypatch, trigger, tmp_path):
     # These tests are about the harness refusal, not the bin's capacity: bin_refusal() reads this machine's
     # registry and refuses without its key (every CI runner), which would stop short of the stubbed shell.
     monkeypatch.setattr(hk, "bin_refusal", lambda p: "")
+    monkeypatch.setattr(hk, "bin_room_refusals", lambda paths: {})     # same: the Bin's room is read from the registry
 
     def no_shell(*a, **k):
         raise AssertionError("the Recycle Bin shell call ran")
@@ -1308,6 +1386,7 @@ def test_an_empty_or_odd_recycler_failure_never_reads_as_success(monkeypatch):
     monkeypatch.setattr(hk, "under_test_harness", lambda: False)
     monkeypatch.setattr(hk, "has_recycle_bin", lambda: True)
     monkeypatch.setattr(hk, "bin_refusal", lambda p: "")
+    monkeypatch.setattr(hk, "bin_room_refusals", lambda paths: {})        # the fake paths are not on any drive
     monkeypatch.setattr(wr, "recycle", lambda paths: {"a": "", "b": None, "c": 0, "d": "too big"})
     out = hk.recycle(["a", "b", "c", "d"])
     assert out["b"] is None and out["d"] == "too big"

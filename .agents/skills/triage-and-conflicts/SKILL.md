@@ -15,14 +15,25 @@ bash tools/skyrim-winner.sh winner    "SomeMod.esp:000871"  # scoped: local id i
 bash tools/skyrim-winner.sh conflicts "SomeMod.esp"         # records this plugin LOSES
 ```
 
-Requires **xeditlib** (install: `docs/installing-tools.md`). The game root is derived from the
-script's own location (`tools/` sits in the game folder); override with `$GAME_ROOT`.
+Requires **xeditlib** (install: `docs/installing-tools.md`) and **Python 3** (it reads the runtime
+order through the toolkit's helper). The game root is `$GAME_ROOT`, else `$SKYRIM_GAME_ROOT`, else
+`SKYRIM_GAME_ROOT` in the paths file setup writes, else the toolkit's own folder.
 
-**It deliberately has no index and no cache.** xEdit already computes conflict resolution
-correctly, and the load order is explicit and total, so this asks xEdit through xelib and
-prints the answer — one source of truth, and it is not this script. A full 659-plugin load
-costs **~4 seconds** on the dev install, which is why a cache — and therefore a freshness
-contract to get wrong — is unnecessary.
+**It deliberately has no index and no cache.** It loads the full active order into xEdit through
+xelib, checks that xEdit loaded exactly that list, and ranks xEdit's overrides by the RUNTIME
+order. A full 659-plugin load costs **~4 seconds** on the dev install, which is why a cache --
+and therefore a freshness contract to get wrong -- is unnecessary.
+
+**Targets.** A full runtime FormID (`0x0003418E`, or `0xFE...` for a light plugin) resolves
+through the load-slot tables. `Plugin.esp:01000871` is read as a runtime FormID too; the plugin
+only has to appear in its chain. A bare local ID (`Plugin.esp:000871`) matches only that
+plugin's in-file FormID; when that is ambiguous, name the defining plugin.
+
+**Skyrim VR: Dawnguard, HearthFires and Dragonborn.** Their engine order varies between VR
+installs, and xEdit's order for them differs from the game's. Unless `SKYRIM_RUNTIME_ORDER`
+names a verified order, a bare FormID in their load slots, or a chain one of them wins, is
+**refused** with that reason, and `conflicts` counts such records as `undecided`. That refusal is
+the answer: do not work around it with a hand-made script. SE and AE are not affected.
 
 **Prefer it over hand-rolling another override script.** The common shortcut is to load a
 hand-picked subset of plugins "that could plausibly be involved". A who-wins answer computed

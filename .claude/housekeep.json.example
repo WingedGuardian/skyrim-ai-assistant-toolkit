@@ -47,6 +47,8 @@
   "growth_warn_gib": 5,
   "daily_enabled": true,
   "daily_every_hours": 20,
+  "daily_plan_minutes": 10,
+  "daily_plan_max_minutes": 80,
   "daily_minutes": 10,
   "pause_while_running": [
     "SkyrimVR.exe",

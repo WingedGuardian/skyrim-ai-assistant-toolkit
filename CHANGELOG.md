@@ -1,5 +1,64 @@
 # Changelog
 
+## v4.6.0 — 2026-12-23
+
+- **Recycling no longer pushes your own items out of the Recycle Bin.** When a drive's Recycle Bin would pass its
+  maximum size, Windows permanently deletes its oldest items without asking. Housekeep, mod-install and kb-guard
+  now check the room first: a batch that would overflow the Bin stays where it is, and the report gives the Bin's
+  size, its maximum and the batch size. The session note also says when Storage Sense is set to empty the Bin after
+  a number of days.
+- **Codex hooks failed with exit 1 on Windows without PowerShell 7.** Codex can run a hook's Windows command under
+  Windows PowerShell 5.1, which rejects the `||` in the old `pwsh … || powershell …` definition, so neither hook started
+  and Codex ran every command unchecked. Each hook now starts Windows PowerShell directly. **After updating,
+  re-approve your Codex hooks:** open `codex` in the game folder, type `/hooks`, and approve the 2 Skyrim toolkit
+  hooks. Until you do, Codex skips them without saying so; setup now says whether they are approved and, if not,
+  what to do.
+- ToolkitProbe build receipts, packages, and attestations use the Release DLL reported by CMake.
+  Builds use committed source and a pinned vcpkg registry revision. CI reports native build failures.
+- Housekeep gives daily planning its own time budget and resumes completed directory and hash work on later runs.
+  A budget or game-start pause keeps the previous complete plan. Apply verifies the current files and game status.
+  A plan cut off by its budget is retried about an hour later with twice the time, up to `daily_plan_max_minutes`,
+  and the session note says the plan is incomplete instead of letting earlier alerts expire.
+- **Skyrim VR: House Carl writes are refused on every VR install for now.** skyrim-winner and House Carl now share the
+  active runtime plugin order. On Skyrim VR the engine order of Dawnguard, HearthFires and Dragonborn varies between
+  installations, and every VR install has all three, so without `SKYRIM_RUNTIME_ORDER` House Carl refuses every write,
+  its reads say the order is uncertain, and skyrim-winner refuses an answer that depends on their order (a bare FormID
+  in their load slots, or a chain one of them wins). No tool writes `SKYRIM_RUNTIME_ORDER` yet; reading it from the
+  save's co-save is planned for 4.7. SE and AE are unaffected. Full and light runtime FormIDs resolve through their
+  respective slot tables, and unsupported VR overlay slot assignments are reported explicitly.
+- skyrim-winner needs Python 3 as well as xeditlib (it reads the runtime order through the toolkit's Python helper),
+  and re-ranks xEdit's overrides by that order. `Plugin.esp:01000871` (a full FormID with a plugin) is now read as a
+  runtime FormID, and the plugin only has to appear in its chain. A bare local ID matches only its in-file FormID; an
+  ambiguous one asks you to name the defining plugin. `conflicts` gains an `undecided` row for records whose winner
+  depends on an order it cannot establish.
+- cosave-info reports each SKSE plugin block and its chunks while retaining aggregate opcode counts. Named header
+  fields replace `headerFields`. Structural damage returns partial JSON with exit 1, even at high byte coverage.
+- Mod-release reviewers reproduce findings on scratch copies and keep installers and deployment tools outside the review.
+- **`port-to-ae` covers GOG, old CommonLib and installers.** GOG's AE is game version 1.6.1179 with its own SKSE build
+  (SKSE does not support Epic); moving a plugin from an old CommonLib to CommonLibSSE-NG is its own checked stage; and a
+  FOMOD that picks a DLL by game version must match exact versions, because its version condition means "or newer".
+  One version-independent DLL stays a valid choice. `mod-release-review` checks the same points. Based on Every Runtime
+  by Illrigger (MIT).
+- The Nexus pack builder checks changelog and description text for CRLF line endings, HTML breaks and HTML entities
+  before marking a pack ready to paste.
+- The toolchain check verifies optional tools with startup and binding probes. It reports an unknown Spriggit pin
+  when the manifest is missing.
+- Log triage keeps folder warnings when discovery is ambiguous and stays quiet when the configured VR runtime
+  identifies the VR folder.
+- plugin-check warns about active 1.71 plugin headers when the selected runtime lacks support.
+  It reports unknown compatibility when the available runtime evidence cannot establish support.
+- `vr-headless stop --force-hung` ends an owned headless game that is proved hung, records the readings first,
+  then restores as usual. Proved: for three minutes, over at least three readings, every main-thread task stalls
+  while the frame counters stay put, or nothing listens for DevBench after a startup timeout or the quit command.
+  Plain `stop` still refuses a game it cannot quit in order and now names the option. The second case is an
+  unreachable DevBench, not a measured stall (the readings record it as `no DevBench`): a game whose DevBench is missing
+  or uses another port is ended too. Only the session's own game is ever ended. Closes #87.
+- Shared claims: a claim that another tool rewrote stays "ask the owner" until its own session acts again.
+  Before, any other session's write made it trusted again, and 30 quiet minutes later `release-stale` could free it.
+  The ledger is shared by every toolkit on the machine: until the X4 toolkit has the same change, an X4 session's
+  write can still make such a claim trusted again.
+- Shared preservation core pinned to 931628c (unchanged).
+
 ## v4.5.1 — 2026-12-17
 
 - **mod-verify: check a mod package before you publish it.** `python tools/mod-verify.py verify <package.zip> --out

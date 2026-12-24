@@ -285,14 +285,28 @@ Claude Code session, the session-start hook checks whether the daily run is due 
 `daily_every_hours`, 20; not while a process in `pause_while_running` runs, such as the game or SteamVR). If it is,
 the hook prints one line into the session **before anything starts** -- what will run, which approved version, where
 the log is -- and then starts `housekeep.py session` in the background without a window. One worker per install runs at a
-time. On Windows the worker and its children have a 0.75% machine CPU cap and a 384 MiB committed-memory cap.
-Foreground commands use the same budget. The worker paces its own reads and writes
+time. On Windows the background worker and its children have a CPU cap and a 384 MiB committed-memory cap.
+A directed command waits for the worker slot and then runs at below-normal priority without those background caps.
+The background worker paces its own reads and writes
 toward 4 MiB/s combined and 400 I/O operations/s. Native calls and OS cache activity may
 burst between checkpoints. Linux uses an address-space limit and cooperative CPU and I/O
 pacing. Other POSIX hosts use cooperative CPU and metadata pacing with an address-space limit.
 
-After planning, the apply pass stops starting actions after `daily_minutes` (10). Whatever is left waits for the
-next run. The run's summary is the next session's start note.
+The daily planner has its own `daily_plan_minutes` limit (10). It checks for the game and SteamVR
+during inventory and hashing. At the limit or on game start, it keeps the previous complete plan and saves completed
+reference inventory and hash work for the next attempt. A completed directory listing can be reused when its
+directory identity and timestamps are unchanged. These are hints for planning. Apply checks the current files
+and does not use the resume cache. A filesystem call that is already blocked can delay a cooperative stop.
+A plan cut off at its limit is tried again about an hour later with twice the time, up to
+`daily_plan_max_minutes` (80), because one large hash or task tree can need more than the default. After a
+complete plan, the next one starts with the time it needed plus half, counted over every run it took. While the
+plan is incomplete, the session note keeps the last alerts and says so. When a run at the cap finishes no work at
+all, one unit needs more than the cap, and the note tells you to raise the limit.
+
+After a complete plan, the apply pass has a separate `daily_minutes` limit (10). It checks the game before
+applying or starting a new recycle batch. An in-progress operation can finish and a verified archive may retain its
+local payload. The interval before the next run starts when the attempt finishes. The next session note shows
+whether the run completed or yielded.
 
 It **applies only when the housekeep code matches `approved_sha256`** in your config. The first run, and the first
 run after any toolkit update that changes housekeep, only plans: it writes `.claude/diag/housekeep/REVIEW-NEEDED.md`
@@ -302,8 +316,15 @@ run. `"daily_enabled": false` turns the daily run off; `python tools/housekeep.p
 print right now.
 
 Windows receives each eligible item through its recycle-only operation. Housekeep verifies the returned
-payload for each item and reports refusals individually. Windows applies its normal Bin retention policy: when the
-Bin passes its maximum size (set per drive in the Recycle Bin's properties), it permanently deletes its oldest items.
+payload for each item and reports refusals individually. When a drive's Bin would pass its maximum size (set per
+drive in the Recycle Bin's properties), Windows permanently deletes the Bin's oldest items to make room, without
+asking; those may be files you deleted by hand and meant to keep there. So every toolkit recycle first checks the
+room: a batch that would take the Bin past its maximum stays where it is, and the report gives the Bin's size, its
+maximum and the batch size, so you can empty the Bin or raise its maximum. A batch bigger than the Bin's maximum, or
+whose room cannot be checked, also stays, and the daily summary names each drive whose Bin held cleanup. An
+administrator's Recycle Bin size policy counts when it is smaller. Two cleanups that start at the same moment each
+check the room alone, so together they can still pass the maximum. If Windows' Storage Sense is set to empty the Bin after a number of days, the session note says so: the Bin
+then keeps what is recycled only that long.
 
 ### The archive
 
