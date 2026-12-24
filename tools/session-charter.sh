@@ -10,8 +10,8 @@
 # over 10 calls).
 #
 # Hot path = bash BUILTINS ONLY (a fork costs 10-70 ms on Git Bash; see .claude/hooks/protect-bash.sh). Once a
-# session's charter exists and it has no ledger, there is nothing to record or print, so it returns without
-# starting Python. The interpreter is setup.sh's, read as data from skyrim-paths.env (never sourced).
+# session's charter exists, it has no ledger and no session on the machine has unread agent-mailbox mail, there is
+# nothing to record or print, so it returns without starting Python. The interpreter is setup.sh's, read as data from skyrim-paths.env (never sourced).
 
 # The read builtin reads a pipe a byte per syscall, but still beats a `cat` fork on Git Bash for any payload up to
 # 50 KB (MEASURED on a Windows install, 8 runs each: 300 B 192 vs 304 ms, 50 KB 266 vs 285 ms, bash start ~195 ms).
@@ -28,7 +28,25 @@ CDPATH= cd -- "$TOOLS_DIR/.." >/dev/null 2>&1 && ROOT="$PWD"
 CDPATH= cd -- "$_CWD" >/dev/null 2>&1
 [ -n "$ROOT" ] || exit 0
 
-[ -f "$ROOT/.agent-sessions/$SID.md" ] && [ ! -e "$ROOT/.agent-sessions/$SID.ledger.jsonl" ] && exit 0
+# The agent mailbox (tools/agent-mailbox.py) keeps `pending/<name>` while that inbox holds unread mail, so one glob
+# (a builtin) tells whether any session on this machine has mail; only then does Python look whose it is. The folder
+# is the shared core's (mailbox.home): MODDING_HARNESS_MAILBOX_DIR, else LOCALAPPDATA on Windows, else XDG_DATA_HOME.
+if [ -f "$ROOT/.agent-sessions/$SID.md" ] && [ ! -e "$ROOT/.agent-sessions/$SID.ledger.jsonl" ]; then
+    MBX="${MODDING_HARNESS_MAILBOX_DIR:-}"
+    if [ -z "$MBX" ]; then
+        case "$OSTYPE" in
+            msys*|cygwin*) _LAD="${LOCALAPPDATA:-${USERPROFILE:+$USERPROFILE/AppData/Local}}"
+                           [ -n "$_LAD" ] && MBX="${_LAD//\\//}/modding-agent-harness/mailbox" ;;
+            *) _XDG="${XDG_DATA_HOME:-${HOME:+$HOME/.local/share}}"
+               [ -n "$_XDG" ] && MBX="$_XDG/modding-agent-harness/mailbox" ;;
+        esac
+    fi
+    [ -n "$MBX" ] || exit 0
+    shopt -s nullglob
+    _PENDING=("$MBX"/pending/*)
+    shopt -u nullglob
+    [ ${#_PENDING[@]} -gt 0 ] || exit 0
+fi
 
 PY=""
 for _PATHS in "$ROOT/.claude/skyrim-paths.env" "$ROOT/skyrim-paths.env"; do     # the 3.x location first, so the root file wins

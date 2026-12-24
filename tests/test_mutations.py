@@ -5902,6 +5902,12 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
      "tests/test_setup_agent_mailbox.py::test_a_mailbox_removed_by_hand_stays_out_on_the_next_setup", "setup-mailbox-respects-removal"),
     ("setup.sh", 'SETUP_WARNINGS="$MBX_WARNING"', 'SETUP_WARNINGS=""',
      "tests/test_setup_agent_mailbox.py::test_a_foreign_mailbox_entry_is_a_warning_not_a_failed_setup", "setup-mailbox-refusal-warns"),
+    ("tools/session-charter.sh", "    [ ${#_PENDING[@]} -gt 0 ] || exit 0", "    exit 0",
+     "tests/test_session_charter.py::test_unread_mail_is_named_even_where_the_prompt_would_skip_python",
+     "charter-hook-unread-mail-starts-python"),
+    ("tools/session-charter.sh", "    [ ${#_PENDING[@]} -gt 0 ] || exit 0", "    true",
+     "tests/test_session_charter.py::test_first_prompt_records_the_origin_and_later_prompts_skip_python",
+     "charter-hook-no-mail-skips-python"),
 ]]
 
 

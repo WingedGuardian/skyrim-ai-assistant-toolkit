@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 from unittest import mock
 
 from conftest import REPO
@@ -85,6 +86,7 @@ def _counting_python(tmp_path):
 def _prompt(root, payload):
     raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
     env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+    env["MODDING_HARNESS_MAILBOX_DIR"] = str(Path(root).parent / "mailbox")   # never this machine's real mailbox
     return subprocess.run([BASH, str(root / "tools" / "session-charter.sh")], input=raw, capture_output=True,
                           cwd=str(root), env=env, timeout=120)
 
@@ -106,6 +108,31 @@ def test_first_prompt_records_the_origin_and_later_prompts_skip_python(tmp_path)
     r = _prompt(root, {"session_id": SID, "prompt": "and the textures"})
     assert r.returncode == 0 and r.stdout == b""
     assert _starts(counter) == 1, "a session with a charter and no ledger started Python"
+
+
+@needs_bash
+def test_unread_mail_is_named_even_where_the_prompt_would_skip_python(tmp_path):
+    from modding_harness import mailbox
+    root = tmp_path / "game"
+    root.mkdir()
+    shim, counter = _counting_python(tmp_path)
+    _install(root, shim)
+    _prompt(root, {"session_id": SID, "prompt": "Port the mod to VR"})          # the charter exists from here on
+    box = mailbox.Mailbox(tmp_path / "mailbox")
+    me = box.join("claude-skyrim", "claude", str(root), session_id=SID)
+    other = box.join("codex-skyrim", "codex", str(root))
+    try:
+        other.send("claude-skyrim", "the build passed")
+        r = _prompt(root, {"session_id": SID, "prompt": "next"})
+        assert r.returncode == 0
+        assert r.stdout.decode().startswith("MAILBOX: 1 unread message for you (claude-skyrim) from codex-skyrim")
+        assert _starts(counter) == 2
+        me.read()                                                                  # read: the marker goes
+        _prompt(root, {"session_id": SID, "prompt": "and then"})
+        assert _starts(counter) == 2, "no unread mail anywhere, yet the prompt started Python"
+    finally:
+        me.close()
+        other.close()
 
 
 @needs_bash
