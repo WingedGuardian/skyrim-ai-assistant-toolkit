@@ -280,6 +280,25 @@ def _receipt_identity(raw):
         return {}
 
 
+def _mail_note(raw: str) -> str:
+    """The agent-mailbox line for this Codex session, or "" (no unread mail for it, or anything going wrong).
+
+    The toolkit gives Codex no per-prompt hook (a new hook would need every user's approval in /hooks), so the line
+    rides the answer to an ALLOWED tool call (user decision 2026-12-24). Codex adds it to the model's context
+    (MEASURED, codex-cli 0.179.0: the session then calls the agent-mailbox `read` tool). It is computed after the
+    verdict and never changes it. The shared core matches this hook's ancestor processes against the server's host
+    (codex.exe) and costs one folder listing when no inbox on the machine has mail. A test reads only a mailbox it
+    named (MODDING_HARNESS_MAILBOX_DIR), never the machine's."""
+    in_test = os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("HARNESS_FIXTURE_ROOT")
+    if in_test and not os.environ.get("MODDING_HARNESS_MAILBOX_DIR"):
+        return ""
+    try:
+        from modding_harness import mailbox
+        return mailbox.notice_from_hook(raw.encode("utf-8", "surrogateescape"))
+    except Exception:  # noqa: BLE001 -- information only: never fail or change the call
+        return ""
+
+
 def _codex(a, raw: str) -> int:
     """Codex roles. Output is SKYGUARD-OK + body: the wrapper tells "decided" (marker present) from "broke"
     (exit 1, nothing on stdout) -- only a JSON deny blocks on Codex, so the wrapper owns the failure deny."""
@@ -312,6 +331,10 @@ def _codex(a, raw: str) -> int:
         # A refused call leaves no item in the agent's transcript, so the canary must not count its hook
         # record as "hooked" (health._coverage_rows subtracts these).
         _session_line(a, req.session_id, tool=req.tool_name, hook="refused")
+    else:
+        note = _mail_note(raw)
+        if note:
+            v = v._replace(context=v.context + "\n\n" + note if v.context else note)
     _emit("SKYGUARD-OK\n" + codex.render(v))
     return 0
 

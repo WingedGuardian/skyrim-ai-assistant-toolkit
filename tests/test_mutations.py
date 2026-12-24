@@ -5908,6 +5908,11 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
     ("tools/session-charter.sh", "    [ ${#_PENDING[@]} -gt 0 ] || exit 0", "    true",
      "tests/test_session_charter.py::test_first_prompt_records_the_origin_and_later_prompts_skip_python",
      "charter-hook-no-mail-skips-python"),
+    ("tools/skyguard/run.py", "        note = _mail_note(raw)\n", "        note = \"\"\n",
+     "tests/test_codex_entry.py::test_unread_agent_mail_rides_an_allowed_call_and_never_a_denied_one[bash]",
+     "codex-allow-carries-mail-note"),
+    ("tools/skyguard/run.py", "    if in_test and not os.environ.get(\"MODDING_HARNESS_MAILBOX_DIR\"):", "    if False:",
+     "tests/test_codex_entry.py::test_a_test_run_never_reads_the_machine_s_mailbox", "codex-mail-note-test-isolation"),
 ]]
 
 

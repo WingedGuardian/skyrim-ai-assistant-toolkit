@@ -275,6 +275,42 @@ def test_plugin_write_is_denied(tmp_path, entry):
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
+def test_unread_agent_mail_rides_an_allowed_call_and_never_a_denied_one(tmp_path, entry):
+    """Codex gets no prompt hook from the toolkit, so the agent-mailbox line rides the answer to an allowed tool call
+    (user decision 2026-12-24); a refusal's text stays the rule's alone."""
+    from modding_harness import mailbox
+    root = _install(tmp_path)
+    box = mailbox.Mailbox(tmp_path / "mailbox")
+    # This test process is an ancestor of the engine, as codex.exe is in real use: the notice's host-process match.
+    me = box.join("codex-skyrim", "codex", str(root), host_process=mailbox.process_identity(os.getpid()))
+    other = box.join("claude-skyrim", "claude", str(root))
+    try:
+        other.send("codex-skyrim", "the build passed")
+        env = {"MODDING_HARNESS_MAILBOX_DIR": str(tmp_path / "mailbox")}
+        r = _run(entry, root, "pre-tool", _benign(root), env)
+        assert r.returncode == 0, r.stderr
+        body = json.loads(r.stdout)["hookSpecificOutput"]
+        assert "permissionDecision" not in body, body
+        assert "MAILBOX: 1 unread message for you (codex-skyrim) from claude-skyrim" in body["additionalContext"]
+        r = _run(entry, root, "pre-tool", _plugin_write(root), env)
+        body = json.loads(r.stdout)["hookSpecificOutput"]
+        assert body["permissionDecision"] == "deny" and "MAILBOX" not in body["permissionDecisionReason"], body
+    finally:
+        me.close()
+        other.close()
+
+
+def test_a_test_run_never_reads_the_machine_s_mailbox(monkeypatch):
+    from skyguard import run
+    from modding_harness import mailbox
+    monkeypatch.setattr(mailbox, "notice_from_hook", lambda raw: "MAILBOX: from the machine's store")
+    monkeypatch.delenv("MODDING_HARNESS_MAILBOX_DIR", raising=False)
+    assert run._mail_note("{}") == ""                    # PYTEST_CURRENT_TEST is set: no mailbox was named
+    monkeypatch.setenv("MODDING_HARNESS_MAILBOX_DIR", "named-by-the-test")
+    assert run._mail_note("{}") == "MAILBOX: from the machine's store"
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
 def test_engine_crash_is_a_deny(tmp_path, entry):
     r = _fire_row(tmp_path, entry, "pre-tool", "exit3")
     assert r.returncode == 0
