@@ -1,5 +1,13 @@
 # Changelog
 
+## v4.7.0 — unreleased
+
+- **Claude Code and Codex sessions can message each other.** Setup adds an `agent-mailbox` MCP server for the agents
+  it configures. A session can list the others, send one a message and read its own. A session with unread mail is
+  told: Claude Code with its next prompt, Codex with its next allowed tool call. No new Codex hook needs approving.
+  A message is shown as coming from another agent and never counts as your approval. `python tools/agent-mailbox.py
+  remove` takes the server out, and later setup runs leave it out. See `docs/agent-mailbox.md`.
+
 ## v4.6.0 — 2026-12-23
 
 - **Recycling no longer pushes your own items out of the Recycle Bin.** When a drive's Recycle Bin would pass its
