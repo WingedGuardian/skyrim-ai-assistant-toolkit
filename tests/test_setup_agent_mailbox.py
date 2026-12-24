@@ -44,6 +44,14 @@ def test_codex_gets_no_block_when_its_hooks_are_not_configured(tmp_path):
     assert MARK not in (game / ".codex" / "config.toml").read_bytes()
 
 
+def test_codex_gets_no_block_when_one_of_its_hook_scripts_is_missing(tmp_path):
+    """Its tools are auto-approved, so only where the toolkit's Codex hooks are whole (HOOKS_MISSING_CODEX = 0)."""
+    game = make_game(tmp_path)
+    (game / ".codex" / "hooks" / "skyguard-entry.sh").unlink()
+    run_setup(game, args=("--agent", "all"))
+    assert MARK not in (game / ".codex" / "config.toml").read_bytes()
+
+
 def test_a_mailbox_removed_by_hand_stays_out_on_the_next_setup(tmp_path):
     game = make_game(tmp_path)
     assert run_setup(game, args=("--agent", "claude")).returncode == 0

@@ -15,9 +15,10 @@ receipts in .skyguard/agent-mailbox/. Writing the registration is mcp_registrati
 toolkit update runs one) does not quietly add it back for that host. `setup` run by hand adds it again and clears the
 marker of each host it set up.
 
-The command is this interpreter, spelled as setup.sh spells the hooks' interpreter (forward slashes): the session-start
-guard check compares the two (tools/skyguard/guard_hash.py) and session._mailbox_drift compares the whole entry with
-what this file would write now.
+The command is the hooks' interpreter (SKYGUARD_PYTHON in skyrim-paths.env, forward slashes), whichever Python runs this
+file: the session-start guard check compares the two (tools/skyguard/guard_hash.py) and session._mailbox_drift compares
+the whole entry with what this file would write now. Setup by hand registers Codex too, on any system; setup.sh does it
+only where Codex's toolkit hooks are configured.
 
 Exit: 0 done (or nothing to do), 1 refused, 2 bad arguments.
 """
@@ -39,11 +40,24 @@ STATE = ROOT / ".skyguard" / "agent-mailbox"
 REMOVED = "REMOVED-{}"
 
 
+def hooks_python(root: Path = None) -> str:
+    """The hooks' interpreter (SKYGUARD_PYTHON, which setup.sh records in skyrim-paths.env), else this one; forward
+    slashes, as setup spells it. Whichever Python runs this file, setup by hand and the session-start check then agree
+    (update_check._python reads it the same way)."""
+    try:
+        from skyguard import paths
+        recorded = paths.read_install(str(root or ROOT), {}).first("SKYGUARD_PYTHON")
+    except Exception:  # noqa: BLE001 -- no recorded interpreter: this one
+        recorded = None
+    return Path(recorded if recorded and Path(recorded).is_file() else sys.executable).as_posix()
+
+
 def server(root: Path = None, python: str = None):
-    """(command, args) the hosts start: the vendored core server, run by this interpreter."""
+    """(command, args) the hosts start: the vendored core server, run by the hooks' interpreter. `root` defaults to
+    this file's own resolved install root, the spelling setup registered."""
     root = Path(root or ROOT)
     script = (root / "tools" / "modding_harness" / "mailbox.py").as_posix()
-    return ((python or sys.executable).replace("\\", "/"),
+    return (python or hooks_python(root),
             ["-B", script, "serve", "--label", LABEL, "--project", root.as_posix()])
 
 

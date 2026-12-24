@@ -31,7 +31,8 @@ CDPATH= cd -- "$_CWD" >/dev/null 2>&1
 # The shared core's agent mailbox (tools/modding_harness/mailbox.py) keeps `pending/<name>` while a live session's
 # inbox holds unread mail, so one glob (a builtin) tells whether any session on this machine has mail; only then does
 # Python look whose it is. The folder is mailbox.home()'s: MODDING_HARNESS_MAILBOX_DIR, else LOCALAPPDATA (USERPROFILE
-# as a fallback) on Windows, else XDG_DATA_HOME (HOME). Backslashes become slashes for the glob.
+# as a fallback) on Windows, else XDG_DATA_HOME (HOME). (Git Bash globs a backslash path as
+# given: MEASURED 2026-12-24.)
 if [ -f "$ROOT/.agent-sessions/$SID.md" ] && [ ! -e "$ROOT/.agent-sessions/$SID.ledger.jsonl" ]; then
     MBX="${MODDING_HARNESS_MAILBOX_DIR:-}"
     if [ -z "$MBX" ]; then
@@ -43,7 +44,6 @@ if [ -f "$ROOT/.agent-sessions/$SID.md" ] && [ ! -e "$ROOT/.agent-sessions/$SID.
         esac
     fi
     [ -n "$MBX" ] || exit 0
-    MBX="${MBX//\\//}"
     shopt -s nullglob
     _PENDING=("$MBX"/pending/*)
     shopt -u nullglob

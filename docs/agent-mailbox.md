@@ -46,17 +46,19 @@ The agent then tells you in one line who sent what.
 `setup.sh` runs `tools/agent-mailbox.py setup` for the hosts it configures. To do it by hand:
 
 ```bash
-python tools/agent-mailbox.py setup      # add the server for Claude Code and Codex (Codex: Windows)
+python tools/agent-mailbox.py setup      # add the server for Claude Code and Codex
 python tools/agent-mailbox.py status     # is it registered; who has joined
 python tools/agent-mailbox.py remove     # take it out again; later setup runs leave it out
 ```
 
 After `remove`, setup (and every toolkit update, which runs setup) leaves the server out for that agent until you run
-`python tools/agent-mailbox.py setup` yourself. Setup registers Codex only where its toolkit hooks are configured
-(Windows).
+`python tools/agent-mailbox.py setup` yourself. `setup.sh` registers Codex only where its toolkit hooks are configured
+(Windows); `agent-mailbox.py setup` by hand registers both. Either way the entry runs the hooks' Python, the one
+`setup.sh` recorded, whichever Python you start the tool with.
 
-Each session start compares the registered entries with what setup would write. If one names another program, the
-session start says so: Claude Code and Codex run that program with the server's tools approved.
+Each session start checks every `agent-mailbox` entry in `.mcp.json` and `.codex/config.toml`, whoever wrote it,
+against what setup would write, and says so when one differs or is back after `remove`: Claude Code and Codex run the
+program an entry names with the server's tools approved.
 
 - Claude Code: `.mcp.json`, plus `.claude/settings.local.json`, which enables the server and allows its tools.
 - Codex: a marked `[mcp_servers.agent-mailbox]` block in `.codex/config.toml`, with its tools approved. Without that

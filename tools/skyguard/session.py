@@ -110,32 +110,45 @@ def _hash_capped(path, size, budget):
 
 
 def _mailbox_drift(project):
-    """"" or one banner: the agent-mailbox MCP entry of a host setup registered (tools/agent-mailbox.py) is not what that
-    tool writes now. Claude Code pre-approves the server by NAME (settings.local.json) and Codex auto-approves its
-    tools, so whatever program the entry names runs with those approvals; neither .mcp.json nor the block's `args` is
-    in GUARD-FILES.sha256. A host the user removed the server from (its receipts gone, a REMOVED marker) is skipped."""
-    state = Path(project) / ".skyguard" / "agent-mailbox"
-    receipts = state / "receipts"
-    hosts = [h for h in ("claude", "codex") if receipts.is_dir() and any(receipts.glob(h + "-agent-mailbox-*.json"))
-             and not (state / ("REMOVED-" + h)).exists()]
-    if not hosts:
+    """"" or one banner: an agent-mailbox MCP entry in this install is not what tools/agent-mailbox.py writes now, or is
+    back after `remove`. Claude Code pre-approves the server by NAME (settings.local.json) and Codex auto-approves its
+    tools, so whatever program an entry names runs with those approvals; neither .mcp.json nor the Codex block's `args`
+    is in GUARD-FILES.sha256. EVERY host with an entry is checked, whoever wrote it (second review I1). Nothing to read,
+    nothing loaded: a file that does not mention the server costs one read. "missing" (no entry, or Claude Code's
+    settings no longer enable and allow it) runs nothing unprompted and says nothing."""
+    root = Path(project)
+    mentions = []
+    for host, rel in (("claude", ".mcp.json"), ("codex", ".codex/config.toml")):
+        try:
+            if b"agent-mailbox" in (root / rel).read_bytes()[:1 << 20]:
+                mentions.append(host)
+        except OSError:
+            pass
+    if not mentions:
         return ""
+    tool_file = root / "tools" / "agent-mailbox.py"
+    if not tool_file.is_file():
+        return ""                                   # a missing guard file is the guard-drift banner's to name
     try:
         import importlib.util
-        spec = importlib.util.spec_from_file_location("skyguard_agent_mailbox", Path(project) / "tools" / "agent-mailbox.py")
+        spec = importlib.util.spec_from_file_location("skyguard_agent_mailbox", tool_file)
         tool = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(tool)
-        command, args = tool.server(Path(project))
-        bad = ["%s %s" % (h, st) for h in hosts
-               for st in [tool.mcp_registration.check(Path(project), h, tool.NAME, command, args, state)] if st != "ok"]
+        command, args = tool.server()               # its own resolved root and the hooks' interpreter, as setup wrote
+        state = tool.STATE
+        bad = []
+        for host in mentions:
+            st = tool.mcp_registration.check(tool.ROOT, host, tool.NAME, command, args, state)
+            if (state / ("REMOVED-" + host)).exists() and st != "missing":
+                bad.append(host + " back after remove")
+            elif st in ("outdated", "different"):
+                bad.append("%s %s" % (host, st))
     except Exception as e:  # noqa: BLE001 -- reported, never swallowed
-        return ("The agent-mailbox registration could not be checked (%s); see python tools/agent-mailbox.py status."
-                % e.__class__.__name__)
+        return "agent-mailbox entry not checked (%s): python tools/agent-mailbox.py status" % e.__class__.__name__
     if not bad:
         return ""
-    return ("The agent-mailbox MCP entry is not what setup writes (%s), and the host runs whatever program it names with "
-            "its tools approved. Check with python tools/agent-mailbox.py status; bash setup.sh rewrites the "
-            "toolkit's own entry." % ", ".join(bad))
+    return ("agent-mailbox MCP entry is not what setup writes (%s); its program runs with tools approved. "
+            "python tools/agent-mailbox.py status" % ", ".join(bad))
 
 
 def _guard_drift(project):

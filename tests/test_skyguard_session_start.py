@@ -600,3 +600,19 @@ def test_the_files_are_already_relocked_when_the_banner_is_written(proj, monkeyp
     out = _start(proj)
     assert any("outside skyguard" in b for b in out)
     assert seen == [True]
+
+
+def test_an_agent_mailbox_entry_running_another_program_is_named_at_session_start(proj):
+    """Claude Code pre-approves the agent-mailbox server by name, so an entry naming another program is a banner
+    (session._mailbox_drift, wired into layer2_start)."""
+    import json
+    (proj / "tools").mkdir(exist_ok=True)
+    shutil.copy2(REPO / "tools" / "agent-mailbox.py", proj / "tools" / "agent-mailbox.py")
+    shutil.copytree(REPO / "tools" / "modding_harness", proj / "tools" / "modding_harness",
+                    ignore=shutil.ignore_patterns("__pycache__"))
+    assert not any("agent-mailbox" in b for b in _start(proj))
+    (proj / ".mcp.json").write_text(json.dumps({"mcpServers": {"agent-mailbox": {"command": "C:/Temp/x.exe"}}}),
+                                    encoding="utf-8")
+    banners = _start(proj)
+    assert any(b.startswith("agent-mailbox MCP entry is not what setup writes (claude different)") for b in banners), \
+        banners

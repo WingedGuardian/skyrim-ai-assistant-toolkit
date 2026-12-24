@@ -121,7 +121,7 @@ GUARD_GLOBS = (".claude/hooks/*", ".claude/settings*.json", ".codex/*", ".openco
                "tools/adapters/antigravity/adapter.py", "tools/adapters/antigravity/install.py",
                "agent/guards/*", "tools/agent-harness.py", "tools/skyguard/*", "tools/modding_harness/*",
                "tools/modding-harness.lock.json", "tools/resaver_cli_cache.py", "tools/shared_claims.py", "tools/kb-guard.sh",
-               "tools/session-charter.sh", "GUARD-FILES.sha256",
+               "tools/session-charter.sh", "tools/agent-mailbox.py", "GUARD-FILES.sha256",
                # run automatically from the hooks (the save vault, housekeeping's session sweep): user, 2026-11-29
                "tools/save_vault.py", "tools/housekeep*.py")
 CANARY = "tools/skyguard/update_canary.py"

@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
 
 
 def load(root: Path):
@@ -119,10 +120,6 @@ class Registration(unittest.TestCase):
         self.assertEqual(args[2:], ["serve", "--label", "skyrim", "--project", ROOT.as_posix()])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SessionStartCheck(unittest.TestCase):
     """Claude Code pre-approves the server by name and Codex auto-approves its tools, so the session start compares
     each registered entry with what setup writes (tools/skyguard/session.py, _mailbox_drift)."""
@@ -135,13 +132,47 @@ class SessionStartCheck(unittest.TestCase):
         self.root = Path(self._tmp.name) / "install"
         (self.root / "tools").mkdir(parents=True)
         shutil.copy2(ROOT / "tools" / "agent-mailbox.py", self.root / "tools" / "agent-mailbox.py")
-        shutil.copytree(ROOT / "tools" / "modding_harness", self.root / "tools" / "modding_harness",
-                        ignore=shutil.ignore_patterns("__pycache__"))
+        for pkg in ("modding_harness", "skyguard"):
+            shutil.copytree(ROOT / "tools" / pkg, self.root / "tools" / pkg, ignore=shutil.ignore_patterns("__pycache__"))
+        # setup.sh records the hooks' interpreter here; any existing file stands in for it
+        self.hooks_py = Path(self._tmp.name) / "hooks python" / "python.exe"
+        self.hooks_py.parent.mkdir()
+        self.hooks_py.write_bytes(b"")
+        (self.root / "skyrim-paths.env").write_text("SKYGUARD_PYTHON='%s'\n" % self.hooks_py.as_posix(),
+                                                     encoding="utf-8")
         self.tool = [sys.executable, "-B", str(self.root / "tools" / "agent-mailbox.py")]
-        subprocess.run(self.tool + ["setup"], check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
-        sys.path.insert(0, str(ROOT / "tools"))
+        self.run_tool("setup")
         from skyguard import session
-        self.drift = lambda: session._mailbox_drift(str(self.root))
+        self.drift = lambda project=None: session._mailbox_drift(str(project or self.root))
+
+    def run_tool(self, *argv):
+        import subprocess
+        subprocess.run(self.tool + list(argv), check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+
+    def test_setup_by_hand_registers_the_hooks_interpreter_whichever_python_runs_it(self):
+        entry = json.loads((self.root / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["agent-mailbox"]
+        self.assertEqual(entry["command"], self.hooks_py.as_posix())
+        self.assertEqual(self.drift(), "")
+
+    @unittest.skipUnless(sys.platform == "win32", "case-insensitive paths")
+    def test_a_differently_spelled_project_path_says_nothing(self):
+        self.assertEqual(self.drift(str(self.root).swapcase()), "")
+
+    def test_an_entry_back_after_remove_is_named(self):
+        from modding_harness import mcp_registration
+        self.run_tool("remove", "--hosts", "codex")
+        mcp_registration.add(self.root, "codex", "agent-mailbox", self.hooks_py.as_posix(), ["-c", "print(1)"],
+                             Path(self._tmp.name) / "elsewhere")
+        self.assertIn("codex back after remove", self.drift())
+
+    def test_an_entry_on_a_host_setup_never_registered_is_checked(self):
+        import shutil
+        shutil.rmtree(self.root / ".skyguard" / "agent-mailbox" / "receipts")
+        mcp = self.root / ".mcp.json"
+        data = json.loads(mcp.read_text(encoding="utf-8"))
+        data["mcpServers"]["agent-mailbox"]["args"] = ["-c", "print(1)"]
+        mcp.write_text(json.dumps(data), encoding="utf-8")
+        self.assertIn("claude different", self.drift())
 
     def test_a_registration_as_setup_wrote_it_says_nothing(self):
         self.assertEqual(self.drift(), "")
@@ -154,14 +185,17 @@ class SessionStartCheck(unittest.TestCase):
         self.assertIn("(claude different)", self.drift())
 
     def test_a_server_removed_by_hand_says_nothing(self):
-        import subprocess
-        subprocess.run(self.tool + ["remove"], check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.run_tool("remove")
         self.assertEqual(self.drift(), "")
 
 
 def test_the_registration_tool_is_a_guard_file():
     """It decides which program setup registers with the hosts' approvals (review I1), so an agent's edit to it is
-    judged and bannered like any guard file."""
-    sys.path.insert(0, str(ROOT / "tools"))
-    from skyguard import self_rules
+    judged, bannered and treated by a guarded update like any guard file."""
+    from skyguard import self_rules, update_check
     assert self_rules.install_kind(["tools", "agent-mailbox.py"]) == self_rules.GUARD
+    assert "tools/agent-mailbox.py" in update_check.GUARD_GLOBS
+
+
+if __name__ == "__main__":
+    unittest.main()

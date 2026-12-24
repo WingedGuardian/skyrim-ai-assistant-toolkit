@@ -304,6 +304,7 @@ def test_a_test_run_never_reads_the_machine_s_mailbox(monkeypatch):
     from skyguard import run
     from modding_harness import mailbox
     monkeypatch.setattr(mailbox, "notice_from_hook", lambda raw: "MAILBOX: from the machine's store")
+    monkeypatch.setattr(run, "_recovery_deadline", lambda: float("inf"))     # run's clock started at import time
     monkeypatch.delenv("MODDING_HARNESS_MAILBOX_DIR", raising=False)
     assert run._mail_note("{}") == ""                    # PYTEST_CURRENT_TEST is set: no mailbox was named
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
