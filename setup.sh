@@ -1476,6 +1476,32 @@ else
     fi
 fi
 
+# --- Messages between agent sessions (4.7): the shared core's agent-mailbox MCP server ---
+# Registered for the agents this run configures: Claude Code in .mcp.json and settings.local.json, Codex as one marked
+# block in .codex/config.toml (only where its hooks are configured: Codex is Windows-only here). It runs this install's
+# vendored core with the hooks' interpreter (docs/agent-mailbox.md). `python tools/agent-mailbox.py remove` takes it
+# out, and --unless-removed then keeps this step from adding it back. A refusal (an agent-mailbox entry this toolkit
+# did not write) is a warning, not a failed setup: nothing else depends on the mailbox.
+MBX_HOSTS=""
+if [ -n "$DO_CLAUDE" ]; then MBX_HOSTS="claude"; fi
+if [ -n "$DO_CODEX" ] && [ "$CODEX_STATE" = "configured" ]; then MBX_HOSTS="${MBX_HOSTS:+$MBX_HOSTS,}codex"; fi
+MBX_WARNING=""
+if [ -n "$MBX_HOSTS" ]; then
+    echo ""
+    echo "Agent mailbox: Claude Code and Codex sessions on this PC can message each other (docs/agent-mailbox.md)."
+    if [ -z "$PYTHON_PATH" ]; then
+        echo "  Not set up: it needs Python 3.10+. Install it and re-run setup.sh."
+    else
+        MBX_RC=0
+        MBX_OUT=$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$PYTHON_PATH" -B "$PY_ROOT/tools/agent-mailbox.py" \
+            setup --unless-removed --hosts "$MBX_HOSTS" 2>&1) || MBX_RC=$?
+        printf '%s\n' "$MBX_OUT" | sed 's/^/  /'
+        if [ "$MBX_RC" != 0 ]; then
+            MBX_WARNING="  - WARNING: the agent mailbox is not set up for every agent (exit $MBX_RC, above); nothing else depends on it."$'\n'
+        fi
+    fi
+fi
+
 # --- Which agent ends up configured, said plainly ---
 CLAUDE_STATE="not configured"
 if [ -f "$GAME_DIR/CLAUDE.md" ] && ! grep -q "$DOC_PLACEHOLDERS" "$GAME_DIR/CLAUDE.md"; then CLAUDE_STATE="configured"; fi
@@ -1486,7 +1512,7 @@ if [ -f "$GAME_DIR/AGENTS.md" ] && ! grep -q "$DOC_PLACEHOLDERS" "$GAME_DIR/AGEN
 # code reported a 3.x upgrade or a lost hook as a success (review 2026-11-04).
 SETUP_PROBLEMS=""
 # Said in the final summary without failing the run (an update must not fail over a hook the user set up by hand).
-SETUP_WARNINGS=""
+SETUP_WARNINGS="$MBX_WARNING"
 ANTIGRAVITY_READY=""
 AG_DISABLED="  - WARNING: Antigravity's hook is registered but disabled (\"enabled\": false in .agents/hooks.json): Antigravity is NOT guarded."$'\n'
 

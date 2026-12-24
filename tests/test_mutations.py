@@ -5894,6 +5894,14 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
      "mcp_registration.check(ROOT, host, NAME, command, cmd_args)",
      "tests/test_agent_mailbox.py::Registration::test_status_reports_an_outdated_entry_this_tool_wrote",
      "mailbox-status-knows-its-own-entry"),
+    ("setup.sh", 'if [ -n "$DO_CLAUDE" ]; then MBX_HOSTS="claude"; fi', "true",
+     "tests/test_setup_agent_mailbox.py::test_setup_registers_the_mailbox_for_claude_code_with_this_install_s_core", "setup-mailbox-for-claude"),
+    ("setup.sh", 'if [ -n "$DO_CODEX" ] && [ "$CODEX_STATE" = "configured" ]; then', 'if [ -n "$DO_CODEX" ]; then',
+     "tests/test_setup_agent_mailbox.py::test_codex_gets_no_block_when_its_hooks_are_not_configured", "setup-mailbox-codex-only-when-configured"),
+    ("setup.sh", "            setup --unless-removed --hosts", "            setup --hosts",
+     "tests/test_setup_agent_mailbox.py::test_a_mailbox_removed_by_hand_stays_out_on_the_next_setup", "setup-mailbox-respects-removal"),
+    ("setup.sh", 'SETUP_WARNINGS="$MBX_WARNING"', 'SETUP_WARNINGS=""',
+     "tests/test_setup_agent_mailbox.py::test_a_foreign_mailbox_entry_is_a_warning_not_a_failed_setup", "setup-mailbox-refusal-warns"),
 ]]
 
 
