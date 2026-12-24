@@ -294,13 +294,19 @@ def read_order(config, *, hash_contents=False):
     names = fixed + sorted([n for n in paths if n.casefold() not in fixed_set],
                            key=lambda n: not headers[n]["master"])
     evidence_path = config.get("runtime_order") or os.environ.get("SKYRIM_RUNTIME_ORDER")
+    uncertain = []
     if evidence_path:
         evidence_bytes = Path(evidence_path).read_bytes()
         names = validate_runtime_order(evidence_bytes, edition, names, fixed_set)
         extra += evidence_bytes
-    elif edition == "VR" and len(fixed_set.intersection(n.casefold() for n in BASE[2:])) > 1:
-        raise Refusal("VR DLC order varies between installations. Set SKYRIM_RUNTIME_ORDER to "
-                      "an engine-observed plugin order for this active profile.")
+    elif edition == "VR":
+        # Skyrim VR loads its DLC masters in an order that differs between installations, always after Update.esm
+        # and before SkyrimVR.esm. Without evidence, keep the default order but name them, so each consumer can
+        # refuse just the answers that rest on their relative order instead of refusing every answer.
+        dlc = {n.casefold() for n in BASE[2:]}
+        uncertain = [n for n in fixed if n.casefold() in dlc]
+        if len(uncertain) < 2:
+            uncertain = []
     enabled = {n.casefold() for n in names}
     positions = {n.casefold(): i for i, n in enumerate(names)}
     for name, h in headers.items():
@@ -316,7 +322,8 @@ def read_order(config, *, hash_contents=False):
                 or (profile / "modlist.txt").read_bytes() != mods_raw):
             raise Refusal("MO2 profile changed during capture; retry.")
     slots = {"names": names, "full": [n for n in names if not headers[n]["light"]],
-             "light": [n for n in names if headers[n]["light"]], "lightSupported": light_supported}
+             "light": [n for n in names if headers[n]["light"]], "lightSupported": light_supported,
+             "uncertain": uncertain}
     if len(slots["full"]) > (254 if light_supported else 255) or len(slots["light"]) > 4096:
         raise Refusal("Active plugin counts exceed the runtime's FormID slots.")
     return slots, rows, paths, headers, content, priority, raw, extra
@@ -359,6 +366,7 @@ def capture(config):
         raise Refusal("Wrye-managed plugins.txt changed during capture; retry.")
     snap = Snapshot(names, paths, headers, digest, str(source), [n for n, a in rows if not a], stamps)
     snap.asset_roots = priority
+    snap.uncertain_dlc = slots["uncertain"]
     snap.archive_coverage = coverage
     return snap
 

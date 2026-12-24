@@ -22,7 +22,8 @@ from conftest import REPO, BS
 sys.path.insert(0, str(REPO / "tools"))
 from skyguard import codex_trust as ct  # noqa: E402
 
-VECTORS = json.loads((REPO / "tests" / "fixtures" / "codex" / "0.160.0" / "trust_vectors.json")
+VECTORS = json.loads((REPO / "tests" / "fixtures" / "codex" / "0.179.0" / "trust_vectors.json")
+                     .read_text(encoding="utf-8")) + json.loads((REPO / "tests" / "fixtures" / "codex" / "0.160.0" / "trust_vectors.json")
                      .read_text(encoding="utf-8"))
 TEMPLATE = (REPO / "agent" / "targets" / "codex" / "hooks.json").read_text(encoding="utf-8")
 
@@ -270,3 +271,36 @@ def test_the_reader_never_writes_the_config(tmp_path):
     assert (cfg.read_bytes(), cfg.stat().st_mtime_ns) == before
     src = (REPO / "tools" / "skyguard" / "codex_trust.py").read_text(encoding="utf-8")
     assert "write_text" not in src and "write_bytes" not in src and '"w"' not in src
+
+
+# --- the one line setup prints (review 2026-12-21: it reported every non-trusted state as "not approved")
+
+def test_the_summary_names_what_to_do_for_each_state(tmp_path):
+    root = _install(tmp_path)
+    exp = _expected(root)
+    trusted = _report(tmp_path, root, _config(tmp_path, {k: {"trusted_hash": h} for k, h in exp.items()}, root))
+    assert ct.summary(trusted).startswith("Codex: the 2 Skyrim toolkit hooks are approved")
+    untrusted = _report(tmp_path, root, _config(tmp_path, {}, root))
+    assert "/hooks" in ct.summary(untrusted) and "approve" in ct.summary(untrusted)
+    off = {k: {"trusted_hash": h, "enabled": False} for k, h in exp.items()}
+    assert "disabled" in ct.summary(_report(tmp_path, root, _config(tmp_path, off, root)))
+    unknown = ct.trust_report(root / ".codex" / "hooks.json", tmp_path / "absent.toml", root, windows=True)
+    line = ct.summary(unknown)
+    assert "could not" in line and "not approved" not in line
+
+
+def test_the_summary_warns_when_codex_does_not_trust_the_project(tmp_path):
+    """MEASURED 2026-12-20: codex-cli 0.179 ignores an untrusted project's hooks even when each hook is approved."""
+    root = _install(tmp_path)
+    exp = _expected(root)
+    rep = _report(tmp_path, root, _config(tmp_path, {k: {"trusted_hash": h} for k, h in exp.items()}))
+    assert rep["overall"] == "trusted" and not rep["project_trusted"]
+    assert "!!" in ct.summary(rep) and "trust" in ct.summary(rep)
+
+
+def test_the_cli_prints_only_the_summary_line_with_the_same_exit_code(tmp_path):
+    root = _install(tmp_path)
+    none = tmp_path / "none"
+    none.mkdir()
+    r = _cli("report", "--root", str(root), "--codex-config", str(_config(none, {})), "--summary")
+    assert r.returncode == 1 and r.stdout.count("\n") <= 2 and "/hooks" in r.stdout, r.stdout + r.stderr

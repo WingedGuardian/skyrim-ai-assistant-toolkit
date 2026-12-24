@@ -642,6 +642,8 @@ class World:
         self.quits, self.terminated, self.started = [], [], []
         self.frame_advances = True
         self.lifecycle = "dataLoaded"
+        self.main_thread_runs = True      # a task queued on the main thread runs (False: a stalled game)
+        self.probes = []
         self.desktop_closed = 0
         self.private_windows = True
         self.roots = []
@@ -678,6 +680,16 @@ class World:
             return None
         return dict(self.health, lastLifecycle=self.lifecycle)
 
+    def devbench_probe(self, port):
+        """The main-thread task probe: answered, stalled (504 / no answer in time) or nothing listening."""
+        self.probes.append(self.clock.now)
+        if not self.health:
+            return "absent"
+        if self.main_thread_runs:
+            return "ran"
+        self.health["pendingTasks"] = self.health.get("pendingTasks", 0) + 1
+        return "stalled"
+
     def devbench_quit(self, port):
         self.quits.append(self.clock.now)
         self.events.append((self.clock.now + 3, self.game_exits))
@@ -690,6 +702,8 @@ class World:
         assert self.process_alive(pid, start), "terminated a process that is not the recorded generation"
         self.terminated.append(pid)
         self.procs = [p for p in self.procs if p["Id"] != pid]
+        if self.health and self.health.get("pid") == pid:
+            self.health = None            # DevBench runs inside the game: it ends with it
 
     def make_desktop(self, kind, name=None):
         world = self
@@ -739,7 +753,7 @@ def world(tree, monkeypatch):
     mod = tree["mod"]
     monkeypatch.setattr(mod, "IS_WINDOWS", True)
     monkeypatch.setattr(mod, "time", w.clock)
-    for name in ("devbench_health", "devbench_quit", "process_alive", "terminate_verified", "make_desktop"):
+    for name in ("devbench_health", "devbench_quit", "devbench_probe", "process_alive", "terminate_verified", "make_desktop"):
         monkeypatch.setattr(mod, name, getattr(w, name))
     monkeypatch.setattr(mod, "read_processes", w.read)
     def census():
@@ -970,6 +984,378 @@ def test_stop_waits_for_a_game_that_exits_by_itself(tree, world):
     world.events.append((world.clock.now + 10, world.game_exits))
     mod = tree["mod"]
     assert mod.main(["stop"]) == 0 and world.quits == [] and mod.load_state() is None
+
+
+def hang(world, last_task=4000):
+    """The recorded case: the game deadlocked (on a loading screen); its frame and task counters stop."""
+    world.frame_advances = False
+    world.main_thread_runs = False
+    world.health.update(frame=4012, lastTaskFrame=last_task, pendingTasks=0)
+
+
+def closed_state(tree):
+    closed = sorted((tree["tmp"] / "state").glob("state-closed-*.json"))
+    return json.loads(closed[-1].read_text(encoding="utf-8"))
+
+
+def test_force_hung_ends_a_provably_hung_owned_game_then_restores(tree, world):
+    before = snapshot(tree)
+    launch_session(tree, world)
+    hang(world)
+    mod = tree["mod"]
+    assert mod.main(["stop", "--force-hung"]) == 0
+    assert world.quits == [], "a hung game cannot take the quit command; none may be sent"
+    assert world.terminated[0] == 12 and 11 in world.terminated, "the game first, then its owned helpers"
+    assert snapshot(tree) == before and mod.load_state() is None
+    forced = closed_state(tree)["session"]["forced_stop"]
+    assert forced["game"]["Id"] == 12 and set(forced["probes"]) == {"stalled"}
+    assert len(forced["samples"]) >= 2 and all(x["pid"] == 12 for x in forced["samples"])
+    assert len(world.probes) == len(forced["samples"]), "a fresh main-thread task on every reading"
+
+
+def test_force_hung_records_the_evidence_before_ending_the_game(tree, world):
+    """Twin vr-headless-force-evidence-after-kill: the readings must survive even if ending the game goes wrong."""
+    launch_session(tree, world)
+    hang(world)
+    mod = tree["mod"]
+    real = world.terminate_verified
+
+    def terminate(pid, start):
+        if pid == 12:
+            assert (mod.load_state()["session"].get("forced_stop") or {}).get("samples"), "evidence not recorded first"
+        return real(pid, start)
+    mod.terminate_verified = terminate
+    assert mod.main(["stop", "--force-hung"]) == 0
+
+
+def without_devbench(world, mod):
+    real_start = world.make_desktop
+
+    def no_devbench(kind, name=None):
+        d = real_start(kind, name)
+        start = d.start
+
+        def start_without_health(command, cwd):
+            r = start(command, cwd)
+            world.health = None                         # the game never answers DevBench
+            return r
+        d.start = start_without_health
+        return d
+    mod.make_desktop = no_devbench
+
+
+def test_force_hung_ends_an_owned_game_whose_devbench_never_started(tree, world):
+    """Issue #87: the launch timed out before DevBench answered, so no orderly quit is possible."""
+    before = snapshot(tree)
+    mod = tree["mod"]
+    without_devbench(world, mod)
+    assert mod.main(["run", "--desktop", "background"]) == 2     # startup timeout; plain stop keeps the session
+    assert world.game() and mod.load_state()["session"]
+    assert mod.main(["stop", "--force-hung"]) == 0
+    assert world.quits == [] and world.terminated[0] == 12
+    assert snapshot(tree) == before
+    assert set(closed_state(tree)["session"]["forced_stop"]["probes"]) == {"absent"}
+
+
+def test_force_hung_refuses_a_game_whose_devbench_went_silent_after_a_normal_start(tree, world, capsys):
+    """Review I1: DevBench answered at startup and is gone now; the game may be fine and the port wrong."""
+    launch_session(tree, world)
+    world.health = None
+    refused_force(tree, world, capsys, "answered at startup")
+
+
+def test_force_hung_ends_a_game_whose_devbench_died_after_the_quit_command(tree, world):
+    """It took `qqq`, DevBench went with the shutdown, and the process stays: hung on the way out."""
+    before = snapshot(tree)
+    launch_session(tree, world)
+    mod = tree["mod"]
+
+    def quit_then_silent(port):
+        world.quits.append(world.clock.now)
+        world.events.append((world.clock.now + 2, lambda: setattr(world, "health", None)))
+        return {"ok": True}
+    mod.devbench_quit = quit_then_silent
+    assert mod.main(["stop", "--force-hung"]) == 0
+    assert world.terminated[0] == 12 and snapshot(tree) == before
+
+
+def test_force_hung_refuses_when_the_game_process_cannot_be_read(tree, world, capsys):
+    """Review M4: an unreadable process is unknown, never evidence."""
+    launch_session(tree, world)
+    hang(world)
+    mod = tree["mod"]
+    real = world.process_alive
+    calls = []
+
+    def flaky(pid, start):
+        calls.append(pid)
+        if world.clock.now > mod.QUIT_WAIT + 5:
+            raise mod.ProcessReadError("fixture")
+        return real(pid, start)
+    mod.process_alive = flaky
+    refused_force(tree, world, capsys, "could not be read")
+
+
+def test_force_hung_records_when_the_game_was_last_seen(tree, world):
+    """Review M1: SkyrimNet writes during the hang are the test's, not late user changes."""
+    launch_session(tree, world)
+    hang(world)
+    mod = tree["mod"]
+    seen = []
+    real = mod.note_game_seen
+    mod.note_game_seen = lambda since: (seen.append(world.clock.now), real(since))
+    assert mod.main(["stop", "--force-hung"]) == 0
+    assert seen and seen[-1] > mod.QUIT_WAIT + mod.HUNG_WINDOW
+
+
+def test_stop_without_force_hung_still_keeps_a_hung_game_and_names_the_option(tree, world, capsys):
+    launch_session(tree, world)
+    hang(world)
+    mod = tree["mod"]
+    assert mod.main(["stop"]) == 2
+    assert "--force-hung" in capsys.readouterr().err
+    assert world.terminated == [] and mod.load_state()["session"]
+
+
+def refused_force(tree, world, capsys, why):
+    mod = tree["mod"]
+    assert mod.main(["stop", "--force-hung"]) == 2
+    err = capsys.readouterr().err
+    assert why in err, err
+    assert 12 not in world.terminated and world.game(), "the game must be left running"
+    assert mod.load_state()["session"], "the session must be kept, nothing restored"
+    assert tree["dll"].read_bytes() == VALVE_BYTES
+
+
+def test_force_hung_refuses_a_frozen_game_whose_main_thread_still_runs_tasks(tree, world, capsys):
+    """Twin vr-headless-force-paused: a frozen frame with tasks still running is a pause or a menu, not a hang."""
+    launch_session(tree, world)
+    hang(world)
+    world.main_thread_runs = True
+    refused_force(tree, world, capsys, "main thread still runs")
+
+
+def test_force_hung_refuses_when_the_frame_counter_moves_during_the_check(tree, world, capsys):
+    """Twin vr-headless-force-frame-moved: a long load that finishes during the check is not a hang."""
+    launch_session(tree, world)
+    hang(world)
+    world.events.append((world.clock.now + mod_quit_wait(tree) + 12, lambda: world.health.update(frame=4100)))
+    refused_force(tree, world, capsys, "kept changing")
+
+
+def test_force_hung_refuses_when_the_main_thread_takes_a_task_during_the_check(tree, world, capsys):
+    """Twin vr-headless-force-task-moved: lastTaskFrame moving means the main thread is still working."""
+    launch_session(tree, world)
+    hang(world)
+    world.events.append((world.clock.now + mod_quit_wait(tree) + 12, lambda: world.health.update(lastTaskFrame=4011)))
+    refused_force(tree, world, capsys, "kept changing")
+
+
+def test_force_hung_refuses_when_no_task_is_waiting(tree, world, capsys):
+    """Twin vr-headless-force-no-pending: a stalled thread shows the probe's task still waiting."""
+    launch_session(tree, world)
+    hang(world)
+    real = world.devbench_probe
+
+    def probe(port):
+        r = real(port)
+        world.health["pendingTasks"] = 0
+        return r
+    tree["mod"].devbench_probe = probe
+    refused_force(tree, world, capsys, "no task is waiting")
+
+
+def test_force_hung_refuses_when_devbench_names_another_process(tree, world, capsys):
+    """Twin vr-headless-force-any-pid: DevBench answering for another game is no evidence about this one."""
+    launch_session(tree, world)
+    hang(world)
+    world.events.append((world.clock.now + mod_quit_wait(tree) + 12, lambda: world.health.update(pid=999)))
+    refused_force(tree, world, capsys, "another process")
+
+
+def test_force_hung_refuses_when_devbench_answers_only_part_of_the_check(tree, world, capsys):
+    """Twin vr-headless-force-mixed-answers: a server that comes and goes proves neither state."""
+    launch_session(tree, world)
+    hang(world)
+    saved = {}
+
+    def drop():
+        saved.update(world.health)
+        world.health = None
+
+    world.events.append((world.clock.now + mod_quit_wait(tree) + 12, drop))
+    refused_force(tree, world, capsys, "answered only part")
+
+
+def test_force_hung_refuses_when_the_probe_fails_for_another_reason(tree, world, capsys):
+    """Twin vr-headless-force-probe-error: an unexpected DevBench error proves nothing."""
+    launch_session(tree, world)
+    hang(world)
+    world.health["pendingTasks"] = 1                   # the other clauses would pass: only this one may refuse
+    tree["mod"].devbench_probe = lambda port: "error"
+    refused_force(tree, world, capsys, "did not show a stalled main thread")
+
+
+def test_force_hung_refuses_a_silent_devbench_unless_the_probe_found_nothing_listening(tree, world, capsys):
+    """Twin vr-headless-force-silence-alone: no health answer, but a probe that hit an error, proves nothing."""
+    mod = tree["mod"]
+    without_devbench(world, mod)
+    assert mod.main(["run", "--desktop", "background"]) == 2
+    capsys.readouterr()
+    mod.devbench_probe = lambda port: "error"
+    refused_force(tree, world, capsys, "did not show it absent")
+
+
+# The probe itself, against a real local socket: the World above replaces it.
+import http.server  # noqa: E402
+import socket as _socket  # noqa: E402
+import threading  # noqa: E402
+import urllib.error  # noqa: E402
+
+
+def serve(code, body=b"{}", hang=False):
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if hang:
+                threading.Event().wait(3)
+                return
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+@pytest.mark.parametrize("code, body, expected", [
+    (200, b'{"plugin": "devbench"}', "ran"),
+    (504, b'{"code": 504}', "stalled"),
+    (500, b'{"code": 500}', "error"),
+    (200, b"not json", "error"),
+])
+def test_the_probe_reads_devbench_answers(tree, code, body, expected):
+    mod = tree["mod"]
+    server = serve(code, body)
+    try:
+        assert mod.devbench_probe(server.server_address[1]) == expected
+    finally:
+        server.shutdown()
+
+
+def test_the_probe_calls_no_answer_in_time_stalled(tree, monkeypatch):
+    mod = tree["mod"]
+    monkeypatch.setattr(mod, "PROBE_TIMEOUT", 0.5)
+    server = serve(200, hang=True)
+    try:
+        assert mod.devbench_probe(server.server_address[1]) == "stalled"
+    finally:
+        server.shutdown()
+
+
+def test_the_probe_calls_a_closed_port_absent(tree):
+    s = _socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    assert tree["mod"].devbench_probe(port) == "absent"
+
+
+def test_the_probe_calls_any_other_connection_failure_an_error(tree, monkeypatch):
+    """Twin vr-headless-probe-any-failure-absent: only a refused connection means nothing is listening."""
+    mod = tree["mod"]
+
+    def fail(*a, **k):
+        raise urllib.error.URLError(OSError("network unreachable"))
+    monkeypatch.setattr(mod.urllib.request, "urlopen", fail)
+    assert mod.devbench_probe(8921) == "error"
+
+
+def test_force_hung_lets_a_game_that_exits_by_itself_during_the_check_restore_normally(tree, world):
+    """Twin vr-headless-force-ignores-exit: a game gone during the check is an ordinary exit; nothing is ended."""
+    before = snapshot(tree)
+    launch_session(tree, world)
+    hang(world)
+    world.events.append((world.clock.now + mod_quit_wait(tree) + 12, world.game_exits))
+    mod = tree["mod"]
+    assert mod.main(["stop", "--force-hung"]) == 0
+    assert 12 not in world.terminated and snapshot(tree) == before
+
+
+def test_force_hung_ends_a_game_that_hangs_after_taking_the_quit_command(tree, world):
+    """The game was quit-safe and took `qqq`, then hung on the way out."""
+    before = snapshot(tree)
+    launch_session(tree, world)
+    mod = tree["mod"]
+
+    def quit_then_hang(port):
+        world.quits.append(world.clock.now)
+        world.events.append((world.clock.now + 2, lambda: hang(world)))
+        return {"ok": True}
+    mod.devbench_quit = quit_then_hang
+    assert mod.main(["stop", "--force-hung"]) == 0
+    assert len(world.quits) == 1 and world.terminated[0] == 12
+    assert snapshot(tree) == before
+
+
+def test_force_hung_needs_three_readings_across_the_whole_window_even_when_readings_are_slow(tree, world):
+    """Review I1 (install port): one slow reading must not cover the window alone."""
+    launch_session(tree, world)
+    hang(world)
+    mod = tree["mod"]
+    real = world.devbench_probe
+
+    def slow(port):
+        world.clock.now += mod.HUNG_WINDOW + 20         # a probe that takes longer than the whole window
+        return real(port)
+    mod.devbench_probe = slow
+    assert mod.main(["stop", "--force-hung"]) == 0
+    forced = closed_state(tree)["session"]["forced_stop"]
+    assert len(forced["samples"]) >= mod.HUNG_MIN_SAMPLES and forced["span_s"] >= mod.HUNG_WINDOW
+
+
+def test_force_hung_waits_the_longer_window_while_the_game_reports_a_load(tree, world, capsys):
+    """Review I2: a load may block the main thread for a while; one that recovers within three minutes is no hang."""
+    launch_session(tree, world)
+    hang(world)
+    world.lifecycle = "preLoadGame"
+    world.events.append((world.clock.now + mod_quit_wait(tree) + 90, lambda: world.health.update(frame=4100)))
+    refused_force(tree, world, capsys, "kept changing")
+
+
+def test_force_hung_waits_the_long_window_for_a_door_load_that_reports_no_lifecycle(tree, world, capsys):
+    """Re-review: a door or cell load sends no lifecycle event; one that recovers within three minutes is no hang."""
+    launch_session(tree, world)
+    hang(world)                                         # lifecycle stays dataLoaded, as through a door
+    world.events.append((world.clock.now + mod_quit_wait(tree) + 90, lambda: world.health.update(frame=4100)))
+    refused_force(tree, world, capsys, "kept changing")
+
+
+def test_force_hung_ends_a_game_stuck_loading_for_the_whole_long_window(tree, world):
+    launch_session(tree, world)
+    hang(world)
+    world.lifecycle = "preLoadGame"
+    mod = tree["mod"]
+    assert mod.main(["stop", "--force-hung"]) == 0
+    assert closed_state(tree)["session"]["forced_stop"]["span_s"] >= mod.HUNG_WINDOW
+
+
+def test_force_hung_does_not_end_a_game_still_inside_its_startup_window_on_silence(tree, world, capsys):
+    """Review M1 (install port): no startup health yet may just mean the game is still starting."""
+    mod = tree["mod"]
+    without_devbench(world, mod)
+    assert mod.main(["run", "--desktop", "background"]) == 2
+    capsys.readouterr()
+    mod.game_age_s = lambda game: 30.0
+    refused_force(tree, world, capsys, "answered at startup")
+
+
+def mod_quit_wait(tree):
+    return tree["mod"].QUIT_WAIT
 
 
 def test_off_refuses_while_a_recorded_process_still_runs(tree, world, capsys):

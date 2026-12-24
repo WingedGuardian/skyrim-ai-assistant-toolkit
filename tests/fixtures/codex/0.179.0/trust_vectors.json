@@ -1,0 +1,73 @@
+[
+ {
+  "label": "v2 SessionStart (single Windows PowerShell launcher)",
+  "event_key": "session_start",
+  "group": {},
+  "handler": {
+   "type": "command",
+   "command": "bash \"/c/SkyguardVectors/Skyrim Probe (x86)/.codex/hooks/skyguard-entry.sh\" session-start",
+   "commandWindows": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"C:/SkyguardVectors/Skyrim Probe (x86)/.codex/hooks/skyguard-entry.ps1\" session-start",
+   "timeout": 120,
+   "statusMessage": "Skyrim toolkit: session checks"
+  },
+  "windows": true,
+  "codex_hash": "sha256:091b4736a8d739bc819efcd9c87841cb5970c76ab6d64f07500f7d5666f8adb8",
+  "listed": {
+   "key": "C:\\<session-flags>\\config.toml:session_start:0:0",
+   "matcher": null,
+   "timeoutSec": 120,
+   "statusMessage": "Skyrim toolkit: session checks",
+   "currentHash": "sha256:091b4736a8d739bc819efcd9c87841cb5970c76ab6d64f07500f7d5666f8adb8"
+  },
+  "oracle": "codex-cli 0.179.0 app-server hooks/list currentHash, 2026-12-21"
+ },
+ {
+  "label": "v2 PreToolUse (single Windows PowerShell launcher)",
+  "event_key": "pre_tool_use",
+  "group": {
+   "matcher": ".*"
+  },
+  "handler": {
+   "type": "command",
+   "command": "bash \"/c/SkyguardVectors/Skyrim Probe (x86)/.codex/hooks/skyguard-entry.sh\" pre-tool",
+   "commandWindows": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"C:/SkyguardVectors/Skyrim Probe (x86)/.codex/hooks/skyguard-entry.ps1\" pre-tool",
+   "timeout": 60,
+   "statusMessage": "Skyrim toolkit: checking"
+  },
+  "windows": true,
+  "codex_hash": "sha256:4c637283fb7407e191fe13dae9dc4cc9d2f5dd26ed1fdbf6d29dc7cc34acfb67",
+  "listed": {
+   "key": "C:\\<session-flags>\\config.toml:pre_tool_use:0:0",
+   "matcher": ".*",
+   "timeoutSec": 60,
+   "statusMessage": "Skyrim toolkit: checking",
+   "currentHash": "sha256:4c637283fb7407e191fe13dae9dc4cc9d2f5dd26ed1fdbf6d29dc7cc34acfb67"
+  },
+  "oracle": "codex-cli 0.179.0 app-server hooks/list currentHash, 2026-12-21"
+ },
+ {
+  "label": "v1 SessionStart, listed by codex-cli 0.179.0 (hash from codex-cli 0.160.0)",
+  "event_key": "session_start",
+  "group": {},
+  "handler": {
+   "type": "command",
+   "command": "bash \"/c/SkyguardVectors/Skyrim Probe (x86)/.codex/hooks/skyguard-entry.sh\" session-start",
+   "commandWindows": "pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"C:/SkyguardVectors/Skyrim Probe (x86)/.codex/hooks/skyguard-entry.ps1\" session-start || powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"C:/SkyguardVectors/Skyrim Probe (x86)/.codex/hooks/skyguard-entry.ps1\" session-start",
+   "timeout": 120,
+   "statusMessage": "Skyrim toolkit: session checks"
+  },
+  "windows": true,
+  "codex_hash": "sha256:8f92eda79b18513e031ade48d10505328da5d7dea9151f200019b7e2fa790d72",
+  "listed": {
+   "key": "C:\\<session-flags>\\config.toml:session_start:0:0",
+   "matcher": null,
+   "timeoutSec": 120,
+   "statusMessage": "Skyrim toolkit: session checks",
+   "additionalContextLimit": null,
+   "trustStatus": "untrusted",
+   "source": "sessionFlags"
+  },
+  "oracle": "codex-cli 0.160.0 app-server hooks/list currentHash, 2026-10-02",
+  "note": "0.179.0 listed this definition (trustStatus untrusted) without a currentHash, so this vector's hash is the 0.160.0 measurement; the two v2 vectors carry 0.179.0's own currentHash."
+ }
+]

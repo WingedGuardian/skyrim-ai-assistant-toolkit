@@ -335,6 +335,14 @@ class Ledger:
         for name in (DETAILS, RELEASES):
             if name in self.value and type(self.value[name]) is not dict:
                 raise ValueError("the ledger's {} is not an object: {}".format(name, path))
+        if not self.trusted():
+            # Another tool rewrote the file since these details were written. The trust stamp covers the whole file
+            # and every save here renews it, so mark each row now: it stays untrusted through any other session's
+            # write until its own owner touches or claims again (2026-12-21; the gateway rewrites slots this way).
+            for slot in SLOTS:
+                row = self.details(slot)
+                if row is not None:
+                    row.setdefault("rewritten_by_another_tool", self.value.get("updated"))
 
     def table(self, name) -> dict:
         return self.value.setdefault(name, {})
@@ -347,6 +355,11 @@ class Ledger:
     def details(self, slot):
         row = (self.value.get(DETAILS) or {}).get(key(slot))
         return row if isinstance(row, dict) else None
+
+    def trusted_details(self, slot) -> bool:
+        """Whether SLOT's details can be believed: written here, with no other tool's rewrite since (see __init__)."""
+        row = self.details(slot)
+        return self.trusted() and row is not None and "rewritten_by_another_tool" not in row
 
     def save(self, moment) -> None:
         # Details for a free slot are always dropped; the stamp binds the remaining ones to this exact file state.
@@ -413,7 +426,7 @@ def verdict(ledger: Ledger, slot: str, now=None, alive=process_alive, games=runn
     if details is None or details.get("owner") != owner:
         return dict(row, verdict="legacy-ask-owner",
                     why="the claim records no holder or activity; ask its owner or the user")
-    if not ledger.trusted():
+    if not ledger.trusted_details(slot):
         return dict(row, verdict="legacy-ask-owner", details=details,
                     why="another tool rewrote the ledger since this claim was recorded; ask its owner or the user")
     row.update(details=details)
@@ -511,6 +524,7 @@ def touch(owner, path=None, now=None) -> list:
             raise Refused(_taken_message(ledger, None, owner))
         for slot in held:
             ledger.details(slot)["last_activity"] = stamp(now)
+            ledger.details(slot).pop("rewritten_by_another_tool", None)     # its owner acting restores trust
         ledger.save(now)
     return held
 
@@ -547,6 +561,7 @@ def bind_play(owner, game_pid, path=None, now=None) -> list:
             row = ledger.details(slot)
             row.update(kind="play", pid=int(game_pid), pid_start=start, last_activity=stamp(now),
                        reason="play session: " + str(row.get("reason")))
+            row.pop("rewritten_by_another_tool", None)     # the owner acting (checked above) restores trust
         ledger.save(now)
         _log(ledger_file, {"at": stamp(now), "event": "bind-play", "owner": owner, "pid": int(game_pid),
                            "pid_start": start})
@@ -612,6 +627,8 @@ def rebind_turn(owner, pid, path=None, now=None, alive=process_alive) -> list:
                 raise Refused("{!r}'s turn is held by the running process {}; not taking it over".format(
                     owner, details["pid"]))
         for slot, details in rows:
+            # Keeps any rewritten_by_another_tool mark on purpose: a rebind moves the turn to the reconfirmed run's
+            # process; trust comes back only when that owner touches or claims.
             details.update(pid=pid, pid_start=start, last_activity=stamp(now))
         if rows:
             ledger.save(now)
@@ -629,6 +646,8 @@ def mark_restore_pending(owner, state_file, path=None, now=None) -> list:
         ledger = Ledger(ledger_file)
         held = [slot for slot in SLOTS if ledger.value.get(slot) == owner and ledger.details(slot) is not None]
         for slot in held:
+            # Keeps any rewritten_by_another_tool mark on purpose: this only adds an obligation, and a row another
+            # tool may have outdated stays ask-the-owner until the owner touches or claims.
             ledger.details(slot)["restore_pending"] = str(state_file)
             ledger.details(slot)["last_activity"] = stamp(now)
         if held:
@@ -830,6 +849,7 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
                 # cleanup (release_queued_claims: "queued launch" slots only) never releases it (review 2026-12-08).
                 if ledger.details(slot) is not None:
                     ledger.details(slot)["last_activity"] = stamp(now)
+                    ledger.details(slot).pop("rewritten_by_another_tool", None)     # the owner acting
                     if context:
                         ledger.details(slot)["context"] = context
                 continue

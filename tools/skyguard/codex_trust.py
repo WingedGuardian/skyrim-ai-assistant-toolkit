@@ -310,6 +310,28 @@ def exit_code(rep: dict) -> int:
     return 1
 
 
+def summary(rep: dict) -> str:
+    """The one line setup prints: what Codex will do with the toolkit's hooks here, and what to do about it."""
+    overall = rep.get("overall")
+    fix = "open codex in this folder, type /hooks, and"
+    if overall == "trusted":
+        if rep.get("project_trusted") is False:
+            # MEASURED 2026-12-20 (codex-cli 0.179): an untrusted project's hooks are not run, approved or not.
+            return ("  !! Codex has approved the 2 Skyrim toolkit hooks, but does not trust this project folder "
+                    "({}), so it may not run them: open codex here and trust the folder when it asks.".format(
+                        rep.get("project_trust")))
+        return "Codex: the 2 Skyrim toolkit hooks are approved for this folder."
+    if overall == "disabled":
+        return "  !! A Skyrim toolkit hook is disabled in Codex: {} enable it.".format(fix)
+    if overall == "unrunnable":
+        return "  !! The Codex hooks cannot run from this folder: {}".format(rep.get("root_problem") or "see `report`")
+    if overall in ("untrusted", "modified"):
+        return ("  !! Codex has not approved the CURRENT Skyrim toolkit hooks here (new, or changed by an update): "
+                "{} approve the 2 Skyrim toolkit hooks.".format(fix))
+    return ("Codex: whether the Skyrim toolkit hooks are approved could not be read ({}); check with /hooks in "
+            "codex.".format(rep.get("error") or "unknown"))
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="codex_trust", description="Report whether Codex will run the toolkit's hooks.")
     sub = ap.add_subparsers(dest="cmd")
@@ -317,6 +339,7 @@ def main(argv=None) -> int:
     r.add_argument("--root", required=True, type=Path, help="the toolkit install (the folder holding .codex/)")
     r.add_argument("--hooks-json", type=Path, default=None, help="default: <root>/.codex/hooks.json")
     r.add_argument("--codex-config", type=Path, default=None, help="default: $CODEX_HOME/config.toml or ~/.codex/config.toml")
+    r.add_argument("--summary", action="store_true", help="print the one line setup shows instead of the JSON")
     a = ap.parse_args(argv)
     if a.cmd != "report":
         ap.print_usage(sys.stderr)
@@ -324,7 +347,7 @@ def main(argv=None) -> int:
     hooks = a.hooks_json or a.root / ".codex" / "hooks.json"
     cfg = a.codex_config or codex_home() / "config.toml"
     rep = trust_report(hooks, cfg, a.root)
-    sys.stdout.write(json.dumps(rep, indent=2) + "\n")
+    sys.stdout.write((summary(rep) if a.summary else json.dumps(rep, indent=2)) + "\n")
     return exit_code(rep)
 
 

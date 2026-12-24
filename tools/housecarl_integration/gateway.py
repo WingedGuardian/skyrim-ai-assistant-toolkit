@@ -520,6 +520,12 @@ class Gateway:
                         "inactive_plugins": [n for n in snap.inactive if matches(n)], "filter": selected,
                         "note": "Captured authority membership, not a disk inventory. No source load-order file was rewritten."}
             if name in WRITES:
+                if getattr(snap, "uncertain_dlc", None):
+                    # A write forwards or copies winning values; with the DLC order unknown it could silently
+                    # copy the wrong DLC's record into a plugin. Reads only report, and say what is unknown.
+                    raise Refusal("The engine order of " + ", ".join(snap.uncertain_dlc) + " is not known on "
+                                  "this Skyrim VR install, so a patch could copy the wrong DLC's record. Set "
+                                  "SKYRIM_RUNTIME_ORDER to an engine-observed plugin order (docs/housecarl.md).")
                 return await self.write(name, a, snap)
             async with Backend(self.config, snap) as backend:
                 result = await backend.call(name, a)

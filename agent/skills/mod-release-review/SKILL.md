@@ -116,11 +116,11 @@ author (rule 2). Nothing is fixed because the tool flagged it, and a clean run d
 | Properties | non-auto properties stay blank after load; added, removed or renamed properties against the plugin's VMAD |
 | Save compatibility for players mid-playthrough | new masters; removed scripts, forms or quests; changed property sets → verdict SAFE / RISKY / DON'T |
 | Plugin structure | ESL FormID range, FormID reuse, ONAM for ESM overrides |
-| Package contents | file list and hashes against baseline + diff; loose files vs BSA; FOMOD paths resolve to the intended `Data/` layout; no source bundle inside the main package (see *Packaging rules*) |
+| Package contents | file list and hashes against baseline + diff; loose files vs BSA; FOMOD paths resolve to the intended `Data/` layout; a FOMOD that picks a DLL by game version matches exact versions (`gameDependency` means "or newer"; pattern in skill `port-to-ae`, Step 5) and installs none on an unsupported one; no source bundle inside the main package (see *Packaging rules*) |
 | Content that must never be published | the author's private or development plugins, and assets they have no right to redistribute. Ask the author for their list once and record it |
 | Leftover development scaffolding | diagnostic logging, disabled test functions, unused globals |
 | Meshes | cross-read with PyNifly (never PyFFI alone); no PreWEAPON/PreSHIELD nodes (a VR-only concern; skip it for an SE/AE-only release) |
-| SKSE DLL | A build for each runtime the release claims (VR / SE 1.5.97 / AE 1.6+), or one version-independent CommonLibSSE-NG build; AE needs the `SKSEPlugin_Version` export; built from the source that was reviewed; Address Library dependency stated (SE `version-1-5-97-0.bin`, AE `versionlib-<version>.bin`, VR `version-1-4-15-0.csv`) |
+| SKSE DLL | A build for each runtime the release claims (VR / SE 1.5.97 / AE 1.6+), or one version-independent CommonLibSSE-NG build; no DLL is a renamed copy of another runtime's (compare hashes); GOG's AE is 1.6.1179 with its own SKSE build, so the supported versions name it separately; after a CommonLib migration, every moved field is read through a runtime accessor (a clean compile does not prove it); AE needs the `SKSEPlugin_Version` export; built from the source that was reviewed; Address Library dependency stated (SE `version-1-5-97-0.bin`, AE `versionlib-<version>.bin`, VR `version-1-4-15-0.csv`) |
 | Claims | version string, changelog and the Nexus description match the files; every number re-derived |
 | Permissions and credits | every asset from another author: permission status and credit line |
 

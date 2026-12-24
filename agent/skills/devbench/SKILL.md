@@ -103,7 +103,14 @@ Detach it so you can keep working. An ownership or placement refusal keeps headl
 observed SteamVR also blocks restoration until the user closes it. `background` needs the user's Steam client already open (it stays
 theirs); Steam is never owned or closed. End a session early with `bash tools/vr-headless.sh stop`
 (from another shell): it quits only the owned game, and only when DevBench shows it running and
-not loading, then attempts restoration under the same checks. A caller that wraps `run` must start it fully detached. `off` alone
+not loading, then attempts restoration under the same checks. A game that hangs (frozen on a loading
+screen, or after the quit command) makes `stop` refuse with the session kept; take any diagnostics
+first, then `stop --force-hung` ends the owned game only once it is proved hung, saves those readings
+in the session, and restores as usual. Proved means: for three minutes, over at least three readings,
+every read-only task queued on its main
+thread stalls while DevBench names its PID and the frame counters stay put; or nothing listens for
+DevBench and either DevBench never answered this session and the startup wait is over, or the game took the quit
+command. It still waits the usual 120 s for an orderly exit first, so allow about six minutes. A caller that wraps `run` must start it fully detached. `off` alone
 undoes the test's changes (keeping other sessions' edits) only once no owned or observed runtime remains; it is safe to repeat after a crash;
 `on`/`launch` remain for staging. Before the user plays, check the result itself (the game
 folder's `openvr_api.dll` is the user's normal loader, null-driver forcing is off in SteamVR's

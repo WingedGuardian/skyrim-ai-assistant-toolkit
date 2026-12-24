@@ -13,6 +13,10 @@
 // else is REJECTED rather than sanitised -- silently stripping stray characters
 // turns a typo into a different, real, wrong record and prints RESULT: OK.
 //
+// On Skyrim VR the engine order of Dawnguard, HearthFires and Dragonborn differs
+// between installations. Without SKYRIM_RUNTIME_ORDER, an answer that rests on
+// their relative order is refused; every other answer is given as usual.
+//
 // [plugin] scopes the lookup to a file that CONTAINS the record (defining it or
 // overriding it); masters are always searched either way.
 //
@@ -184,6 +188,36 @@ function resolveOrder(game) {
     throw new Error('Python 3 is required to resolve the runtime plugin order');
 }
 
+// Skyrim VR loads its DLC masters after Update.esm and before SkyrimVR.esm, in an order that differs between
+// installations. Without runtime evidence the resolver lists them in slots.uncertain. Report which of them a chain
+// holds when it holds two or more, and whether the winner is one of them (then the winner itself is unknown).
+function unknownOrderIn(rows, slots) {
+    const unknown = new Set((slots.uncertain || []).map(name => name.toLowerCase()));
+    const among = rows.filter(name => unknown.has(name.toLowerCase()));
+    if (among.length < 2) return { winner: false, chain: [] };
+    return { winner: among.includes(rows.at(-1)), chain: among };
+}
+
+const SET_RUNTIME_ORDER = 'set SKYRIM_RUNTIME_ORDER to an engine-observed plugin order (docs/housecarl.md)';
+
+// What one command may report for one override chain: { winner }, { refuse: message } or, for conflicts,
+// { undecided: true }. Only what rests on the unknown relative order of the VR DLC masters is withheld.
+function answerFor(command, rows, slots) {
+    const unknown = unknownOrderIn(rows, slots);
+    if (command === 'chain' && unknown.chain.length) {
+        return { refuse: 'the order of ' + unknown.chain.join(', ') + ' in this chain is not known on this install '
+            + '(Skyrim VR DLC order varies); '
+            + (unknown.winner ? '' : 'the winner, ' + rows.at(-1) + ', is certain (use winner); ')
+            + SET_RUNTIME_ORDER };
+    }
+    if (unknown.winner) {
+        if (command === 'conflicts') return { undecided: true };
+        return { refuse: 'which of ' + unknown.chain.join(', ') + ' wins this record is not known on this install '
+            + '(Skyrim VR DLC order varies); ' + SET_RUNTIME_ORDER };
+    }
+    return { winner: rows.at(-1) };
+}
+
 function runtimeTarget(formID, slots) {
     const index = formID >>> 24;
     if (index === 0xff) throw new Error('FF FormIDs are runtime-created and have no plugin origin');
@@ -193,6 +227,11 @@ function runtimeTarget(formID, slots) {
     }
     const plugin = light ? slots.light[(formID >>> 12) & 0xfff] : slots.full[index];
     if (!plugin) throw new Error('FormID refers to an unset runtime plugin slot');
+    if (!light && (slots.uncertain || []).some(name => name.toLowerCase() === plugin.toLowerCase())) {
+        throw new Error('load index ' + index.toString(16).padStart(2, '0').toUpperCase() + ' is a Skyrim VR DLC '
+            + 'slot whose engine order is not known on this install; name the record as Plugin.esp:LOCALID or '
+            + SET_RUNTIME_ORDER);
+    }
     return { plugin, localID: formID & (light ? 0xfff : 0xffffff) };
 }
 
@@ -311,6 +350,8 @@ function overrideChain(base) {
 function winner(rec) {
     const base = baseRecord(rec);
     const rows = overrideChain(base);
+    const answer = answerFor('winner', rows, order);
+    if (answer.refuse) throw new Error(answer.refuse);
     console.log('record   : ' + describe(base));
     console.log('defined  : ' + rows[0]);
     console.log('overrides: ' + (rows.length - 1));
@@ -321,6 +362,8 @@ function winner(rec) {
 function chain(rec) {
     const base = baseRecord(rec);
     const rows = overrideChain(base);
+    const answer = answerFor('chain', rows, order);
+    if (answer.refuse) throw new Error(answer.refuse);
     console.log('record   : ' + describe(base));
     console.log('chain    : ' + rows.length + ' entr' + (rows.length === 1 ? 'y' : 'ies'));
     rows.forEach((file, i) => {
@@ -340,14 +383,14 @@ function conflicts(pluginArg) {
     if (canonical === UNKNOWN) die('could not resolve a canonical name for ' + pluginArg);
 
     const records = xelib.getRecords(file, '', true);
-    let overridden = 0, checked = 0, unreadable = 0;
+    let overridden = 0, checked = 0, unreadable = 0, undecided = 0;
     const losers = [];
 
     for (const r of records) {
         checked++;
-        let winFile;
+        let rows;
         try {
-            winFile = overrideChain(baseRecord(r)).at(-1);
+            rows = overrideChain(baseRecord(r));
         } catch (e) {
             // A handle we cannot read is UNREADABLE, not a conflict. Counting it
             // as "lost to (unknown file)" is exactly the lie the denominator
@@ -355,6 +398,12 @@ function conflicts(pluginArg) {
             unreadable++;
             continue;
         }
+        const answer = answerFor('conflicts', rows, order);
+        if (answer.undecided) {
+            undecided++;
+            continue;
+        }
+        const winFile = answer.winner;
         if (winFile !== canonical) {
             overridden++;
             if (losers.length < 40) losers.push([describe(r), winFile]);
@@ -365,6 +414,10 @@ function conflicts(pluginArg) {
     console.log('plugin      : ' + canonical);
     console.log('records     : ' + checked);
     console.log('unreadable  : ' + unreadable);
+    // Printed even at zero, like every row of the denominator.
+    console.log('undecided   : ' + undecided + ((order.uncertain || []).length
+        ? ' (won by one of ' + order.uncertain.join(', ') + ', whose order is not known on this install: '
+          + SET_RUNTIME_ORDER + ')' : ''));
     console.log('overridden  : ' + overridden + ' of ' + checked
         + ' (this plugin does NOT win these)');
     if (losers.length) {
@@ -378,4 +431,4 @@ if (require.main === module) main(process.argv);
 
 // Exported for tests: the pure half needs no DLL, and the argument parsing is
 // where a silently-sanitised typo would turn into a real, wrong record.
-module.exports = { parseTarget, main, ensureTrailingSep, runtimeTarget, rankChain, verifyLoaded };
+module.exports = { parseTarget, main, ensureTrailingSep, runtimeTarget, rankChain, verifyLoaded, unknownOrderIn, answerFor };

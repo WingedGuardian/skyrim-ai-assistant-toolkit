@@ -70,6 +70,10 @@ ZIP_NAME="$RELEASE_SLUG-$VERSION.zip"
 CHANGELOG_OUT="$DEST/NEXUS-CHANGELOG-$TAG.txt"
 DESC_OUT="$DEST/NEXUS-DESCRIPTION-$TAG.txt"
 
+# A missing Python (or the Windows Store stub) must say so, not read as text that failed validation.
+"${PYTHON:-python}" -c 'import sys; sys.exit(0 if sys.version_info >= (3,) else 1)' >/dev/null 2>&1 \
+    || die "Python 3 is needed to check the Nexus text (set \$PYTHON to its path)"
+
 check_paste_text() {
     "${PYTHON:-python}" - "$@" <<'PY'
 import re

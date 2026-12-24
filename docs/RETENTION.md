@@ -297,6 +297,11 @@ during inventory and hashing. At the limit or on game start, it keeps the previo
 reference inventory and hash work for the next attempt. A completed directory listing can be reused when its
 directory identity and timestamps are unchanged. These are hints for planning. Apply checks the current files
 and does not use the resume cache. A filesystem call that is already blocked can delay a cooperative stop.
+A plan cut off at its limit is tried again about an hour later with twice the time, up to
+`daily_plan_max_minutes` (80), because one large hash or task tree can need more than the default. After a
+complete plan, the next one starts with the time it needed plus half, counted over every run it took. While the
+plan is incomplete, the session note keeps the last alerts and says so. When a run at the cap finishes no work at
+all, one unit needs more than the cap, and the note tells you to raise the limit.
 
 After a complete plan, the apply pass has a separate `daily_minutes` limit (10). It checks the game before
 applying or starting a new recycle batch. An in-progress operation can finish and a verified archive may retain its
@@ -311,8 +316,15 @@ run. `"daily_enabled": false` turns the daily run off; `python tools/housekeep.p
 print right now.
 
 Windows receives each eligible item through its recycle-only operation. Housekeep verifies the returned
-payload for each item and reports refusals individually. Windows applies its normal Bin retention policy: when the
-Bin passes its maximum size (set per drive in the Recycle Bin's properties), it permanently deletes its oldest items.
+payload for each item and reports refusals individually. When a drive's Bin would pass its maximum size (set per
+drive in the Recycle Bin's properties), Windows permanently deletes the Bin's oldest items to make room, without
+asking; those may be files you deleted by hand and meant to keep there. So every toolkit recycle first checks the
+room: a batch that would take the Bin past its maximum stays where it is, and the report gives the Bin's size, its
+maximum and the batch size, so you can empty the Bin or raise its maximum. A batch bigger than the Bin's maximum, or
+whose room cannot be checked, also stays, and the daily summary names each drive whose Bin held cleanup. An
+administrator's Recycle Bin size policy counts when it is smaller. Two cleanups that start at the same moment each
+check the room alone, so together they can still pass the maximum. If Windows' Storage Sense is set to empty the Bin after a number of days, the session note says so: the Bin
+then keeps what is recycled only that long.
 
 ### The archive
 

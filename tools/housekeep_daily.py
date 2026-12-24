@@ -51,6 +51,50 @@ class DailyDeferred(RuntimeError):
     """The daily run must yield at the next safe boundary."""
 
 
+class PlanningTimeLimit(DailyDeferred):
+    """The plan ran out of its time budget; the next run gets more (see next_plan_minutes)."""
+
+
+RETRY_AFTER_DEFERRAL_HOURS = 1
+INCOMPLETE = "housekeep plan incomplete"
+
+
+def last_stamp(cfg):
+    try:
+        stamp = json.loads(f(cfg, "STAMP").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return stamp if isinstance(stamp, dict) else {}
+
+
+def _number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
+
+
+def _plan_setting(cfg, name):
+    """A plan-budget setting, defaulted: a config built by hand (an older caller or a test) may lack the newer keys."""
+    return cfg.get(name, housekeep.DEFAULTS[name])
+
+
+def plan_budget(cfg, stamp):
+    """Minutes for this run's plan. Every unit a cut-off plan finished is cached, but one unit (a large hash, a
+    full scan of a big task tree) can need more than the default limit; without more time it would be cut off at
+    the same point on every run and no plan would ever be published."""
+    base, cap = _plan_setting(cfg, "daily_plan_minutes"), _plan_setting(cfg, "daily_plan_max_minutes")
+    wanted = _number(stamp.get("next_plan_minutes")) or base
+    return max(base, min(cap, wanted))
+
+
+def next_budget(cfg, minutes, *, cut_off, needed_seconds=None):
+    if cut_off:
+        return min(_plan_setting(cfg, "daily_plan_max_minutes"), minutes * 2)
+    if needed_seconds is not None:
+        # Start the next run with what this plan needed plus room, so a slow install does not climb up again daily.
+        return max(_plan_setting(cfg, "daily_plan_minutes"),
+                   min(_plan_setting(cfg, "daily_plan_max_minutes"), math.ceil(needed_seconds / 60 * 1.5)))
+    return minutes
+
+
 class GameProbeUnavailable(RuntimeError):
     pass
 
@@ -87,10 +131,13 @@ def atomic_text(path, text):
 class PlanningControl:
     """Persist inventory hints after complete units. The apply pass never sees these hints."""
 
-    def __init__(self, cfg, sha, *, dry=False):
+    def __init__(self, cfg, sha, *, dry=False, minutes=None):
         self.games = [] if dry else cfg.get("pause_while_running", housekeep.DEFAULTS["pause_while_running"])
-        minutes = cfg.get("daily_plan_minutes", housekeep.DEFAULTS["daily_plan_minutes"])
-        self.deadline = time.monotonic() + minutes * 60
+        if minutes is None:
+            minutes = _plan_setting(cfg, "daily_plan_minutes")
+        self.minutes = minutes
+        self.started = time.monotonic()
+        self.deadline = self.started + minutes * 60
         self.next_probe = 0
         self.reason = ""
         self.scope = hashlib.sha256((sha + "\0" + json.dumps(cfg, sort_keys=True, default=str)).encode()).hexdigest()
@@ -126,13 +173,14 @@ class PlanningControl:
     def remaining(self):
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
-            raise DailyDeferred("planning time limit reached")
+            raise PlanningTimeLimit("planning time limit reached")
         return remaining
 
     def check(self, *, force=False):
         self.remaining()
         reason = self.pause(force=force)
         if reason:
+            self.remaining()  # a game probe cut short by the end of the budget is a cut-off, not a game
             raise DailyDeferred(reason)
         self.remaining()
 
@@ -284,14 +332,12 @@ def due(cfg, now=None) -> str:
     now = time.time() if now is None else now
     if not cfg["daily_enabled"]:
         return "daily run disabled"
-    try:
-        stamp = json.loads(f(cfg, "STAMP").read_text(encoding="utf-8"))
-        last = stamp.get("finished", stamp.get("started", 0))
-        if isinstance(last, bool) or not isinstance(last, (int, float)) or not math.isfinite(last):
-            last = 0
-    except (OSError, ValueError, AttributeError):
-        last = 0
-    if now - last < cfg["daily_every_hours"] * 3600:
+    stamp = last_stamp(cfg)
+    last = _number(stamp.get("finished", stamp.get("started", 0))) or 0
+    hours = cfg["daily_every_hours"]
+    if stamp.get("outcome") == "paused":
+        hours = min(hours, RETRY_AFTER_DEFERRAL_HOURS)  # a run that yielded finishes its work soon, not tomorrow
+    if now - last < hours * 3600:
         return "ran {:.1f} h ago".format((now - last) / 3600)
     games = running_games(cfg["pause_while_running"])
     if games:
@@ -361,6 +407,19 @@ def write_alerts(doc, cfg):
     f(cfg, "ALERTS").write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
 
 
+def keep_alerts_with_incomplete_plan(cfg, note):
+    """A deferred plan writes no fresh alerts. Rewrite the earlier ones with a note saying the plan is incomplete, so
+    they stay in the session note (it drops a file older than 36 h) and nobody reads silence as all clear."""
+    path = f(cfg, "ALERTS")
+    try:
+        lines = [line for line in path.read_text(encoding="utf-8").splitlines()
+                 if line.strip() and not line.startswith(INCOMPLETE)]
+    except OSError:
+        lines = []
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_text(path, "\n".join(lines + [note]) + "\n")
+
+
 def run(cfg, dry=False, now=None) -> str:
     """Build a complete plan within its own budget, then check before starting a separate apply budget."""
     now = time.time() if now is None else now
@@ -370,7 +429,14 @@ def run(cfg, dry=False, now=None) -> str:
     sha = code_sha256()
     ok = approved(cfg)
     buf = io.StringIO()
-    control = PlanningControl(cfg, sha, dry=dry)
+    previous = last_stamp(cfg)
+    minutes = plan_budget(cfg, previous)
+    control = PlanningControl(cfg, sha, dry=dry, minutes=minutes)
+    next_minutes = minutes
+    cut_off = False
+    # Planning seconds already spent on the plan this run continues. A resumed run reuses saved work and needs
+    # little time, but the next complete plan starts from nothing, so the budget is learned from the whole chain.
+    chain_seconds = (_number(previous.get("incomplete_plan_seconds")) or 0) if previous.get("incomplete_since") else 0
     outcome = "failed"
     doc = None
     done = None
@@ -388,6 +454,8 @@ def run(cfg, dry=False, now=None) -> str:
                     control.check(force=True)
                     atomic_text(f(cfg, "PLAN"), encoded)
                     doc = complete
+                    next_minutes = next_budget(cfg, minutes, cut_off=False,
+                                               needed_seconds=chain_seconds + time.monotonic() - control.started)
                     control.finish()
                     # Publication is complete. The next phase uses its own apply deadline.
                     control.timings.append((control.phase_name, time.monotonic() - control.phase_start))
@@ -401,6 +469,7 @@ def run(cfg, dry=False, now=None) -> str:
                 reason = control.pause(force=True)
                 if reason:
                     raise DailyDeferred(reason)
+                housekeep.BIN_HELD.clear()
                 done = housekeep.apply(doc, cfg, deadline=time.time() + cfg["daily_minutes"] * 60,
                                        summary=True, pause=control.pause)
         if not ok:
@@ -414,11 +483,22 @@ def run(cfg, dry=False, now=None) -> str:
                 stamp, done["gib"], done["failed"], done["deferred"])
             if done.get("paused"):
                 summary += " (apply paused because {})".format(done["paused"])
+            for root, why in housekeep.held_by_drive(housekeep.BIN_HELD).items():   # one line per held drive
+                summary += "; cleanup held because the Recycle Bin on {} {}".format(root, why)
         outcome = "paused" if done and done.get("paused") else "completed"
     except DailyDeferred as exc:
         outcome = "paused"
         if doc is None:
-            summary = "planning deferred during {} because {}; previous plan retained".format(control.phase_name, exc)
+            cut_off = isinstance(exc, PlanningTimeLimit)
+            chain_seconds += time.monotonic() - control.started
+            if cut_off:
+                next_minutes = next_budget(cfg, minutes, cut_off=True)
+            if dry:
+                summary = "planning stopped during {} because {} (dry run; nothing scheduled)".format(
+                    control.phase_name, exc)
+            else:
+                summary = "planning deferred during {} because {}; previous plan retained; next attempt in about " \
+                          "{} h with {:g} min".format(control.phase_name, exc, RETRY_AFTER_DEFERRAL_HOURS, next_minutes)
         else:
             summary = "apply deferred because {}; complete plan retained".format(exc)
     except Exception as exc:
@@ -426,9 +506,23 @@ def run(cfg, dry=False, now=None) -> str:
         raise
     finally:
         if not dry:
-            atomic_text(f(cfg, "STAMP"), json.dumps({"started": now, "finished": time.time(), "outcome": outcome}))
+            record = {"started": now, "finished": time.time(), "outcome": outcome,
+                      "plan_minutes": minutes, "next_plan_minutes": next_minutes}
+            if doc is None and outcome == "paused":
+                record["incomplete_since"] = _number(previous.get("incomplete_since")) or now
+                record["incomplete_plan_seconds"] = chain_seconds
+            atomic_text(f(cfg, "STAMP"), json.dumps(record))
     if doc is not None and not dry:
         write_alerts(doc, cfg)
+    elif not dry and outcome == "paused":
+        note = "{} since {}: it stopped during {}; the previous complete plan is kept".format(
+            INCOMPLETE, datetime.datetime.fromtimestamp(_number(previous.get("incomplete_since")) or now)
+            .strftime("%Y-%m-%d %H:%M"), control.phase_name)
+        if cut_off and minutes >= _plan_setting(cfg, "daily_plan_max_minutes") and control.saved == 0:
+            # At the cap and no unit finished: one unit needs more than the cap, so retrying cannot help.
+            note += ("; it cannot finish within daily_plan_max_minutes ({:g}): raise it in "
+                     ".claude/housekeep.json".format(_plan_setting(cfg, "daily_plan_max_minutes")))
+        keep_alerts_with_incomplete_plan(cfg, note)
     log(cfg, "{} {} ({:.1f}s, inventory units saved {}, reused {})\nStages: {}\n{}".format(
         stamp, summary, time.monotonic() - started, control.saved, control.reused, control.timing_note(), buf.getvalue()))
     return "housekeep: " + summary + " -- " + str(f(cfg, "LOG"))

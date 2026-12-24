@@ -61,7 +61,12 @@ The reader accounts for implicit masters, master flags and VR ESL support, and r
 or inactive dependencies. It shares its resolver with skyrim-winner. Status prints the resolved sequence.
 Source files are never rewritten.
 
-With multiple Skyrim VR DLC masters installed, set the environment variable SKYRIM_RUNTIME_ORDER
+Skyrim VR loads Dawnguard, HearthFires and Dragonborn in an order that differs between installations. With two or
+more of them installed and no observed order, reads still answer: their context names the DLC masters whose order
+is unknown, because where two of them change the same record, or their archives supply the same asset, the
+reported winner may be wrong. Writes are refused,
+because a patch could copy the wrong DLC's record. skyrim-winner refuses only an answer that depends on that order.
+To lift both limits, set the environment variable SKYRIM_RUNTIME_ORDER
 to a UTF-8 JSON file with an edition field of VR and a plugins array of filenames in the order
 observed by the engine. Use an observation of the same active profile, such as the interleaved
 SKSE PLGN list. Include implicit masters and light plugins. The resolver checks membership and
