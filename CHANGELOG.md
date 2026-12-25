@@ -12,7 +12,11 @@
   mailbox server, once that conversation has used the mailbox. At most 5 wakes per session in 10 minutes and 20 a
   day; `python tools/agent-mailbox.py wake off` switches waking off for every session on the PC. The update adds
   one hook entry to `.claude/settings.json`, so the guarded update asks before applying it, as for any hook change.
-- Shared preservation core pinned to 73e0231 (adds the agent mailbox, its MCP server, its registration and waking).
+- **Claude Code's own messaging comes before the mailbox.** `send` from one running Claude Code session to another
+  is refused and names `ListAgents` and `SendMessage`, which reach an idle session at once; nothing is stored. A
+  session those tools cannot reach is sent to with `native_unavailable` set to true. A delivered message is
+  reported as sent, not as read.
+- Shared preservation core pinned to 6c0e570 (adds the agent mailbox, its MCP server, its registration and waking).
 
 ## v4.6.0 — 2026-12-23
 

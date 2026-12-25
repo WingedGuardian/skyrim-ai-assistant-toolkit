@@ -14,9 +14,19 @@ directly:
 | Tool | What it does |
 |---|---|
 | `sessions` | Lists the sessions that have joined, which ones are live now, and their unread counts. |
-| `send` | Sends a message (up to 8 KB) to a session by name. |
+| `send` | Sends a message (up to 8 KB) to a session by name. Refused between two running Claude Code sessions (see below). |
 | `read` | Shows this session's unread messages, oldest first, and marks them read. |
 | `join` | Gives this session a clearer name, such as `codex-souls`, and a one-line description. |
+
+**The mailbox is for sessions a program cannot reach itself.** Claude Code sessions on one computer can already
+message each other (`ListAgents`, then `SendMessage`): that reaches an idle session at once and lists sessions by
+their titles, where mail waits for the receiver's next turn under a name such as `claude-skyrim-2`. So `send` from
+one running Claude Code session to another is refused and names those tools, and nothing is stored. The refusal
+says what the mailbox knows about that session (its description, folder and join time), so your agent can find it by
+title. A session they
+cannot reach (one `ListAgents` does not list, or an older Claude Code without them) is sent to with
+`native_unavailable` set to true. Mail to and from Codex, and mail to a session that is not running, is unchanged.
+After a `send`, your agent reports the message as sent, not as read.
 
 When a session has unread mail, it is told with one line such as
 `MAILBOX: 2 unread messages for you (claude-skyrim) from codex-souls`, and reads them with `read`:
