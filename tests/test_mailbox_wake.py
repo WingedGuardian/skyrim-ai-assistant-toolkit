@@ -55,6 +55,11 @@ def _command() -> str:
     return next(h["command"] for group in source["hooks"]["Stop"] for h in group["hooks"] if "mailbox-wake.sh" in h["command"])
 
 
+def _HOST_ENV(root: Path) -> dict:
+    """What this toolkit's wrapper reads from the environment besides the host's own variables: nothing."""
+    return {}
+
+
 def _run(root: Path, store, payload=None, timeout=60, registered=False, **env):
     """Run the wrapper as the host would: an attended session on the measured Claude Code version. `registered`: run
     the command .claude/settings.json registers (the wrapper plus the mapping to the host's exit 2)."""
@@ -117,9 +122,13 @@ def test_only_the_first_line_is_passed_on(tmp_path):
                                  {"AI_AGENT": "claude-code_2-1-357_agent"}, {"AI_AGENT": "claude-code_2-0-999_agent"},
                                  {"AI_AGENT": "claude-code_1-9-999_agent"}, {"AI_AGENT": None},
                                  {"AI_AGENT": "some-other-host_9-9-999_agent"}, {"AI_AGENT": "9-9-999_agent"},
-                                 {"AI_AGENT": "claude-code_2-1-x_agent"}],
+                                 {"AI_AGENT": "claude-code_2-1-x_agent"}, {"AI_AGENT": "claude-code_2-1-_3-4_x"},
+                                 {"AI_AGENT": "claude-code_3-0_agent"}, {"AI_AGENT": "claude-code_3--1_agent"},
+                                 {"AI_AGENT": "claude-code_2-1-99999999999999999999_agent"},
+                                 {"AI_AGENT": "claude-code_2-1-358-beta_agent"}],
                          ids=["unattended", "attended-unset", "one-patch-older", "older-minor", "older-major",
-                              "version-unset", "another-host", "no-host-name", "version-unreadable"])
+                              "version-unset", "another-host", "no-host-name", "version-unreadable", "empty-patch",
+                              "two-part-version", "empty-minor", "number-too-long", "suffixed-patch"])
 def test_a_session_that_must_not_be_waited_in_starts_no_python(tmp_path, env):
     """`claude -p` does not exit until this hook does (measured), and a host that does not know asyncRewake would run
     it as an ordinary hook: both would be held for hours."""
@@ -201,6 +210,30 @@ def test_nothing_to_wait_for_starts_no_python(tmp_path, case):
     r = _run(root, store, **env)
     assert (r.returncode, r.stderr) == (0, ""), r
     assert not _ran(root)
+
+
+def test_the_registered_command_means_the_same_to_a_plain_posix_shell(tmp_path):
+    """Claude Code starts hook commands with the system shell, which is not bash everywhere."""
+    sh = shutil.which("sh")
+    if sh is None:
+        pytest.skip("no sh on this machine")
+    root = _install(tmp_path)
+    full = {k: v for k, v in os.environ.items() if k not in ("MODDING_HARNESS_MAILBOX_WAKE", "STUB_OUT", "STUB_EXIT")}
+    full.update(MODDING_HARNESS_MAILBOX_DIR=str(_store(tmp_path)), CLAUDE_CODE_SESSION_ATTENDED="1",
+                AI_AGENT="claude-code_2-1-358_agent", CLAUDE_PROJECT_DIR=root.as_posix(), **_HOST_ENV(root))
+    for stub, expected in ((WAKE, 2), ({"STUB_EXIT": "2", "STUB_OUT": "MAILBOX: not a wake\n"}, 0),
+                           ({"STUB_EXIT": "0", "STUB_OUT": ""}, 0)):
+        r = subprocess.run([sh, "-c", _command()], input="{}", capture_output=True, text=True,
+                           env=dict(full, **stub), timeout=60, cwd=str(root))
+        assert r.returncode == expected, (stub, r)
+
+
+def test_the_last_line_runs_the_body_and_exits_in_one_read():
+    """bash reads a script line by line: with `exit` on a line of its own it would be read hours later, from a file
+    that may have been replaced meanwhile."""
+    lines = [line for line in WRAPPER.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert lines[-1] == "main; exit $?"
+    assert lines[-2] == "}"
 
 
 def test_the_wrapper_is_a_valid_lf_script():

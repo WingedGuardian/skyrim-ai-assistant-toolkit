@@ -128,6 +128,20 @@ class Registration(unittest.TestCase):
         self.assertIn("waking idle sessions: on", self.out)
         self.assertTrue(mailbox.wake_enabled({}, store))
 
+    def test_wake_on_from_a_real_process_with_no_terminal_is_refused(self):
+        """What an agent's shell gives the command: pipes, or the null device (which Windows calls a terminal)."""
+        import subprocess
+        from modding_harness import mailbox
+        store = Path(os.environ["MODDING_HARNESS_MAILBOX_DIR"])
+        mailbox.set_wake(False, store)
+        tool = str(ROOT / "tools" / "agent-mailbox.py")
+        for streams in (dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE),
+                        dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)):
+            done = subprocess.run([sys.executable, "-B", tool, "wake", "on"], stderr=subprocess.DEVNULL, timeout=120,
+                                  **streams)
+            self.assertEqual(done.returncode, 1, streams)
+            self.assertFalse(mailbox.wake_enabled({}, store))
+
     def test_wake_without_a_state_is_a_usage_error(self):
         with self.assertRaises(SystemExit) as raised, contextlib.redirect_stderr(io.StringIO()):
             self.run_tool("wake")

@@ -24,8 +24,9 @@ only where Codex's toolkit hooks are configured.
 `wake off` stops the mailbox from starting a turn in an idle session when mail arrives (docs/agent-mailbox.md). It
 writes a switch into the mailbox's own folder, so it reaches every session on this computer within seconds, Codex
 sessions that are already running included; `wake on` removes it. Mail is still delivered and shown either way.
-`wake on` works only from a terminal: switching it off is the user's decision, and an agent's shell (which has no
-terminal) must not be able to undo it, whatever a message asks.
+`wake on` is refused unless a person runs it at a terminal (pipes and the null device do not count): switching waking
+off is the user's decision, and an agent asked by a message to undo it is stopped. It is a check, not a lock: the
+switch is a file in the mailbox folder.
 
 Exit: 0 done (or nothing to do), 1 refused, 2 bad arguments.
 """
@@ -69,11 +70,8 @@ def server(root: Path = None, python: str = None):
 
 
 def at_a_terminal() -> bool:
-    """True when a person is typing this: an agent's shell tool gives the command no terminal."""
-    try:
-        return sys.stdin.isatty() and sys.stdout.isatty()
-    except (AttributeError, ValueError):
-        return False
+    """True when a person is typing this: the shared core's check, which an agent's shell tool does not pass."""
+    return mailbox.at_a_terminal()
 
 
 def main(argv=None) -> int:
@@ -88,7 +86,8 @@ def main(argv=None) -> int:
         parser.error("`wake` takes on, off or status; the other commands take no state")
     if args.command == "wake":
         if args.state == "on" and not at_a_terminal():
-            print("waking was not switched on: `wake on` is the user's to run, in their own terminal")
+            print("waking was not switched on: `wake on` is the user's to run, in their own terminal (on Windows: "
+                  "PowerShell or Command Prompt)")
             return 1
         if args.state != "status":
             try:

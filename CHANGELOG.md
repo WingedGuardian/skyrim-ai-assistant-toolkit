@@ -16,7 +16,7 @@
   is refused and names `ListAgents` and `SendMessage`, which reach an idle session at once; nothing is stored. A
   session those tools cannot reach is sent to with `native_unavailable` set to true. A delivered message is
   reported as sent, not as read.
-- Shared preservation core pinned to 6c0e570 (adds the agent mailbox, its MCP server, its registration and waking).
+- Shared preservation core pinned to f364a43 (adds the agent mailbox, its MCP server, its registration and waking).
 
 ## v4.6.0 — 2026-12-23
 

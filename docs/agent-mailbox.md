@@ -74,9 +74,10 @@ python tools/agent-mailbox.py wake off       # and: wake on, wake status
 ```
 
 Mail is still delivered and shown at the next turn. `MODDING_HARNESS_MAILBOX_WAKE=off` in the environment does the
-same for the programs started with it. Switching waking back on is yours to do: `wake on` works only when you run
-it in your own terminal, not from an agent's shell, and a Claude Code session then gets its waiter back at its next
-turn end.
+same for the programs started with it. Switching waking back on is yours to do: `wake on` is refused unless you
+run it in your own terminal (on Windows: PowerShell or Command Prompt), so an agent that a message asks to switch
+it back on is stopped. That is a check, not a lock: the switch is a file in the mailbox folder. After `wake on`, a
+Claude Code session gets its waiter back at its next turn end.
 
 ## Limits
 
