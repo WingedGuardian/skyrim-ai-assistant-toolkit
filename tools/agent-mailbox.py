@@ -4,6 +4,7 @@
     python tools/agent-mailbox.py setup  [--hosts claude,codex]   add it (setup.sh runs this with --unless-removed)
     python tools/agent-mailbox.py status [--hosts claude,codex]   is it registered, and who has joined
     python tools/agent-mailbox.py remove [--hosts claude,codex]   take it out again; setup.sh then leaves it out
+    python tools/agent-mailbox.py wake on|off|status              waking idle sessions, for every session on this PC
 
 The server, the store and the per-prompt MAILBOX line live in the shared core (tools/modding_harness/mailbox.py; the
 line rides the session charter's prompt hook). This file only says WHERE: the server runs this install's vendored
@@ -19,6 +20,10 @@ The command is the hooks' interpreter (SKYGUARD_PYTHON in skyrim-paths.env, forw
 file: the session-start guard check compares the two (tools/skyguard/guard_hash.py) and session._mailbox_drift compares
 the whole entry with what this file would write now. Setup by hand registers Codex too, on any system; setup.sh does it
 only where Codex's toolkit hooks are configured.
+
+`wake off` stops the mailbox from starting a turn in an idle session when mail arrives (docs/agent-mailbox.md). It
+writes a switch into the mailbox's own folder, so it reaches every session on this computer within seconds, Codex
+sessions that are already running included; `wake on` removes it. Mail is still delivered and shown either way.
 
 Exit: 0 done (or nothing to do), 1 refused, 2 bad arguments.
 """
@@ -63,11 +68,23 @@ def server(root: Path = None, python: str = None):
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("command", choices=("setup", "status", "remove"))
+    parser.add_argument("command", choices=("setup", "status", "remove", "wake"))
+    parser.add_argument("state", nargs="?", choices=("on", "off", "status"), help="for `wake`")
     parser.add_argument("--hosts", default="claude,codex", help="comma-separated: claude, codex")
     parser.add_argument("--unless-removed", action="store_true",
                         help="setup only: skip each host `remove` took the server out of (setup.sh uses this)")
     args = parser.parse_args(argv)
+    if (args.command == "wake") != (args.state is not None):
+        parser.error("`wake` takes on, off or status; the other commands take no state")
+    if args.command == "wake":
+        if args.state != "status":
+            try:
+                mailbox.set_wake(args.state == "on")
+            except OSError as exc:
+                print("could not turn waking {}: {}".format(args.state, exc))
+                return 1
+        print("waking idle sessions: {}".format("on" if mailbox.wake_enabled() else "off"))
+        return 0
     hosts = [h.strip() for h in args.hosts.split(",") if h.strip()]
     if args.command == "setup" and args.unless_removed:
         left = [h for h in hosts if (STATE / REMOVED.format(h)).is_file()]

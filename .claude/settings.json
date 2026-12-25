@@ -62,6 +62,18 @@
         ]
       }
     ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/tools/mailbox-wake.sh\"",
+            "asyncRewake": true,
+            "timeout": 21900
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [

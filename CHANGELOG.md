@@ -7,6 +7,11 @@
   told: Claude Code with its next prompt, Codex with its next allowed tool call. No new Codex hook needs approving.
   A message is shown as coming from another agent and never counts as your approval. `python tools/agent-mailbox.py
   remove` takes the server out, and later setup runs leave it out. See `docs/agent-mailbox.md`.
+- **Mail wakes an idle session.** A session that is doing nothing starts a turn when mail arrives for it, reads it and
+  tells you who sent what. Claude Code is woken by a new turn-end hook (`tools/mailbox-wake.sh`); Codex by its own
+  mailbox server, once that conversation has used the mailbox. At most 5 wakes per session in 10 minutes and 20 a
+  day; `python tools/agent-mailbox.py wake off` switches waking off for every session on the PC. The update adds
+  one hook entry to `.claude/settings.json`, so the guarded update asks before applying it, as for any hook change.
 - Shared preservation core pinned to 73e0231 (adds the agent mailbox, its MCP server, its registration and waking).
 
 ## v4.6.0 — 2026-12-23

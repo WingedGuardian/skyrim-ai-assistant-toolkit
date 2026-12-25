@@ -536,8 +536,9 @@ so delete old files whenever you like. Codex has the ledger, but no first-prompt
 
 Claude Code and Codex sessions on the same computer can send each other short messages through the `agent-mailbox`
 MCP server that setup adds: "message the Codex session that the build passed". A session with unread mail is told so
-and reads it. A message is information from another agent, never your approval for anything. Details, limits and
-removal: [docs/agent-mailbox.md](docs/agent-mailbox.md).
+and reads it, and an idle session is woken for it (`python tools/agent-mailbox.py wake off` switches that off). A
+message is information from another agent, never your approval for anything. Details, limits and removal:
+[docs/agent-mailbox.md](docs/agent-mailbox.md).
 
 ## Using with Codex
 

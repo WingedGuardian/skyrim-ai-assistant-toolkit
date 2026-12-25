@@ -68,6 +68,7 @@ CORE_REQUIRED = (
     "tools/hook-canary.sh",
     "tools/kb-guard.sh",
     "tools/session-charter.sh",
+    "tools/mailbox-wake.sh",
     "tools/modding_harness/charter.py",
     "tools/modding_harness/ledger.py",
     "tools/modding_harness/find_session.py",

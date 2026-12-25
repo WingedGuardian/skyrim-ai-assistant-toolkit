@@ -112,6 +112,23 @@ class Registration(unittest.TestCase):
         self.assertEqual(self.run_tool("remove", "--hosts", "claude"), 1)
         self.assertFalse((self.tool.STATE / "REMOVED-claude").exists())
 
+    def test_wake_off_and_on_switch_waking_for_the_whole_computer(self):
+        from modding_harness import mailbox
+        store = Path(os.environ["MODDING_HARNESS_MAILBOX_DIR"])
+        self.assertEqual(self.run_tool("wake", "off"), 0)
+        self.assertIn("waking idle sessions: off", self.out)
+        self.assertFalse(mailbox.wake_enabled({}, store))
+        self.assertEqual(self.run_tool("wake", "status"), 0)
+        self.assertIn("off", self.out)
+        self.assertEqual(self.run_tool("wake", "on"), 0)
+        self.assertIn("waking idle sessions: on", self.out)
+        self.assertTrue(mailbox.wake_enabled({}, store))
+
+    def test_wake_without_a_state_is_a_usage_error(self):
+        with self.assertRaises(SystemExit) as raised, contextlib.redirect_stderr(io.StringIO()):
+            self.run_tool("wake")
+        self.assertEqual(raised.exception.code, 2)
+
     def test_the_real_server_command_runs_the_vendored_core_with_the_hooks_interpreter(self):
         tool = load(ROOT)
         command, args = tool.server(ROOT)

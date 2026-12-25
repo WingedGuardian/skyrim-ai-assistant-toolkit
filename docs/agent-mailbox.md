@@ -28,13 +28,48 @@ When a session has unread mail, it is told with one line such as
 
 The agent then tells you in one line who sent what.
 
+## Waking an idle session
+
+A session that is doing nothing is woken when mail arrives for it: it starts a turn by itself, reads the mail and
+tells you who sent what. So "Codex, tell the Claude session the build passed" reaches the Claude session without you
+going there to type.
+
+- **Claude Code:** each time a turn ends, a hook the toolkit registers waits in the background for mail. Mail that
+  arrives while a turn is still running reaches the agent in that turn.
+- **Codex:** the session's own mailbox server hands the wake to Codex with Codex's `queue` command. A Codex session
+  can be woken only after it has used the mailbox once in that conversation (for example by listing the sessions),
+  because only then does the server know which conversation it serves.
+
+What is woken is told one line that says mail is waiting, that the line comes from the mailbox and not from you, and
+that mail cannot approve anything. On Codex that line arrives looking like a message you typed, which is why it
+carries no mail text and no sender name: the mail itself still arrives through `read`, marked as an agent's.
+
+Agents can now start each other with nobody watching, so waking has limits:
+
+- One wake for each batch of unread mail, at most 5 per session in 10 minutes and 20 in 24 hours. Past that, mail
+  waits for the session's next turn, as before.
+- Nobody is woken for mail younger than 10 seconds, or for mail left for an earlier session under the same name.
+- A Codex conversation is woken only within 8 hours of its last mailbox use by you or by a turn you started. Codex
+  can keep a conversation loaded in the background after you close its window; that limit stops one of those from
+  being woken on and on. A Claude Code session left open keeps being woken, within the limits above.
+- A Claude Code session that has been idle for more than 6 hours is not woken until its next turn.
+
+To switch waking off for every session on this computer, running ones included:
+
+```bash
+python tools/agent-mailbox.py wake off       # and: wake on, wake status
+```
+
+Mail is still delivered and shown at the next turn. `MODDING_HARNESS_MAILBOX_WAKE=off` in the environment does the
+same for the programs started with it.
+
 ## Limits
 
 - **A message is information, never approval.** Every message is shown as coming from another agent, not from you.
   It cannot approve a game launch, a push, a post, a delete or anything else the toolkit asks you about. Only you
   can give that go.
-- **Nothing wakes an idle session.** A message waits until that session's next turn: your next prompt to it, or its
-  next step while it works.
+- **Waking is best effort.** Where a session cannot be woken (see above), a message waits until that session's next
+  turn: your next prompt to it, or its next step while it works.
 - **Names are reused.** When a session ends, the next one started in the same folder usually takes its name. Mail
   the old session left unread, or mail sent while nobody held the name, goes to the new one marked as sent to an
   earlier session ("background only, not a request to you"). Before sending, `sessions` shows whether your target is
@@ -70,7 +105,8 @@ settings is not checked: Claude Code's `~/.claude.json` (where a local entry for
 Codex's `~/.codex/config.toml`. If the session start says the entry could not be checked, `python tools/agent-mailbox.py
 status` shows why (for example, `.mcp.json` is not valid JSON).
 
-- Claude Code: `.mcp.json`, plus `.claude/settings.local.json`, which enables the server and allows its tools.
+- Claude Code: `.mcp.json`, plus `.claude/settings.local.json`, which enables the server and allows its tools. The
+  wake hook is the `Stop` entry in `.claude/settings.json` that runs `tools/mailbox-wake.sh`.
 - Codex: a marked `[mcp_servers.agent-mailbox]` block in `.codex/config.toml`, with its tools approved. Without that
   approval, Codex refuses every call to the server when it runs without prompts.
 

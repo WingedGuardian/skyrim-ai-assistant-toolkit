@@ -117,7 +117,8 @@ def install_kind(rel: List[str]) -> str:
     if rel in ([".claude", "backups", ".save-sentinel.json"], [".claude", "backups", ".save-sentinel.json.seen"],
                [".modding-agent-harness", "save-lock-folders.json"], [".modding-agent-harness", "save-lock-exempt.json"]):
         return GUARD
-    if rel in (["tools", "session-charter.sh"], ["tools", "kb-guard.sh"]):   # registered hooks, outside .claude/hooks
+    if rel in (["tools", "session-charter.sh"], ["tools", "kb-guard.sh"],
+               ["tools", "mailbox-wake.sh"]):                                # registered hooks, outside .claude/hooks
         return GUARD
     # agent-mailbox.py decides which program setup registers with the hosts' approvals (Claude Code by name, Codex
     # auto-approve): an edit there would reach the hosts at the next setup or update (4.7 review I1).
