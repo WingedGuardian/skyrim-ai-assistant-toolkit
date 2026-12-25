@@ -34,8 +34,9 @@ A session that is doing nothing is woken when mail arrives for it: it starts a t
 tells you who sent what. So "Codex, tell the Claude session the build passed" reaches the Claude session without you
 going there to type.
 
-- **Claude Code:** each time a turn ends, a hook the toolkit registers waits in the background for mail. Mail that
-  arrives while a turn is still running reaches the agent in that turn.
+- **Claude Code:** each time a turn ends, a hook the toolkit registers waits in the background for mail. It needs
+  Claude Code 2.1.358 or newer and a session you are at: a `claude -p` run is never waited in, because it would not
+  exit until the wait ended. Mail that arrives while a later turn is running reaches the agent in that turn.
 - **Codex:** the session's own mailbox server hands the wake to Codex with Codex's `queue` command. A Codex session
   can be woken only after it has used the mailbox once in that conversation (for example by listing the sessions),
   because only then does the server know which conversation it serves.
@@ -44,15 +45,17 @@ What is woken is told one line that says mail is waiting, that the line comes fr
 that mail cannot approve anything. On Codex that line arrives looking like a message you typed, which is why it
 carries no mail text and no sender name: the mail itself still arrives through `read`, marked as an agent's.
 
-Agents can now start each other with nobody watching, so waking has limits:
+A wake is an ordinary turn: it uses your plan like any other, and it runs with the permissions that session
+already has. Agents can now start each other with nobody watching, so waking has limits:
 
-- One wake for each batch of unread mail, at most 5 per session in 10 minutes and 20 in 24 hours. Past that, mail
-  waits for the session's next turn, as before.
+- One wake for all the mail that is unread at that moment, at most 5 wakes per session in 10 minutes and 20 in 24
+  hours. Past that, mail waits for the session's next turn, as before.
 - Nobody is woken for mail younger than 10 seconds, or for mail left for an earlier session under the same name.
 - A Codex conversation is woken only within 8 hours of its last mailbox use by you or by a turn you started. Codex
   can keep a conversation loaded in the background after you close its window; that limit stops one of those from
-  being woken on and on. A Claude Code session left open keeps being woken, within the limits above.
-- A Claude Code session that has been idle for more than 6 hours is not woken until its next turn.
+  being woken on and on.
+- A Claude Code session left open is woken for 6 hours after each turn, within the limits above; after 6 idle
+  hours it is not woken until its next turn.
 
 To switch waking off for every session on this computer, running ones included:
 
@@ -61,7 +64,9 @@ python tools/agent-mailbox.py wake off       # and: wake on, wake status
 ```
 
 Mail is still delivered and shown at the next turn. `MODDING_HARNESS_MAILBOX_WAKE=off` in the environment does the
-same for the programs started with it.
+same for the programs started with it. Switching waking back on is yours to do: `wake on` works only when you run
+it in your own terminal, not from an agent's shell, and a Claude Code session then gets its waiter back at its next
+turn end.
 
 ## Limits
 

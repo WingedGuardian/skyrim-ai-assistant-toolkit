@@ -120,6 +120,10 @@ class Registration(unittest.TestCase):
         self.assertFalse(mailbox.wake_enabled({}, store))
         self.assertEqual(self.run_tool("wake", "status"), 0)
         self.assertIn("off", self.out)
+        self.assertEqual(self.run_tool("wake", "on"), 1)             # no terminal here: an agent's shell
+        self.assertIn("the user's to run", self.out)
+        self.assertFalse(mailbox.wake_enabled({}, store))
+        self.tool.at_a_terminal = lambda: True                       # the user, in their own terminal
         self.assertEqual(self.run_tool("wake", "on"), 0)
         self.assertIn("waking idle sessions: on", self.out)
         self.assertTrue(mailbox.wake_enabled({}, store))

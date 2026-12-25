@@ -24,6 +24,8 @@ only where Codex's toolkit hooks are configured.
 `wake off` stops the mailbox from starting a turn in an idle session when mail arrives (docs/agent-mailbox.md). It
 writes a switch into the mailbox's own folder, so it reaches every session on this computer within seconds, Codex
 sessions that are already running included; `wake on` removes it. Mail is still delivered and shown either way.
+`wake on` works only from a terminal: switching it off is the user's decision, and an agent's shell (which has no
+terminal) must not be able to undo it, whatever a message asks.
 
 Exit: 0 done (or nothing to do), 1 refused, 2 bad arguments.
 """
@@ -66,6 +68,14 @@ def server(root: Path = None, python: str = None):
             ["-B", script, "serve", "--label", LABEL, "--project", root.as_posix()])
 
 
+def at_a_terminal() -> bool:
+    """True when a person is typing this: an agent's shell tool gives the command no terminal."""
+    try:
+        return sys.stdin.isatty() and sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        return False
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("command", choices=("setup", "status", "remove", "wake"))
@@ -77,6 +87,9 @@ def main(argv=None) -> int:
     if (args.command == "wake") != (args.state is not None):
         parser.error("`wake` takes on, off or status; the other commands take no state")
     if args.command == "wake":
+        if args.state == "on" and not at_a_terminal():
+            print("waking was not switched on: `wake on` is the user's to run, in their own terminal")
+            return 1
         if args.state != "status":
             try:
                 mailbox.set_wake(args.state == "on")

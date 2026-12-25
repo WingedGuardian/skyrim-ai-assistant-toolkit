@@ -97,7 +97,7 @@ def _claude_definition_timeouts() -> dict:
     for groups in d["hooks"].values():
         for g in groups:
             for h in g["hooks"]:
-                if h["command"].endswith(('/tools/session-charter.sh"', '/tools/mailbox-wake.sh"')):
+                if '/tools/session-charter.sh"' in h["command"] or '/tools/mailbox-wake.sh"' in h["command"]:
                     continue    # not guard wrappers: no deadline chain (tests/test_session_charter.py, test_mailbox_wake.py)
                 m = re.search(r"\.claude/hooks/([\w-]+\.sh)", h["command"])
                 out[m.group(1)] = h["timeout"]
