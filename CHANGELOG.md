@@ -7,7 +7,7 @@
   told: Claude Code with its next prompt, Codex with its next allowed tool call. No new Codex hook needs approving.
   A message is shown as coming from another agent and never counts as your approval. `python tools/agent-mailbox.py
   remove` takes the server out, and later setup runs leave it out. See `docs/agent-mailbox.md`.
-- Shared preservation core pinned to 8c46fee (adds the agent mailbox, its MCP server and its registration).
+- Shared preservation core pinned to 73e0231 (adds the agent mailbox, its MCP server, its registration and waking).
 
 ## v4.6.0 — 2026-12-23
 
