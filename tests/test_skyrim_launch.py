@@ -28,8 +28,13 @@ class FakeQueue:
         self.restored = restored
         self.parent = parent                # the pid of a live parent process that holds the turn, if one does
 
+    PARENT_TURN = False
+
     def parent_owned_turn(self, owner):
         return self.parent
+
+    def leave_parent_turn(self, owner):
+        self.calls.append("leave")
 
     def refuse_foreign_claims(self, owner):
         self.calls.append("foreign")
@@ -40,7 +45,7 @@ class FakeQueue:
 
     def claim_live_test(self, owner):
         self.calls.append("claim")
-        return owner
+        return None if self.PARENT_TURN else owner     # under a parent's turn nothing is claimed for this run
 
     def touch_claim(self, owner):
         pass
@@ -85,9 +90,9 @@ def wire(sl, monkeypatch, root, queue, games, restored=True, running=()):
     return started, popen
 
 
-def call(sl, queue, popen, hold=False, vanilla=False, files=(), game_files=(), queued=True):
+def call(sl, queue, popen, hold=False, vanilla=False, files=(), game_files=(), queued=True, parent_turn=False):
     return sl.run("tester", list(files), list(game_files), None, "test", 5, hold, vanilla, vr=queue, popen=popen,
-                  sleep=lambda s: None, now=lambda: 1000.0, queue=queued)
+                  sleep=lambda s: None, now=lambda: 1000.0, queue=queued, parent_turn=parent_turn)
 
 
 def test_a_vr_install_is_sent_to_vr_headless(sl, tmp_path, monkeypatch):
@@ -193,8 +198,8 @@ def test_a_turn_held_by_a_live_parent_process_is_left_to_it(sl, tmp_path, monkey
     root = game(tmp_path, "SkyrimSE.exe")
     _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")], restored=False)     # the parent has not restored yet
     monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: True)
-    assert call(sl, queue, popen, queued=False) == 0
-    assert "restore" not in queue.calls and "release" not in queue.calls
+    assert call(sl, queue, popen, queued=False, parent_turn=True) == 0
+    assert not {"restore", "release", "release-live"} & set(queue.calls) and queue.calls[-1] == "leave"
     captured = capsys.readouterr()
     assert "KEPT" not in captured.err and "WARNING" not in captured.err
     left = json.loads(captured.out.strip().splitlines()[-1])["turn_left_to_parent"]
@@ -207,8 +212,31 @@ def test_a_game_still_running_keeps_the_turn_even_under_a_parents_turn(sl, tmp_p
     _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")])
     monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: True)
     monkeypatch.setattr(sl, "game_still_running", lambda: True)
-    assert call(sl, queue, popen, queued=False) == 3
-    assert "KEPT" in capsys.readouterr().err
+    assert call(sl, queue, popen, queued=False, parent_turn=True) == 3
+    assert "KEPT" in capsys.readouterr().err and "leave" in queue.calls
+
+
+def test_a_parents_turn_is_not_left_to_it_unless_the_parent_asked(sl, tmp_path, monkeypatch):
+    queue = FakeQueue(parent=4242)
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")])
+    monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: True)
+    assert call(sl, queue, popen, queued=False) == 0
+    assert queue.calls[-3:] == ["restore", "release", "release-live"] and "leave" not in queue.calls
+
+
+def test_a_run_whose_parent_is_gone_restores_and_releases_itself(sl, tmp_path, monkeypatch):
+    queue = FakeQueue(parent=None)
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")])
+    monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: True)
+    assert call(sl, queue, popen, queued=False, parent_turn=True) == 0
+    assert queue.calls[-4:] == ["leave", "restore", "release", "release-live"]
+
+
+def test_parent_turn_does_not_go_with_queue(sl, capsys):
+    assert sl.main(["run", "--owner", "tester", "--queue", "--parent-turn"]) == 2
+    assert "--parent-turn" in capsys.readouterr().err
 
 
 def test_a_run_without_queue_and_without_a_held_turn_refuses(sl, tmp_path, monkeypatch):

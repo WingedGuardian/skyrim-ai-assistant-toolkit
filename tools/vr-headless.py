@@ -35,9 +35,11 @@ are kept), before the turn is released. `--game-file PATH` lists a file the game
 (SkyrimNet settings, not saves): it is reset to its original after exit, the live copy kept in the journal.
 The held turn is bound to the process that exited, so after 30 quiet minutes another session may release it, unless
 it listed files: then it waits until `python tools/shared_claims.py restore --owner NAME` has run.
-A runner that takes the turn with its own process and starts `run --owner NAME` as its child keeps the turn: the run
-does not take it over, and afterwards it leaves the listed files and the slots to that runner (it prints
-`turn_left_to_parent`), which restores and releases once this process has exited. Its exit code is then the game's.
+A runner that takes the turn with its own process may start `run --owner NAME --parent-turn` as its child and keep
+the turn: the run does not take it over, is recorded on it (one such run at a time), and afterwards leaves the listed
+files and the slots to that runner (it prints `turn_left_to_parent`), which restores and releases once this process
+has exited. The run's exit code is then the game's. Without `--parent-turn` such a run is refused, as before. If the
+run reports that its own restoration did not finish (exit 3, "claims are KEPT"), the runner must not release.
 While waiting, X4 and flat Skyrim count as running games (shared_claims.running_games); a run without `--queue` checks
 only for Skyrim VR and SteamVR. Managed tests need a verified turn in the pinned launch queue. They record
 activity at startup and again at game exit. When restoration remains unresolved, the run keeps its claims.
@@ -1493,6 +1495,7 @@ def refuse_reused_db_session(st) -> None:
 
 
 CLAIM_OWNER = None   # `--owner NAME`: the shared-claims owner this run works under (tools/shared_claims.py)
+PARENT_TURN = False  # `run --parent-turn`: the process that started this run holds the turn and keeps it (issue #95)
 
 
 def pinned_ledger():
@@ -1573,15 +1576,29 @@ def claim_live_test(owner):
     name = owner or "vr-headless"
     slot = shared_claims.SLOTS[1]
     try:
-        if shared_claims.Ledger(ledger).value.get(slot) == name:
-            if parent_owned_turn(name, ledger) is not None:
-                # A runner that took the turn itself started this run as its child (issue #95): the turn stays bound
-                # to that runner, which is alive for as long as this run lasts.
-                touch_claim(name)
-                return None
+        held = shared_claims.Ledger(ledger).value.get(slot) == name
+        if PARENT_TURN:
+            # A runner that took the turn itself started this run as its child and asked for this (issue #95): the
+            # turn stays bound to that runner, and this run is recorded on it so that a second one cannot start.
+            parent = parent_owned_turn(name, ledger) if held else None
+            if parent is None:
+                raise Refused("--parent-turn: no running process that started this run holds {}'s queued turn"
+                              .format(name))
+            shared_claims.join_parent_turn(name, os.getpid(), parent, path=str(ledger))
+            touch_claim(name)
+            return None
+        if held:
             # The run reconfirmed after `--hold`: take the turn over from the waiting process that exited, so the turn
             # reads as live while this run lasts (4.5.0 re-review N2).
-            shared_claims.rebind_turn(name, os.getpid(), path=str(ledger))
+            try:
+                shared_claims.rebind_turn(name, os.getpid(), path=str(ledger))
+            except shared_claims.Refused as e:
+                if parent_owned_turn(name, ledger) is None:
+                    raise
+                # Never by itself: a turn recorded under a long-lived host process must not let every later run from
+                # that host through, with nobody left to restore.
+                raise Refused("cannot claim the live-test slot: {}. If that process started this run and restores "
+                              "and releases the turn itself afterwards, add --parent-turn".format(e))
             touch_claim(name)
             return None
         shared_claims.claim(slot, name, "vr-headless run", pid=os.getpid(), also_free=shared_claims.SLOTS,
@@ -1624,6 +1641,9 @@ def keep_claims_for_restore(owner) -> None:
           "half-restored install. Finish with `python tools/vr-headless.py off` (or `stop`), then release each slot it holds with "
           "`python tools/shared_claims.py release SLOT --owner {}`".format(owner or "this run", owner or "NAME"),
           file=sys.stderr)
+    if PARENT_TURN:
+        print("WARNING: this run was started under its parent's turn: that parent must NOT release the turn until "
+              "`off` has finished, whatever it does with its own listed files", file=sys.stderr)
 
 
 def release_live_test(name) -> None:
@@ -1772,18 +1792,32 @@ def parent_owned_turn(owner, ledger=None):
         return None
 
 
+def leave_parent_turn(owner) -> None:
+    """End of a `--parent-turn` run: take this run's record off the parent's turn. A failure only says so: the
+    record lapses with this process."""
+    import shared_claims
+    try:
+        shared_claims.leave_parent_turn(owner, os.getpid(), path=str(shared_claims.write_ledger_path()))
+    except (Refused, shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
+        print("note: this run's record was not taken off {}'s turn ({}); it lapses when this process exits".format(
+            owner, e), file=sys.stderr)
+
+
 def finish_turn(owner) -> bool:
     """After a run: put back the files the turn listed, then release the slots it claimed. False when the listed
-    files were not restored: the run is then not a success, whatever the game did (4.5.0 review F4). A turn held by
-    a live parent process is left to it, and says so: its restore and release are not this run's to attempt, so
-    their refusal is not this run's failure."""
-    parent = parent_owned_turn(owner)
-    if parent is not None:
-        print(json.dumps({"turn_left_to_parent": {
-            "owner": owner, "pid": parent,
-            "note": "the turn's listed files and slots are left to process {}, which holds the turn".format(parent)}}),
-            flush=True)
-        return True
+    files were not restored: the run is then not a success, whatever the game did (4.5.0 review F4). Under
+    `--parent-turn` the turn is left to the live parent process that holds it, and says so: its restore and release
+    are not this run's to attempt, so their refusal is not this run's failure. A parent that is gone leaves them to
+    this run after all, since nobody else will."""
+    if PARENT_TURN and owner:
+        parent = parent_owned_turn(owner)
+        leave_parent_turn(owner)
+        if parent is not None:
+            print(json.dumps({"turn_left_to_parent": {
+                "owner": owner, "pid": parent, "note": "the turn's listed files and slots are left to process {}, "
+                "which holds the turn; it restores and releases after this process has exited".format(parent)}}),
+                flush=True)
+            return True
     restored = restore_test_files(owner)
     release_queued_claims(owner)
     return restored
@@ -2293,6 +2327,15 @@ def main(argv) -> int:
                 raise Refused("--owner needs a name")
             CLAIM_OWNER = args[i + 1]
             args = args[:i] + args[i + 2:]
+        global PARENT_TURN
+        PARENT_TURN = args[0] == "run" and "--parent-turn" in args
+        if PARENT_TURN:
+            if "--queue" in args or "--hold" in args:
+                raise Refused("--parent-turn is for a run under a turn its parent process already holds; it does not "
+                              "go with --queue or --hold")
+            if not CLAIM_OWNER:
+                raise Refused("--parent-turn needs --owner NAME")
+            args = [a for a in args if a != "--parent-turn"]
         if args == ["status"]:
             return cmd_status()
         if args[0] == "on" and set(args[1:]) <= {"--force", "--park"} and len(set(args[1:])) == len(args[1:]):

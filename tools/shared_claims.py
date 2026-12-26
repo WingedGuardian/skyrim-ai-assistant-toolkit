@@ -278,12 +278,66 @@ def turn_parent(owner, path=None, alive=process_alive, pid=None, ancestors=ances
     for slot in SLOTS:
         details = ledger.details(slot) or {}
         held = details.get("pid")
-        if ledger.value.get(slot) == owner and held is not None and int(held) != pid:
-            if alive(int(held), str(details.get("pid_start") or "")):
-                holders.add(int(held))
+        if (ledger.value.get(slot) == owner and _queued_turn(details) and held is not None and int(held) != pid
+                and alive(int(held), str(details.get("pid_start") or ""))):
+            holders.add(int(held))
     if not holders:
         return None
     return next((ancestor for ancestor in ancestors(pid) if ancestor in holders), None)
+
+
+def _queued_turn(details) -> bool:
+    """True for a slot row written by a queue turn (not a claim made by hand)."""
+    return bool(details) and details.get("kind") == "process" and str(details.get("reason", "")).startswith(
+        "queued launch:")
+
+
+def join_parent_turn(owner, pid, parent, path=None, now=None, alive=process_alive) -> list:
+    """Record that process PID runs under OWNER's queued turn, which its parent process PARENT holds and keeps
+    (issue #95). One run at a time: refused while another recorded run is alive, since two children of one parent
+    would otherwise both prepare and launch. While the recorded run lives nobody restores the turn's files, the
+    parent included, so a parent that died does not leave a running test unprotected. Returns the slots."""
+    ledger_file = Path(path) if path else _queue_ledger()
+    now = now or now_utc()
+    start = process_start(pid)
+    if start is None:
+        raise Refused("the process {} is not running".format(pid))
+    with _Lock(lock_path(ledger_file)):
+        ledger = Ledger(ledger_file)
+        rows = [(slot, ledger.details(slot)) for slot in SLOTS if ledger.value.get(slot) == owner]
+        rows = [(slot, d) for slot, d in rows if _queued_turn(d) and int(d.get("pid") or 0) == int(parent)]
+        if not rows:
+            raise Refused("{!r}'s turn is not held by process {}".format(owner, parent))
+        for slot, details in rows:
+            run = details.get("child_run") or {}
+            if run.get("pid") is not None and int(run["pid"]) != int(pid) and alive(
+                    int(run["pid"]), str(run.get("pid_start") or "")):
+                raise Refused("{!r}'s turn already has a run in progress (process {}); one run at a time".format(
+                    owner, run["pid"]))
+        for slot, details in rows:
+            details["child_run"] = {"pid": int(pid), "pid_start": start}
+            details["last_activity"] = stamp(now)
+        ledger.save(now)
+        _log(ledger_file, {"at": stamp(now), "event": "join-parent-turn", "owner": owner, "pid": pid,
+                           "parent": parent, "slots": [slot for slot, _ in rows]})
+    return [slot for slot, _ in rows]
+
+
+def leave_parent_turn(owner, pid, path=None, now=None) -> list:
+    """Take process PID's run record off OWNER's turn (the end of a run that joined it). Another run's record stays."""
+    ledger_file = Path(path) if path else _queue_ledger()
+    now = now or now_utc()
+    with _Lock(lock_path(ledger_file)):
+        ledger = Ledger(ledger_file)
+        rows = [slot for slot in SLOTS if ledger.value.get(slot) == owner
+                and int(((ledger.details(slot) or {}).get("child_run") or {}).get("pid") or 0) == int(pid)]
+        for slot in rows:
+            del ledger.details(slot)["child_run"]
+        if rows:
+            ledger.save(now)
+            _log(ledger_file, {"at": stamp(now), "event": "leave-parent-turn", "owner": owner, "pid": pid,
+                               "slots": rows})
+    return rows
 
 
 def running_games() -> list:
@@ -1220,13 +1274,18 @@ def seal(owner, path=None) -> list:
 
 
 def _holder_running(owner, path, alive, caller):
-    """The pid of a live process (not CALLER) holding OWNER's turn, else None. Unknown propagates: never 'dead'."""
+    """The pid of a live process (not CALLER) holding OWNER's turn or running under it, else None. Unknown
+    propagates: never 'dead'."""
     ledger = Ledger(Path(path) if path else _queue_ledger())
     for slot in SLOTS:
         details = ledger.details(slot) or {}
         pid = details.get("pid")
-        if ledger.value.get(slot) == owner and pid is not None and int(pid) != caller:
-            if alive(int(pid), str(details.get("pid_start") or "")):
+        if ledger.value.get(slot) != owner:
+            continue
+        # The run that joined a parent's turn comes first: it is the test, whether or not the parent still lives.
+        for row in (details.get("child_run") or {}, details):
+            pid = row.get("pid")
+            if pid is not None and int(pid) != caller and alive(int(pid), str(row.get("pid_start") or "")):
                 return int(pid)
     return None
 

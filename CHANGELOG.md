@@ -16,13 +16,14 @@
   is refused and names `ListAgents` and `SendMessage`, which reach an idle session at once; nothing is stored. A
   session those tools cannot reach is sent to with `native_unavailable` set to true. A delivered message is
   reported as sent, not as read.
-- **A launcher started by the program that holds the turn no longer reports a cleanup failure (#95).** A test
-  runner can take a queue turn with its own process and start `vr-headless.py run --owner NAME` (or
-  `skyrim-launch.py run`) as a child. The child used to refuse to start, saying the turn was held by a running
-  process, and printed two warnings about files and slots that were the runner's to handle. It now runs under the
-  runner's turn, leaves the listed files and the slots to it, says so (`turn_left_to_parent`), and exits with the
-  game's own result. A turn held by an unrelated running process is still refused, and a launcher that owns its turn
-  still reports a restore that failed.
+- **A test runner can keep its queue turn and start the launcher as a child (#95).** A runner that takes a queue
+  turn with its own process and then starts `vr-headless.py run --owner NAME` (or `skyrim-launch.py run`) was
+  refused at start, because the turn was held by a running process, with two warnings about files and slots that
+  were the runner's to handle. The runner now adds `--parent-turn`: the run goes ahead under the runner's turn,
+  leaves the listed files and the slots to it, says so (`turn_left_to_parent`) and exits with the game's own result.
+  One such run at a time, and nobody restores the turn's files while that run is alive. Without `--parent-turn` the
+  refusal stands and now names the option. If the run says its own restoration did not finish, the runner must not
+  release.
 - Shared preservation core pinned to f364a43 (adds the agent mailbox, its MCP server, its registration and waking).
 
 ## v4.6.0 — 2026-12-23

@@ -680,6 +680,9 @@ sys.path.insert(0, sys.argv[1])
 spec = importlib.util.spec_from_file_location("vrh_child", sys.argv[1] + "/vr-headless.py")
 vrh = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(vrh)
+import shared_claims
+shared_claims.running_games = lambda: []      # no game runs in this test: a refusal below is about the turn's holder
+vrh.PARENT_TURN = "--parent-turn" in sys.argv
 out, err = io.StringIO(), io.StringIO()
 result = {}
 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -693,9 +696,10 @@ print(json.dumps(result))
 """
 
 
-def _launcher_child():
+def _launcher_child(*flags):
     import subprocess
-    done = subprocess.run([sys.executable, "-B", "-c", CHILD, str(TOOLS)], capture_output=True, text=True, timeout=120)
+    done = subprocess.run([sys.executable, "-B", "-c", CHILD, str(TOOLS)] + list(flags), capture_output=True,
+                          text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
 
@@ -758,13 +762,14 @@ def test_the_launcher_under_a_parents_turn_leaves_the_files_and_the_slots_to_the
     """Issue #95: the parent restores its declared files and releases its slots after the child has exited. The child
     must not report a cleanup failure for work that is not its own."""
     config = _parent_turn(L, tmp_path)
-    child = _launcher_child()
+    child = _launcher_child("--parent-turn")
     assert "refused" not in child, child                 # it runs under the parent's turn; nothing is taken over
     assert child["claimed"] is None
     assert child["finished"] is True
     assert "WARNING" not in child["err"], child["err"]
     assert str(ME) in child["out"] and "left to" in child["out"]
     assert _held_by(L) == {slot: ("t", ME) for slot in sc.SLOTS}             # still the parent's turn
+    assert all("child_run" not in sc.Ledger(L).details(slot) for slot in sc.SLOTS)     # the run has left the turn
     assert config.read_bytes() == b"a: TEST\n"                                # not restored by the child
     sc.restore("t", games=none)                                               # the parent finishes its own turn
     assert config.read_bytes() == b"a: 1\n"
@@ -779,14 +784,106 @@ def test_the_launcher_does_not_run_under_a_turn_held_by_an_unrelated_running_pro
     try:
         config = _parent_turn(L, tmp_path, pid=other.pid, start=sc.process_start(other.pid))
         child = _launcher_child()
-        assert "held by the running process" in child["refused"]
+        assert "held by the running process" in child["refused"] and "--parent-turn" not in child["refused"]
         assert child["finished"] is False
-        assert "were not restored" in child["err"]
+        assert "still running (process {})".format(other.pid) in child["err"]
         assert _held_by(L) == {slot: ("t", other.pid) for slot in sc.SLOTS}
         assert config.read_bytes() == b"a: TEST\n"
     finally:
         other.kill()
         other.wait()
+
+
+def test_without_being_asked_the_launcher_does_not_run_under_its_parents_turn(L, tmp_path):
+    """The hand-over is the parent's to ask for (`--parent-turn`): a turn recorded under a long-lived host process
+    must not let every later run from that host through, with nobody left to restore."""
+    config = _parent_turn(L, tmp_path)
+    child = _launcher_child()
+    assert "held by the running process {}".format(ME) in child["refused"]
+    assert "--parent-turn" in child["refused"]                                # the refusal names the way to ask
+    assert child["finished"] is False and "still running (process {})".format(ME) in child["err"]
+    assert config.read_bytes() == b"a: TEST\n" and _held_by(L) == {slot: ("t", ME) for slot in sc.SLOTS}
+
+
+def test_parent_turn_is_refused_when_no_parent_of_the_run_holds_the_turn(L, tmp_path):
+    other = _sleeper()
+    try:
+        _parent_turn(L, tmp_path, pid=other.pid, start=sc.process_start(other.pid))
+        child = _launcher_child("--parent-turn")
+        assert "no running process that started this run holds" in child["refused"]
+        assert _held_by(L) == {slot: ("t", other.pid) for slot in sc.SLOTS}
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_parents_turn_carries_one_run_at_a_time(L, tmp_path):
+    """Two children of one parent must not both prepare and launch: the first run is recorded on the turn."""
+    first = _sleeper()
+    try:
+        _parent_turn(L, tmp_path)
+        assert sorted(sc.join_parent_turn("t", first.pid, ME)) == sorted(sc.SLOTS)
+        child = _launcher_child("--parent-turn")
+        assert "already has a run in progress (process {})".format(first.pid) in child["refused"]
+    finally:
+        first.kill()
+        first.wait()
+    assert "refused" not in _launcher_child("--parent-turn")                  # the first run ended: the next may join
+
+
+def test_joining_and_leaving_a_parents_turn(L, tmp_path):
+    _parent_turn(L, tmp_path, pid=4242, start="s")
+    alive = lambda pid, start: pid in (4242, ME)
+    with pytest.raises(sc.Refused, match="not held by process 9999"):
+        sc.join_parent_turn("t", ME, 9999, alive=alive)
+    assert sorted(sc.join_parent_turn("t", ME, 4242, alive=alive)) == sorted(sc.SLOTS)
+    assert all(sc.Ledger(L).details(slot)["child_run"]["pid"] == ME for slot in sc.SLOTS)
+    assert sorted(sc.join_parent_turn("t", ME, 4242, alive=alive)) == sorted(sc.SLOTS)      # the same run again
+    assert sc.leave_parent_turn("t", ME + 1) == []                             # another process's record stays
+    assert sorted(sc.leave_parent_turn("t", ME)) == sorted(sc.SLOTS)
+    assert all("child_run" not in sc.Ledger(L).details(slot) for slot in sc.SLOTS)
+    assert sc.leave_parent_turn("t", ME) == []
+
+
+def test_a_run_that_ended_without_leaving_does_not_block_the_next(L, tmp_path):
+    _parent_turn(L, tmp_path, pid=4242, start="s")
+    led = sc.Ledger(L)
+    for slot in sc.SLOTS:
+        led.details(slot)["child_run"] = {"pid": 5555, "pid_start": "gone"}
+    led.save(sc.now_utc())
+    assert sorted(sc.join_parent_turn("t", ME, 4242, alive=lambda pid, start: pid in (4242, ME))) == sorted(sc.SLOTS)
+
+
+def test_nobody_restores_a_turn_while_its_child_run_is_alive(L, tmp_path):
+    """The parent may have died: the run on its turn still counts as the turn's test."""
+    run = _sleeper()
+    try:
+        config = _parent_turn(L, tmp_path)
+        sc.join_parent_turn("t", run.pid, ME)
+        with pytest.raises(sc.Refused, match="still running .process {}.".format(run.pid)):
+            sc.restore("t", games=none)                                       # even the parent that holds the turn
+        with pytest.raises(sc.Refused, match="still running"):
+            sc.restore("t", games=none, caller=ME + 1, alive=lambda pid, start: pid == run.pid)   # parent gone
+        sc.restore("t", games=none, caller=run.pid, alive=lambda pid, start: pid == run.pid)      # the run itself
+        assert config.read_bytes() == b"a: 1\n"
+    finally:
+        run.kill()
+        run.wait()
+
+
+def test_only_a_queued_turn_has_a_parent(L):
+    child, started_by_me = ME + 1, lambda pid: [ME]        # a process this one started asks
+    sc.claim(sc.SLOTS[0], "t", "by hand", pid=ME)
+    assert sc.turn_parent("t", pid=child, ancestors=started_by_me) is None
+    sc.release(sc.SLOTS[0], "t")
+    sc.enqueue("t", "test", ME, "background", files=[])
+    sc.take_turn("t", games=none)
+    assert sc.turn_parent("t", pid=child, ancestors=started_by_me) == ME
+
+
+def test_a_parent_that_started_in_the_same_clock_tick_is_still_a_parent():
+    """Creation times are coarse (10 to 16 ms): a launcher shim and the interpreter it starts can share one."""
+    assert sc.ancestor_pids(10, parents={10: 20}, started={10: 1.0, 20: 1.0}.get) == [20]
 
 
 def test_a_launcher_that_owns_its_turn_still_restores_releases_and_reports_a_failed_restore(L, tmp_path, monkeypatch):
@@ -806,15 +903,30 @@ def test_a_launcher_that_owns_its_turn_still_restores_releases_and_reports_a_fai
     assert _held_by(L) == {slot: (None, None) for slot in sc.SLOTS}
 
 
-@pytest.mark.parametrize("parent,restored,expected", [(4242, False, 0), (None, False, 3), (None, True, 0)],
-                         ids=["parent-owned", "own-turn-restore-failed", "own-turn-restored"])
-def test_the_exit_code_is_the_games_unless_the_launchers_own_restore_failed(L, monkeypatch, parent, restored, expected):
+@pytest.mark.parametrize("flags,parent,restored,expected", [
+    (["--parent-turn"], 4242, False, 0), (["--parent-turn"], None, False, 3), ([], 4242, False, 3),
+    ([], None, False, 3), ([], None, True, 0)],
+    ids=["parent-owned", "parent-gone-restore-failed", "not-asked-restore-failed", "own-turn-restore-failed",
+         "own-turn-restored"])
+def test_the_exit_code_is_the_games_unless_a_restore_that_was_the_launchers_failed(L, monkeypatch, flags, parent,
+                                                                                  restored, expected):
     vrh = _vrh()
+    left = []
     monkeypatch.setattr(vrh, "cmd_run", lambda desktop, **_: 0)
     monkeypatch.setattr(sc, "turn_parent", lambda owner, **_: parent)
+    monkeypatch.setattr(sc, "leave_parent_turn", lambda owner, pid, **_: left.append(owner) or [])
     monkeypatch.setattr(vrh, "restore_test_files", lambda owner: restored)
     monkeypatch.setattr(vrh, "release_queued_claims", lambda owner: None)
-    assert vrh.main(["run", "--owner", "a", "--desktop", "background"]) == expected
+    assert vrh.main(["run", "--owner", "a", "--desktop", "background"] + flags) == expected
+    assert left == (["a"] if flags else [])                # a run under a parent's turn always leaves it
+
+
+def test_parent_turn_does_not_go_with_queue(L, capsys):
+    vrh = _vrh()
+    waited = []
+    vrh.wait_for_turn = lambda *a, **k: waited.append(a)          # the queue must not even be joined
+    assert vrh.main(["run", "--owner", "a", "--desktop", "background", "--queue", "--parent-turn"]) == 2
+    assert "it does not go with --queue" in capsys.readouterr().err and waited == []
 
 
 def test_restore_give_up_releases_a_file_that_keeps_failing(L, tmp_path, monkeypatch, capsys):

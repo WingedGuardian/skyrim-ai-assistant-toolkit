@@ -266,12 +266,14 @@ def holds_queued_turn(owner) -> bool:
 
 
 def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanilla, vr=None,
-        popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic, now=time.time, queue=True) -> int:
+        popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic, now=time.time, queue=True,
+        parent_turn=False) -> int:
     root = game_dir()
     program = pick_program(root, vanilla)
     refuse_running_game()
     refuse_without_steam(root)
     vr = vr or _vr()
+    vr.PARENT_TURN = bool(parent_turn)      # `--parent-turn`: claim_live_test joins the parent's turn (issue #95)
     if queue:
         vr.refuse_foreign_claims(owner)
         vr.wait_for_turn(owner, "current", reason, approved_at, timeout_min, files=files, game_files=game_files)
@@ -324,15 +326,17 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
         print(json.dumps({"exited": True}), flush=True)
     finally:
         clear_session()
+        if parent_turn:
+            vr.leave_parent_turn(owner)     # this run is over, whatever follows; a parent that is gone leaves the rest to us
         if started and game_still_running():
             # A game that came up late or was not followed: never restore or give the turn back under a running game.
             kept = True
             print("WARNING: a Skyrim process is still running, so {0}'s turn is KEPT and nothing was restored. Once "
                   "every game has closed: `python tools/shared_claims.py restore --owner {0}` (if files were listed), "
                   "then release each slot".format(owner), file=sys.stderr)
-        elif (parent := vr.parent_owned_turn(owner)) is not None:
-            # A runner that took the turn itself started this launcher as its child (issue #95): it restores the
-            # listed files and releases the slots after this process has exited, and nobody else may meanwhile.
+        elif parent_turn and (parent := vr.parent_owned_turn(owner)) is not None:
+            # A runner that took the turn itself started this launcher as its child and asked for this (issue #95):
+            # it restores the listed files and releases the slots after this process has exited.
             print(json.dumps({"turn_left_to_parent": {
                 "owner": owner, "pid": parent,
                 "note": "the turn's listed files and slots are left to process {}, which holds the turn".format(parent)}}),
@@ -374,8 +378,8 @@ def main(argv) -> int:
     try:
         while i < len(args):
             a = args[i]
-            if a in ("--queue", "--hold", "--vanilla"):
-                opts[a[2:]] = True
+            if a in ("--queue", "--hold", "--vanilla", "--parent-turn"):
+                opts[a[2:].replace("-", "_")] = True
                 i += 1
                 continue
             if a not in ("--owner", "--test-file", "--game-file", "--approved-at", "--reason", "--queue-timeout"):
@@ -400,13 +404,18 @@ def main(argv) -> int:
     if not opts["owner"]:
         print("skyrim-launch: a launch needs --owner NAME\n" + USAGE, file=sys.stderr)
         return 2
+    if opts.get("parent_turn") and opts["queue"]:
+        print("skyrim-launch: --parent-turn is for a run under a turn its parent process already holds; it does not go "
+              "with --queue\n" + USAGE, file=sys.stderr)
+        return 2
     if not opts["queue"] and (opts["hold"] or opts["files"] or opts["game_files"] or opts["approved_at"]):
         print("skyrim-launch: --hold, --test-file, --game-file and --approved-at go with --queue; a reconfirmed "
               "run after --hold uses only --owner (and --vanilla)\n" + USAGE, file=sys.stderr)
         return 2
     try:
         return run(opts["owner"], opts["files"], opts["game_files"], opts["approved_at"], opts["reason"],
-                   opts["timeout"], opts["hold"], opts["vanilla"], queue=opts["queue"])
+                   opts["timeout"], opts["hold"], opts["vanilla"], queue=opts["queue"],
+                   parent_turn=opts.get("parent_turn", False))
     except Refused as e:
         print("REFUSED: {}".format(e), file=sys.stderr)
         return 2
