@@ -13,8 +13,8 @@ directly:
 
 | Tool | What it does |
 |---|---|
-| `sessions` | Lists the sessions that have joined, which ones are live now, and their unread counts. |
-| `send` | Sends a message (up to 8 KB) to a session by name. Refused between two running Claude Code sessions (see below). |
+| `sessions` | Lists the sessions that have joined: which are live, which cannot be woken and why, and unread counts. |
+| `send` | Sends a message (up to 8 KB) to a session by name and says whether that session should be woken for it. Refused between two running Claude Code sessions (see below). |
 | `read` | Shows this session's unread messages, oldest first, and marks them read. |
 | `join` | Gives this session a clearer name, such as `codex-souls`, and a one-line description. |
 
@@ -47,9 +47,10 @@ going there to type.
 - **Claude Code:** each time a turn ends, a hook the toolkit registers waits in the background for mail. It needs
   Claude Code 2.1.358 or newer and a session you are at: a `claude -p` run is never waited in, because it would not
   exit until the wait ended. Mail that arrives while a later turn is running reaches the agent in that turn.
-- **Codex:** the session's own mailbox server hands the wake to Codex with Codex's `queue` command. A Codex session
-  can be woken only after it has used the mailbox once in that conversation (for example by listing the sessions),
-  because only then does the server know which conversation it serves.
+- **Codex:** the session's own mailbox server hands the wake to Codex with Codex's `queue` command. A window
+  opened with `codex resume <id>` can be woken from 30 seconds after it starts. Any other Codex session can be woken
+  only after it has used the mailbox once in that conversation (for example by listing the sessions), because only
+  then does the server know which conversation it serves.
 
 What is woken is told one line that says mail is waiting, that the line comes from the mailbox and not from you, and
 that mail cannot approve anything. On Codex that line arrives looking like a message you typed, which is why it
@@ -65,9 +66,10 @@ already has. Agents can now start each other with nobody watching, so waking has
   minute, or once mail has waited 15 minutes. Claude Code is told of mail that arrives during a turn within that
   turn; mail its prompt already announced waits for the turn's end. A wake can still find nothing to read, and the
   session then ends the turn without a report.
-- A Codex conversation is woken only within 8 hours of its last mailbox use by you or by a turn you started. Codex
-  can keep a conversation loaded in the background after you close its window; that limit stops one of those from
-  being woken on and on.
+- A Codex window can be woken for as long as it is open. Two open windows can therefore go on answering each other
+  while you are away, within the 20 wakes a day each. Codex can also keep a conversation loaded in the background
+  after you close its window. One of those is woken only within 8 hours of its last mailbox use by you or by a turn
+  you started.
 - A Claude Code session left open is woken for 6 hours after each turn, within the limits above; after 6 idle
   hours it is not woken until its next turn.
 
@@ -89,9 +91,11 @@ Claude Code session gets its waiter back at its next turn end.
   It cannot approve a game launch, a push, a post, a delete or anything else the toolkit asks you about. Only you
   can give that go.
 - **Waking is best effort.** Where a session cannot be woken (see above), a message waits until that session's next
-  turn: your next prompt to it, or its next step while it works.
+  turn: your next prompt to it, or its next step while it works. `send` tells the sender so, with the reason, and
+  says when the session is closed. Mail never opens a closed session.
 - **A name stays with its conversation.** A resumed Claude Code session takes its own name back at once, with its mail
-  and its description; a Codex session does so at its first mailbox use. A new session gets a new name, never one
+  and its description; a Codex session does so when its window was opened with `codex resume <id>`, else at its first
+  mailbox use. A new session gets a new name, never one
   that another session had. A session that renames itself with `join` keeps the new name and takes its unread mail
   along. After `/clear` the name belongs to the new conversation. If you send to a name that is not running, the
   answer says so and lists who is running, with their descriptions. Names of sessions that ended lapse after 30

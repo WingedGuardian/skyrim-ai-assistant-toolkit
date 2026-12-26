@@ -9,12 +9,15 @@
   remove` takes the server out, and later setup runs leave it out. See `docs/agent-mailbox.md`.
 - **Mail wakes an idle session.** A session that is doing nothing starts a turn when mail arrives for it, reads it and
   tells you who sent what. Claude Code is woken by a new turn-end hook (`tools/mailbox-wake.sh`); Codex by its own
-  mailbox server, once that conversation has used the mailbox. At most 5 wakes per session in 10 minutes and 20 a
+  mailbox server, from the start in a window opened with `codex resume <id>`, else once that conversation has used
+  the mailbox. At most 5 wakes per session in 10 minutes and 20 a
   day; `python tools/agent-mailbox.py wake off` switches waking off for every session on the PC. The update adds
   one hook entry to `.claude/settings.json`, so the guarded update asks before applying it, as for any hook change.
 - **Claude Code's own messaging comes before the mailbox.** `send` from one running Claude Code session to another
   is refused and names `ListAgents` and `SendMessage`, which reach an idle session at once; nothing is stored. A
-  session those tools cannot reach is sent to with `native_unavailable` set to true. A delivered message is
+  session those tools cannot reach is sent to with `native_unavailable` set to true.
+- **A sender is told what will happen to its message.** `send` and `sessions` say whether an idle session should be
+  woken, cannot be woken and why, or is closed, and how many of your messages it has not read. A delivered message is
   reported as sent, not as read.
 - **Sessions keep their mailbox names.** A resumed session gets its own name, mail and description back, and a name is
   never handed to a different session while its record is kept. `send` to a session that is not running says so and
@@ -36,7 +39,7 @@
   turn, are told it is not a queue wait, and are refused after five minutes with the file, its note and its age,
   instead of waiting out their timeout. Other games' launchers and a user's play session in the same queue do not
   get this check. Nothing in the toolkit clears a declared hold. Without the declaration file nothing changes.
-- Shared preservation core pinned to d62276b (adds the agent mailbox, its MCP server, its registration and waking).
+- Shared preservation core pinned to 2aa6842 (adds the agent mailbox, its MCP server, its registration and waking).
 
 ## v4.6.0 — 2026-12-23
 
