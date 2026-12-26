@@ -16,6 +16,9 @@
   is refused and names `ListAgents` and `SendMessage`, which reach an idle session at once; nothing is stored. A
   session those tools cannot reach is sent to with `native_unavailable` set to true. A delivered message is
   reported as sent, not as read.
+- **Sessions keep their mailbox names.** A resumed session gets its own name, mail and description back, and a name is
+  never handed to a different session while its record is kept. `send` to a session that is not running says so and
+  lists the ones that are. A session is not woken for mail it can already read in the turn it is working on.
 - **A test runner can keep its queue turn and start the launcher as a child (#95).** A runner that takes a queue
   turn with its own process and then starts `vr-headless.py run --owner NAME` (or `skyrim-launch.py run`) was
   refused at start, because the turn was held by a running process, with two warnings about files and slots that
@@ -33,7 +36,7 @@
   turn, are told it is not a queue wait, and are refused after five minutes with the file, its note and its age,
   instead of waiting out their timeout. Other games' launchers and a user's play session in the same queue do not
   get this check. Nothing in the toolkit clears a declared hold. Without the declaration file nothing changes.
-- Shared preservation core pinned to f364a43 (adds the agent mailbox, its MCP server, its registration and waking).
+- Shared preservation core pinned to d62276b (adds the agent mailbox, its MCP server, its registration and waking).
 
 ## v4.6.0 — 2026-12-23
 

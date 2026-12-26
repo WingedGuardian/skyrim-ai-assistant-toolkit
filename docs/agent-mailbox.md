@@ -61,6 +61,10 @@ already has. Agents can now start each other with nobody watching, so waking has
 - One wake for all the mail that is unread at that moment, at most 5 wakes per session in 10 minutes and 20 in 24
   hours. Past that, mail waits for the session's next turn, as before.
 - Nobody is woken for mail younger than 10 seconds, or for mail left for an earlier session under the same name.
+- A session that is working is not woken for mail it can read by itself. Codex is woken once it has been quiet for a
+  minute, or once mail has waited 15 minutes. Claude Code is told of mail that arrives during a turn within that
+  turn; mail its prompt already announced waits for the turn's end. A wake can still find nothing to read, and the
+  session then ends the turn without a report.
 - A Codex conversation is woken only within 8 hours of its last mailbox use by you or by a turn you started. Codex
   can keep a conversation loaded in the background after you close its window; that limit stops one of those from
   being woken on and on.
@@ -86,13 +90,13 @@ Claude Code session gets its waiter back at its next turn end.
   can give that go.
 - **Waking is best effort.** Where a session cannot be woken (see above), a message waits until that session's next
   turn: your next prompt to it, or its next step while it works.
-- **Names are reused.** When a session ends, the next one started in the same folder usually takes its name. Mail
-  the old session left unread, or mail sent while nobody held the name, goes to the new one marked as sent to an
-  earlier session ("background only, not a request to you"). Before sending, `sessions` shows whether your target is
-  running; give a long-lived session its own name with `join`. A resumed Claude Code conversation keeps its mail as its
-  own when it gets its old name back (if another session holds the name by then, that mail reads as earlier), and so
-  does one after `/clear`: mail sent before `/clear` reads as the cleared conversation's. Mail from a
-  session whose toolkit is not updated yet is shown unmarked.
+- **A name stays with its conversation.** A resumed Claude Code session takes its own name back at once, with its mail
+  and its description; a Codex session does so at its first mailbox use. A new session gets a new name, never one
+  that another session had. A session that renames itself with `join` keeps the new name and takes its unread mail
+  along. After `/clear` the name belongs to the new conversation. If you send to a name that is not running, the
+  answer says so and lists who is running, with their descriptions. Names of sessions that ended lapse after 30
+  days, or 2 days when nobody ever wrote to them. A host that does not say which conversation it is (OpenCode,
+  Antigravity) gets a new name each time.
 - **Names are labels, not proof.** Any program running as you can write to the mailbox folder.
 - **This computer only.** Messages never leave the machine. They are kept in
   `%LOCALAPPDATA%\modding-agent-harness\mailbox` (on Linux `~/.local/share/modding-agent-harness/mailbox`).
