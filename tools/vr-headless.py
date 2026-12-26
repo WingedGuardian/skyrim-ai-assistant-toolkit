@@ -1568,6 +1568,11 @@ def require_held_turn(owner) -> None:
                       "(never a private ledger)".format(owner, ", ".join(missing), ledger, owner))
 
 
+# A `--parent-turn` run that is refused leaves the turn alone; whoever reads the refusal ends it.
+TURN_STAYS_HELD = ("This run changed nothing and {0}'s turn stays held: once nothing runs under it, `python "
+                   "tools/shared_claims.py restore --owner {0}` (if the turn listed files), then release each slot")
+
+
 def claim_live_test(owner):
     """`run` holds the live-test slot for its own process while it runs. Returns the owner it claimed for, or None
     when there is no ledger, or the slot was already this owner's (then that claim is only touched, never released)."""
@@ -1584,13 +1589,14 @@ def claim_live_test(owner):
             # turn stays bound to that runner, and this run is recorded on it so that a second one cannot start.
             parent = parent_owned_turn(name, ledger) if held else None
             if parent is None:
-                raise Refused("--parent-turn: no running process that started this run holds {}'s queued turn"
-                              .format(name))
+                raise Refused("--parent-turn: no running process that started this run holds {0}'s queued turn. "
+                              "{1}".format(name, TURN_STAYS_HELD.format(name)))
             # Read before the run is recorded: a run recorded under a parent it cannot recognise afterwards would
             # take that parent for gone and clean up a turn that is not its own.
             parent_start = shared_claims.process_start(parent)
             if parent_start is None:
-                raise Refused("--parent-turn: process {}, which held {}'s turn, has exited".format(parent, name))
+                raise Refused("--parent-turn: process {}, which held {}'s turn, has exited. {}".format(
+                    parent, name, TURN_STAYS_HELD.format(name)))
             shared_claims.join_parent_turn(name, os.getpid(), parent, path=str(ledger))
             global JOINED_PARENT
             JOINED_PARENT = (parent, parent_start)
@@ -1684,9 +1690,6 @@ def touch_claim(owner) -> None:
         print("note: claim activity not recorded: {}".format(e), file=sys.stderr)
 
 
-HOLD_GRACE_S = 120.0     # how long a waiter stays under a launch hold that no slot holder owns
-
-
 def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, sleep=time.sleep, clock=time.monotonic,
                   files=(), game_files=()):
     """Queue this process (shared_claims launch queue) and wait until it is first and the install is free; the turn
@@ -1704,12 +1707,13 @@ def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, s
     try:
         ticket = shared_claims.enqueue(owner, reason, os.getpid(), desktop, approved_at=approved_at,
                                        files=[str(Path(f).resolve()) for f in files],
-                                       game_files=[str(Path(f).resolve()) for f in game_files])
+                                       game_files=[str(Path(f).resolve()) for f in game_files],
+                                       honors_holds=True)     # this install's declared launch holds are about Skyrim
     except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
         raise Refused("could not join the launch queue: {}".format(e))
     print(json.dumps({"queued": ticket}), flush=True)
     deadline = clock() + timeout_min * 60.0
-    last = undecided_since = None
+    last = None
     try:
         while True:
             try:
@@ -1726,15 +1730,6 @@ def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, s
             if state.get("waiting_for") != last:
                 last = state.get("waiting_for")
                 print(json.dumps({"waiting": state}), flush=True)
-            if not state.get("needs_decision"):
-                undecided_since = None
-            elif undecided_since is None:
-                undecided_since = clock()        # a hold cleared a moment after its slot is no reason to stop
-            elif clock() - undecided_since >= HOLD_GRACE_S:
-                # Nobody holds a slot for this hold, so no amount of waiting ends it (2026-12-26: a run waited a
-                # night on one whose owner had stopped working).
-                raise Refused("the launch needs a decision, not a queue wait: {}. Tell the user and the hold's owner "
-                              "now; ticket removed".format(state.get("waiting_for")))
             if clock() >= deadline:
                 raise Refused("queue wait timed out after {} min ({}); ticket removed".format(timeout_min, last))
             sleep(poll)
@@ -1869,20 +1864,25 @@ def finish_turn(owner) -> bool:
 
 
 def other_live_process(details):
-    """(pid, checked) of a process other than this one that holds a turn's slot or runs under it and is alive, else
-    None. A life that cannot be read counts as alive, with `checked` False so the caller can say so."""
+    """(pid, checked) of a process other than this one that holds a turn's slot or runs under it, else None. A
+    process confirmed alive is named before one whose life could not be read; that one counts as alive too, with
+    `checked` False so the caller can say so."""
     import shared_claims
     run = details.get("child_run")
+    unread = None
     for row in (run if isinstance(run, dict) else {}, details):
         pid = row.get("pid")
-        if not isinstance(pid, int) or isinstance(pid, bool) or pid == os.getpid():
+        if pid is None:
             continue
         try:
+            pid = int(pid)
+            if pid == os.getpid():
+                continue
             if shared_claims.process_alive(pid, str(row.get("pid_start") or "")):
                 return pid, True
-        except (shared_claims.Unknown, OSError, ValueError):
-            return pid, False
-    return None
+        except (shared_claims.Unknown, OSError, ValueError, TypeError):
+            unread = unread or (pid, False)
+    return unread
 
 
 def release_queued_claims(owner) -> None:

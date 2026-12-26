@@ -69,7 +69,7 @@ def game(tmp_path, *names):
     return tmp_path
 
 
-def wire(sl, monkeypatch, root, queue, games, restored=True, running=()):
+def wire(sl, monkeypatch, root, queue, games, restored=True, running=(), listed=True):
     """games: the list of (pid, start) lists find_game returns in turn (None = nothing found)."""
     monkeypatch.setattr(sl, "game_dir", lambda: root)
     monkeypatch.setattr(sl, "refuse_running_game",
@@ -82,6 +82,7 @@ def wire(sl, monkeypatch, root, queue, games, restored=True, running=()):
     monkeypatch.setattr(sl, "wait_for_exit", lambda pid, start, touch, **kw: (waited.append(pid),
                                                                               queue.calls.append(("exit", pid))))
     monkeypatch.setattr(sl, "test_files_restored", lambda owner: restored)
+    monkeypatch.setattr(sl, "turn_lists_files", lambda owner: listed)
     started = []
 
     def popen(argv, **kw):
@@ -221,6 +222,20 @@ def test_a_game_still_running_keeps_the_turn_even_under_a_parents_turn(sl, tmp_p
     assert "KEPT" in captured.err and "leave" in queue.calls
     line = json.loads(captured.out.strip().splitlines()[-1])["restoration_unfinished"]
     assert line["owner"] == "tester" and "every game has closed" in line["next"] and "do not release" in line["next"]
+    assert "restore --owner tester" in line["next"]
+
+
+def test_a_kept_turn_that_listed_no_files_is_not_told_to_restore(sl, tmp_path, monkeypatch, capsys):
+    """`restore` refuses a turn with no backed-up files, so a runner told to restore first could never release."""
+    queue = FakeQueue(parent=4242)
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")], listed=False)
+    monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: True)
+    monkeypatch.setattr(sl, "game_still_running", lambda: True)
+    assert call(sl, queue, popen, queued=False, parent_turn=True) == 3
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])["restoration_unfinished"]
+    assert "restore" not in line["next"] and "release SLOT --owner tester" in line["next"]
+    assert "every game has closed" in line["next"]
 
 
 def test_a_parents_turn_is_not_left_to_it_unless_the_parent_asked(sl, tmp_path, monkeypatch):

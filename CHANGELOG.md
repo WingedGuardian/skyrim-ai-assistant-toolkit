@@ -24,13 +24,15 @@
   One such run at a time, and nobody restores the turn's files while that run is alive. Without `--parent-turn` the
   refusal stands and now names the option. If the run says its own restoration did not finish, the runner must not
   release.
-- **A "do not launch" marker file outside the two slots is now visible, and the queue no longer waits behind one
-  that nobody owns.** An install can declare such files (a study's collector pause, an installer's do-not-start
-  file) in `<ledger>.launch-holds.json`. `shared_claims.py status` then lists each one that is set, with its age.
-  A hold set while a session holds a slot is an ordinary wait for that session. A hold set while both slots are
-  free is reported as `orphaned`: the queue gives no turn under it, says this is not a queue wait, and a waiting
-  launcher stops after two minutes with that reason instead of waiting out its timeout. Nothing in the toolkit
-  clears a declared hold. Without the declaration file nothing changes.
+- **A "do not launch" marker file outside the two slots is now visible, and Skyrim's queued launchers no longer
+  wait behind one that no slot claim covers.** An install can declare such files (a study's collector pause, an
+  installer's do-not-start file) in a file beside the launch ledger. `shared_claims.py status` then lists each one
+  that is set, with its age. A hold set by a session that held a slot at the time, and still holds it, is that
+  session's: its slot is the thing to wait for. Any other set hold is reported as `orphaned`. Under one,
+  `vr-headless.py run --queue` and `skyrim-launch.py run --queue` get no turn, are told it is not a queue wait, and
+  are refused after five minutes with the file, its note and its age, instead of waiting out their timeout. Other
+  games' launchers and a user's play session in the same queue are not affected. Nothing in the toolkit clears a
+  declared hold. Without the declaration file nothing changes.
 - Shared preservation core pinned to f364a43 (adds the agent mailbox, its MCP server, its registration and waking).
 
 ## v4.6.0 — 2026-12-23

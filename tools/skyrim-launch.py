@@ -364,11 +364,22 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
 
 def say_restoration_unfinished(owner, when) -> None:
     """The kept turn as a line a parent process can read. vr-headless.py prints the same key, where the exit code
-    cannot carry it, so a runner that starts either launcher looks for one thing."""
+    cannot carry it, so a runner that starts either launcher looks for one thing. It names the restore only for a
+    turn that listed files: without any, `restore` refuses, and the line would ask for something that cannot be
+    done."""
+    step = ("python tools/shared_claims.py restore --owner {0}, then release each slot" if turn_lists_files(owner) else
+            "release each slot (python tools/shared_claims.py release SLOT --owner {0})").format(owner)
     print(json.dumps({"restoration_unfinished": {
-        "owner": owner,
-        "next": "{}: python tools/shared_claims.py restore --owner {}; do not release the turn before that".format(
-            when, owner)}}), flush=True)
+        "owner": owner, "next": "{}: {}; do not release the turn before that".format(when, step)}}), flush=True)
+
+
+def turn_lists_files(owner) -> bool:
+    """True when the turn backed up listed files (or that cannot be read: `restore` then says so itself)."""
+    import shared_claims
+    try:
+        return bool(shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path())))
+    except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError):
+        return True
 
 
 def test_files_restored(owner) -> bool:
