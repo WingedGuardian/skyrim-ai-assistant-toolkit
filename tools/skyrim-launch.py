@@ -334,6 +334,7 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
             print("WARNING: a Skyrim process is still running, so {0}'s turn is KEPT and nothing was restored. Once "
                   "every game has closed: `python tools/shared_claims.py restore --owner {0}` (if files were listed), "
                   "then release each slot".format(owner), file=sys.stderr)
+            say_restoration_unfinished(owner, "once every game has closed")
         elif parent_turn and (parent := vr.parent_still_holds(owner)) is not None:
             # A runner that took the turn itself started this launcher as its child and asked for this (issue #95):
             # it restores the listed files and releases the slots after this process has exited.
@@ -351,6 +352,7 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
                 print("WARNING: the listed files were not restored, so {}'s turn is KEPT: no other session may launch "
                       "on a half-restored install. Once the game has closed: `python tools/shared_claims.py restore "
                       "--owner {}`, then release each slot".format(owner, owner), file=sys.stderr)
+                say_restoration_unfinished(owner, "once the game has closed")
         if parent_turn:
             # Last: until here this run's record kept other sessions off the turn's files (a parent that is gone left
             # the restore to this run).
@@ -358,6 +360,15 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
     if kept:
         return 3
     return 0 if appeared else 4
+
+
+def say_restoration_unfinished(owner, when) -> None:
+    """The kept turn as a line a parent process can read. vr-headless.py prints the same key, where the exit code
+    cannot carry it, so a runner that starts either launcher looks for one thing."""
+    print(json.dumps({"restoration_unfinished": {
+        "owner": owner,
+        "next": "{}: python tools/shared_claims.py restore --owner {}; do not release the turn before that".format(
+            when, owner)}}), flush=True)
 
 
 def test_files_restored(owner) -> bool:

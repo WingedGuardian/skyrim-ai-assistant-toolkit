@@ -287,10 +287,11 @@ def turn_parent(owner, path=None, alive=process_alive, pid=None, ancestors=ances
 
 
 def _child_run(details) -> dict:
-    """The run recorded on a turn by join_parent_turn ({"pid", "pid_start"}), or {} (also for a value that is not a
-    record: a ledger edited by hand must not end in a traceback)."""
+    """The run recorded on a turn by join_parent_turn ({"pid", "pid_start"}), or {} (also for a value that is not
+    such a record: a ledger edited by hand must not end in a traceback)."""
     run = (details or {}).get("child_run")
-    return run if isinstance(run, dict) else {}
+    pid = run.get("pid") if isinstance(run, dict) else None
+    return run if isinstance(pid, int) and not isinstance(pid, bool) else {}
 
 
 def _queued_turn(details) -> bool:

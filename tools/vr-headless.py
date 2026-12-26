@@ -1586,9 +1586,14 @@ def claim_live_test(owner):
             if parent is None:
                 raise Refused("--parent-turn: no running process that started this run holds {}'s queued turn"
                               .format(name))
+            # Read before the run is recorded: a run recorded under a parent it cannot recognise afterwards would
+            # take that parent for gone and clean up a turn that is not its own.
+            parent_start = shared_claims.process_start(parent)
+            if parent_start is None:
+                raise Refused("--parent-turn: process {}, which held {}'s turn, has exited".format(parent, name))
             shared_claims.join_parent_turn(name, os.getpid(), parent, path=str(ledger))
             global JOINED_PARENT
-            JOINED_PARENT = (parent, shared_claims.process_start(parent))
+            JOINED_PARENT = (parent, parent_start)
             touch_claim(name)
             return None
         if held:
@@ -1804,8 +1809,10 @@ def parent_still_holds(owner):
     """The pid of the parent process whose turn this run joined, while that process is alive; else None. A life
     that cannot be read counts as alive: taking a live parent for gone would have this run restore and release a
     turn that is not its own."""
-    if JOINED_PARENT is None or JOINED_PARENT[1] is None:
+    if JOINED_PARENT is None:
         return None
+    if JOINED_PARENT[1] is None:
+        return JOINED_PARENT[0]
     import shared_claims
     try:
         return JOINED_PARENT[0] if shared_claims.process_alive(*JOINED_PARENT) else None
@@ -1829,7 +1836,10 @@ def finish_turn(owner) -> bool:
     files were not restored: the run is then not a success, whatever the game did (4.5.0 review F4). Under
     `--parent-turn` the turn is left to the live parent process that holds it, and says so: its restore and release
     are not this run's to attempt, so their refusal is not this run's failure. A parent that is gone leaves them to
-    this run after all, since nobody else will."""
+    this run after all, since nobody else will. A `--parent-turn` run that was refused before it was recorded on the
+    turn has no part in it either way."""
+    if PARENT_TURN and JOINED_PARENT is None:
+        return True
     joined = bool(PARENT_TURN and owner)
     parent = parent_still_holds(owner) if joined else None
     if parent is not None:
@@ -1847,19 +1857,19 @@ def finish_turn(owner) -> bool:
 
 
 def other_live_process(details):
-    """The pid of a live process other than this one that holds a turn's slot or runs under it, else None. A life
-    that cannot be read counts as alive."""
+    """(pid, checked) of a process other than this one that holds a turn's slot or runs under it and is alive, else
+    None. A life that cannot be read counts as alive, with `checked` False so the caller can say so."""
     import shared_claims
     run = details.get("child_run")
     for row in (run if isinstance(run, dict) else {}, details):
         pid = row.get("pid")
-        if pid is None or int(pid) == os.getpid():
+        if not isinstance(pid, int) or isinstance(pid, bool) or pid == os.getpid():
             continue
         try:
-            if shared_claims.process_alive(int(pid), str(row.get("pid_start") or "")):
-                return int(pid)
+            if shared_claims.process_alive(pid, str(row.get("pid_start") or "")):
+                return pid, True
         except (shared_claims.Unknown, OSError, ValueError):
-            return int(pid)
+            return pid, False
     return None
 
 
@@ -1878,8 +1888,14 @@ def release_queued_claims(owner) -> None:
                 if other is not None:
                     # A run that was refused still ends here. A turn with no listed files has nothing unrestored to
                     # refuse the release, so only this check keeps the turn of the process that holds it.
-                    print("note: {} stays held: process {} holds {}'s turn or runs under it".format(slot, other, owner),
-                          file=sys.stderr)
+                    pid, checked = other
+                    if checked:
+                        print("note: {} stays held: process {} holds {}'s turn or runs under it".format(
+                            slot, pid, owner), file=sys.stderr)
+                    else:
+                        print("note: {0} stays held: process {1} could not be checked; release it by hand once that "
+                              "process is gone: python tools/shared_claims.py release {0} --owner {2}".format(
+                                  slot, pid, owner), file=sys.stderr)
                     continue
                 shared_claims.release(slot, owner, path=str(path))
     except (shared_claims.Refused, OSError, ValueError) as e:

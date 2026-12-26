@@ -157,7 +157,11 @@ def test_an_unfinished_restore_keeps_the_turn(sl, tmp_path, monkeypatch, capsys)
     _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")], restored=False)
     assert call(sl, queue, popen, files=["C:/x/a.ini"]) == 3
     assert "release" not in queue.calls and "release-live" not in queue.calls
-    assert "KEPT" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "KEPT" in captured.err
+    # The same key vr-headless.py prints: a runner that starts either launcher looks for one thing.
+    line = json.loads(captured.out.strip().splitlines()[-1])["restoration_unfinished"]
+    assert line["owner"] == "tester" and "do not release" in line["next"] and "restore --owner tester" in line["next"]
 
 
 def test_hold_stops_at_the_turn_without_starting(sl, tmp_path, monkeypatch, capsys):
@@ -213,7 +217,10 @@ def test_a_game_still_running_keeps_the_turn_even_under_a_parents_turn(sl, tmp_p
     monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: True)
     monkeypatch.setattr(sl, "game_still_running", lambda: True)
     assert call(sl, queue, popen, queued=False, parent_turn=True) == 3
-    assert "KEPT" in capsys.readouterr().err and "leave" in queue.calls
+    captured = capsys.readouterr()
+    assert "KEPT" in captured.err and "leave" in queue.calls
+    line = json.loads(captured.out.strip().splitlines()[-1])["restoration_unfinished"]
+    assert line["owner"] == "tester" and "every game has closed" in line["next"] and "do not release" in line["next"]
 
 
 def test_a_parents_turn_is_not_left_to_it_unless_the_parent_asked(sl, tmp_path, monkeypatch):

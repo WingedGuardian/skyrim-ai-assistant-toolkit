@@ -823,14 +823,20 @@ def test_a_parents_turn_carries_one_run_at_a_time(L, tmp_path):
     """Two children of one parent must not both prepare and launch: the first run is recorded on the turn."""
     first = _sleeper()
     try:
-        _parent_turn(L, tmp_path)
+        config = _parent_turn(L, tmp_path)
         assert sorted(sc.join_parent_turn("t", first.pid, ME)) == sorted(sc.SLOTS)
         child = _launcher_child("--parent-turn")
         assert "already has a run in progress (process {})".format(first.pid) in child["refused"]
+        # A run that never joined the turn has no part in its cleanup: nothing restored or freed, and no warning
+        # about a restore that was never this run's to make.
+        assert child["finished"] is True and "WARNING" not in child["err"], child
+        assert config.read_bytes() == b"a: TEST\n" and _held_by(L) == {slot: ("t", ME) for slot in sc.SLOTS}
+        assert all(sc.Ledger(L).details(slot)["child_run"]["pid"] == first.pid for slot in sc.SLOTS)
     finally:
         first.kill()
         first.wait()
     assert "refused" not in _launcher_child("--parent-turn")                  # the first run ended: the next may join
+    assert config.read_bytes() == b"a: TEST\n" and _held_by(L) == {slot: ("t", ME) for slot in sc.SLOTS}
 
 
 def test_a_refused_run_never_releases_the_turn_of_the_running_process_that_holds_it(L, tmp_path):
@@ -865,9 +871,10 @@ def test_a_second_run_never_releases_the_turn_of_a_run_whose_parent_has_died(L, 
         for slot in sc.SLOTS:                               # the parent has exited
             led.details(slot).update(pid=ME + 100000, pid_start="gone")
         led.save(sc.now_utc())
-        for flags in (("--parent-turn",), ()):
+        for flags, why in ((("--parent-turn",), "no running process that started this run holds"),
+                           ((), "a run under it is in progress (process {})".format(first.pid))):
             child = _launcher_child(*flags)
-            assert "refused" in child, (flags, child)
+            assert why in child.get("refused", ""), (flags, child)
             assert _held_by(L) == {slot: ("t", ME + 100000) for slot in sc.SLOTS}, flags
             assert all(sc.Ledger(L).details(slot)["child_run"]["pid"] == first.pid for slot in sc.SLOTS), flags
     finally:
@@ -917,11 +924,24 @@ def test_a_run_record_that_is_not_a_record_is_read_as_none(L, tmp_path):
     assert sorted(sc.join_parent_turn("t", ME, ME)) == sorted(sc.SLOTS)
 
 
+def test_a_run_record_whose_pid_is_not_a_number_is_read_as_none(L, tmp_path):
+    _parent_turn(L, tmp_path)
+    for pid in ("edited by hand", True, None, 1.5):
+        led = sc.Ledger(L)
+        for slot in sc.SLOTS:
+            led.details(slot)["child_run"] = {"pid": pid, "pid_start": "s"}
+        led.save(sc.now_utc())
+        assert sc.verdict(sc.Ledger(L), sc.SLOTS[0], games=none)["verdict"] == "live", pid     # this process holds it
+    sc.restore("t", games=none)
+    assert sorted(sc.join_parent_turn("t", ME, ME)) == sorted(sc.SLOTS)
+
+
 def test_a_run_whose_parent_is_gone_leaves_the_turn_only_after_it_has_restored(L, tmp_path, monkeypatch):
     """Between leaving and restoring nothing would protect the turn's files from another session's restore."""
     vrh = _vrh()
     order = []
     monkeypatch.setattr(vrh, "PARENT_TURN", True)
+    monkeypatch.setattr(vrh, "JOINED_PARENT", (4242, "s"))
     monkeypatch.setattr(vrh, "parent_still_holds", lambda owner: None)
     monkeypatch.setattr(vrh, "restore_test_files", lambda owner: order.append("restore") or True)
     monkeypatch.setattr(vrh, "release_queued_claims", lambda owner: order.append("release"))
@@ -937,8 +957,50 @@ def test_a_parent_whose_life_cannot_be_read_is_not_taken_for_gone(L, monkeypatch
     assert vrh.parent_still_holds("t") == 4242
     monkeypatch.setattr(sc, "process_alive", lambda pid, start: False)
     assert vrh.parent_still_holds("t") is None
+    monkeypatch.setattr(vrh, "JOINED_PARENT", (4242, None))
+    assert vrh.parent_still_holds("t") == 4242                               # no start to compare: cannot be read
     monkeypatch.setattr(vrh, "JOINED_PARENT", None)
     assert vrh.parent_still_holds("t") is None                               # a run that never joined a parent's turn
+
+
+def test_a_run_does_not_join_the_turn_of_a_parent_that_has_exited(L, tmp_path, monkeypatch):
+    """The parent's start is read before the run is recorded on its turn: a run recorded under a parent it then
+    cannot recognise would treat that parent as gone and clean up a turn that is not its own."""
+    vrh = _vrh()
+    _parent_turn(L, tmp_path, pid=4242, start="s", files=False)
+    read = sc.process_start
+    monkeypatch.setattr(vrh, "PARENT_TURN", True)
+    monkeypatch.setattr(vrh, "parent_owned_turn", lambda owner, ledger=None: 4242)
+    monkeypatch.setattr(sc, "process_start", lambda pid: None if pid == 4242 else read(pid))
+    with pytest.raises(vrh.Refused, match="--parent-turn: process 4242, which held t's turn, has exited"):
+        vrh.claim_live_test("t")
+    assert vrh.JOINED_PARENT is None
+    assert all("child_run" not in sc.Ledger(L).details(slot) for slot in sc.SLOTS)
+
+
+def test_a_holder_whose_life_cannot_be_read_keeps_its_turn_and_the_note_says_what_to_do(L, tmp_path, monkeypatch,
+                                                                                         capsys):
+    """"Holds the turn" would be a guess; the note names the check that failed and the release that is left."""
+    vrh = _vrh()
+    _parent_turn(L, tmp_path, pid=4242, start="s", files=False)
+    monkeypatch.setattr(sc, "process_alive", lambda pid, start: (_ for _ in ()).throw(sc.Unknown("cannot tell")))
+    vrh.release_queued_claims("t")
+    err = capsys.readouterr().err
+    assert _held_by(L) == {slot: ("t", 4242) for slot in sc.SLOTS}
+    for slot in sc.SLOTS:
+        assert ("{} stays held: process 4242 could not be checked; release it by hand once that process is gone: "
+                "python tools/shared_claims.py release {} --owner t".format(slot, slot)) in err
+    assert "holds t's turn" not in err
+
+
+def test_a_live_holder_keeps_its_turn_and_the_note_names_it(L, tmp_path, monkeypatch, capsys):
+    vrh = _vrh()
+    _parent_turn(L, tmp_path, pid=4242, start="s", files=False)
+    monkeypatch.setattr(sc, "process_alive", lambda pid, start: True)
+    vrh.release_queued_claims("t")
+    err = capsys.readouterr().err
+    assert _held_by(L) == {slot: ("t", 4242) for slot in sc.SLOTS}
+    assert "stays held: process 4242 holds t's turn or runs under it" in err and "could not be checked" not in err
 
 
 def test_an_unfinished_restoration_is_also_said_in_a_line_a_parent_can_read(L, monkeypatch, capsys):
@@ -1033,6 +1095,8 @@ def test_the_exit_code_is_the_games_unless_a_restore_that_was_the_launchers_fail
     vrh = _vrh()
     left = []
     monkeypatch.setattr(vrh, "cmd_run", lambda desktop, **_: 0)
+    if flags:
+        monkeypatch.setattr(vrh, "JOINED_PARENT", (4242, "s"))     # the stubbed run was recorded on the parent's turn
     monkeypatch.setattr(vrh, "parent_still_holds", lambda owner: parent)
     monkeypatch.setattr(sc, "leave_parent_turn", lambda owner, pid, **_: left.append(owner) or [])
     monkeypatch.setattr(vrh, "restore_test_files", lambda owner: restored)
