@@ -1,5 +1,5 @@
 """shared_claims launch queue, vr-headless --queue helpers and the devbench_own guard (fake processes, temp ledger)."""
-import json, os, sys, importlib.util
+import json, os, sys, time, importlib.util
 from pathlib import Path
 import pytest
 REPO = Path(__file__).resolve().parent.parent
@@ -1303,3 +1303,115 @@ def test_give_up_never_skips_a_readable_backup(L, tmp_path, monkeypatch):
     with pytest.raises(module.DeclaredConflict, match="refused"):
         sc.restore("t", games=none, give_up=True)
     assert sc.test_files("t")["restored"] is False
+
+
+# --- declared launch holds: marker files outside the slots that tell sessions not to launch ------------------------
+
+def _declare_hold(L, tmp_path, note="set by the study's sealer; clear with its own command"):
+    marker = tmp_path / "HOLD"
+    Path(str(L) + sc.HOLDS_SUFFIX).write_text(json.dumps([{"path": str(marker), "note": note}]), encoding="utf-8")
+    return marker
+
+
+def test_a_hold_nobody_holds_a_slot_for_is_reported_as_orphaned(L, tmp_path):
+    """The case that cost a night: both slots free, the queue empty, and a marker file still telling every session
+    not to launch."""
+    marker = _declare_hold(L, tmp_path)
+    assert sc.launch_holds() == []                                           # declared, not set
+    marker.write_text("why")
+    old = time.time() - 5 * 3600
+    os.utime(str(marker), (old, old))
+    (row,) = sc.launch_holds()
+    assert (row["hold"], row["verdict"], row["note"]) == (str(marker), "orphaned", "set by the study's sealer; clear "
+                                                         "with its own command")
+    assert 299 <= row["age_minutes"] <= 301 and "no session holds a slot" in row["why"]
+
+
+def test_a_hold_set_under_a_held_slot_is_reported_under_that_claim(L, tmp_path):
+    marker = _declare_hold(L, tmp_path)
+    marker.write_text("why")
+    sc.claim(sc.SLOTS[0], "installer", "writing", pid=ME)
+    (row,) = sc.launch_holds()
+    assert row["verdict"] == "under-claim" and "installer" in row["why"]
+
+
+def test_a_hold_declaration_that_cannot_be_read_is_reported_not_ignored(L, tmp_path):
+    Path(str(L) + sc.HOLDS_SUFFIX).write_text("{not json", encoding="utf-8")
+    (row,) = sc.launch_holds()
+    assert row["verdict"] == "unreadable" and row["hold"].endswith(sc.HOLDS_SUFFIX)
+    Path(str(L) + sc.HOLDS_SUFFIX).write_text(json.dumps([{"note": "no path"}]), encoding="utf-8")
+    assert sc.launch_holds()[0]["verdict"] == "unreadable"
+
+
+def test_status_shows_a_hold_that_is_set_and_nothing_when_none_is(L, tmp_path, capsys):
+    marker = _declare_hold(L, tmp_path)
+    assert sc.main(["status"]) == 0
+    assert "launch_holds" not in capsys.readouterr().out
+    marker.write_text("why")
+    assert sc.main(["status"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert rows[-1]["launch_holds"][0]["verdict"] == "orphaned" and len(rows) == len(sc.SLOTS) + 1
+
+
+def test_the_queue_gives_no_turn_under_an_orphaned_hold_and_says_it_is_not_a_queue_wait(L, tmp_path):
+    marker = _declare_hold(L, tmp_path)
+    marker.write_text("why")
+    sc.enqueue("t", "test", ME, "background", files=[])
+    state = sc.take_turn("t", games=none)
+    assert state["turn"] is False and state["needs_decision"] is True
+    assert str(marker) in state["waiting_for"] and "not a queue wait" in state["waiting_for"]
+    assert "set by the study's sealer" in state["waiting_for"]
+    marker.unlink()
+    assert sc.take_turn("t", games=none)["turn"] is True
+
+
+def test_a_hold_under_another_sessions_slot_is_an_ordinary_queue_wait(L, tmp_path):
+    marker = _declare_hold(L, tmp_path)
+    marker.write_text("why")
+    sc.claim(sc.SLOTS[0], "installer", "writing", pid=ME)
+    sc.enqueue("t", "test", ME, "background", files=[])
+    state = sc.take_turn("t", games=none)
+    assert state["turn"] is False and "needs_decision" not in state and state["waiting_for"].startswith("slot held")
+
+
+def test_a_session_that_set_the_hold_under_its_own_slot_still_gets_its_turn(L, tmp_path):
+    """An installer that holds a slot, set the hold and then queues its check launch waits on nobody."""
+    marker = _declare_hold(L, tmp_path)
+    sc.claim(sc.SLOTS[0], "t", "installing", pid=ME)
+    marker.write_text("why")
+    sc.enqueue("t", "test", ME, "background", files=[])
+    assert sc.take_turn("t", games=none)["turn"] is True
+
+
+def _waiter(vrh, clock, owner="t"):
+    return vrh.wait_for_turn(owner, "background", "r", None, 240, poll=10.0,
+                             sleep=lambda s: clock.__setitem__(0, clock[0] + s), clock=lambda: clock[0])
+
+
+def test_a_waiter_under_an_orphaned_hold_stops_after_two_minutes_instead_of_waiting_for_hours(L, tmp_path,
+                                                                                              monkeypatch):
+    vrh = _vrh()
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    marker = _declare_hold(L, tmp_path)
+    marker.write_text("why")
+    clock = [0.0]
+    with pytest.raises(vrh.Refused, match="needs a decision, not a queue wait") as refused:
+        _waiter(vrh, clock)
+    assert 120 <= clock[0] <= 140 and str(marker) in str(refused.value) and "Tell the user" in str(refused.value)
+    assert sc.queue_status() == []                                           # the ticket does not stay behind
+
+
+def test_a_hold_cleared_within_the_two_minutes_lets_the_turn_through(L, tmp_path, monkeypatch):
+    vrh = _vrh()
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    marker = _declare_hold(L, tmp_path)
+    marker.write_text("why")
+    clock = [0.0]
+
+    def sleep(seconds):
+        clock[0] += seconds
+        if clock[0] >= 60 and marker.exists():
+            marker.unlink()                                                  # its owner finished and cleared it
+
+    state = vrh.wait_for_turn("t", "background", "r", None, 240, poll=10.0, sleep=sleep, clock=lambda: clock[0])
+    assert state["turn"] is True and 60 <= clock[0] < 120

@@ -1684,6 +1684,9 @@ def touch_claim(owner) -> None:
         print("note: claim activity not recorded: {}".format(e), file=sys.stderr)
 
 
+HOLD_GRACE_S = 120.0     # how long a waiter stays under a launch hold that no slot holder owns
+
+
 def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, sleep=time.sleep, clock=time.monotonic,
                   files=(), game_files=()):
     """Queue this process (shared_claims launch queue) and wait until it is first and the install is free; the turn
@@ -1706,7 +1709,7 @@ def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, s
         raise Refused("could not join the launch queue: {}".format(e))
     print(json.dumps({"queued": ticket}), flush=True)
     deadline = clock() + timeout_min * 60.0
-    last = None
+    last = undecided_since = None
     try:
         while True:
             try:
@@ -1723,6 +1726,15 @@ def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, s
             if state.get("waiting_for") != last:
                 last = state.get("waiting_for")
                 print(json.dumps({"waiting": state}), flush=True)
+            if not state.get("needs_decision"):
+                undecided_since = None
+            elif undecided_since is None:
+                undecided_since = clock()        # a hold cleared a moment after its slot is no reason to stop
+            elif clock() - undecided_since >= HOLD_GRACE_S:
+                # Nobody holds a slot for this hold, so no amount of waiting ends it (2026-12-26: a run waited a
+                # night on one whose owner had stopped working).
+                raise Refused("the launch needs a decision, not a queue wait: {}. Tell the user and the hold's owner "
+                              "now; ticket removed".format(state.get("waiting_for")))
             if clock() >= deadline:
                 raise Refused("queue wait timed out after {} min ({}); ticket removed".format(timeout_min, last))
             sleep(poll)

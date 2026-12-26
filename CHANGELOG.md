@@ -24,6 +24,13 @@
   One such run at a time, and nobody restores the turn's files while that run is alive. Without `--parent-turn` the
   refusal stands and now names the option. If the run says its own restoration did not finish, the runner must not
   release.
+- **A "do not launch" marker file outside the two slots is now visible, and the queue no longer waits behind one
+  that nobody owns.** An install can declare such files (a study's collector pause, an installer's do-not-start
+  file) in `<ledger>.launch-holds.json`. `shared_claims.py status` then lists each one that is set, with its age.
+  A hold set while a session holds a slot is an ordinary wait for that session. A hold set while both slots are
+  free is reported as `orphaned`: the queue gives no turn under it, says this is not a queue wait, and a waiting
+  launcher stops after two minutes with that reason instead of waiting out its timeout. Nothing in the toolkit
+  clears a declared hold. Without the declaration file nothing changes.
 - Shared preservation core pinned to f364a43 (adds the agent mailbox, its MCP server, its registration and waking).
 
 ## v4.6.0 — 2026-12-23

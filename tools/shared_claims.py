@@ -71,6 +71,7 @@ SLOTS = ("active_shared_config_owner", "active_live_test_owner")
 DETAILS, RELEASES, WRITTEN = "claim_details", "claim_releases", "_written_updated"
 OVERTAKES = "claim_overtakes"   # "<prior owner>|<slot key>": what a queued test did to a holder awaiting the user
 QUIET_MINUTES = 30
+HOLDS_SUFFIX = ".launch-holds.json"     # beside the ledger: the install's declared launch holds (launch_holds)
 LOCK_TIMEOUT = 15.0
 # Shared launches wait for X4, Skyrim (SE/AE and VR) with their SKSE loaders, and the SteamVR runtime.
 GAME_IMAGES = ("x4.exe", "skyrimse.exe", "skse64_loader.exe", "skyrimvr.exe", "sksevr_loader.exe", "vrserver.exe", "vrmonitor.exe", "vrcompositor.exe",
@@ -650,6 +651,57 @@ def status(path=None, now=None, alive=process_alive, games=running_games) -> lis
     return [verdict(ledger, slot, now, alive, games) for slot in SLOTS]
 
 
+def _age(minutes: int) -> str:
+    return "{} h {:02d} min".format(minutes // 60, minutes % 60) if minutes >= 60 else "{} min".format(minutes)
+
+
+def _launch_holds(ledger_file: Path, ledger: Ledger, now=None) -> list:
+    declared = Path(str(ledger_file) + HOLDS_SUFFIX)
+    if not declared.is_file():
+        return []
+    try:
+        entries = json.loads(declared.read_text(encoding="utf-8-sig"))
+        if type(entries) is not list or not all(
+                type(e) is dict and isinstance(e.get("path"), str) and e["path"].strip() for e in entries):
+            raise ValueError('expected a list of {"path": FILE, "note": TEXT}')
+    except (OSError, ValueError) as error:
+        return [{"hold": str(declared), "verdict": "unreadable",
+                 "why": "the declared launch holds cannot be read ({}), so no hold can be ruled out; fix or remove "
+                        "that file".format(error)}]
+    now = now or now_utc()
+    holders = sorted({str(ledger.value.get(slot)) for slot in SLOTS if ledger.value.get(slot)})
+    rows = []
+    for entry in entries:
+        marker = Path(entry["path"])
+        try:
+            changed = datetime.datetime.fromtimestamp(marker.stat().st_mtime, datetime.timezone.utc)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            rows.append({"hold": str(marker), "note": str(entry.get("note") or ""), "verdict": "unreadable",
+                         "why": "the hold file cannot be checked ({})".format(error)})
+            continue
+        row = {"hold": str(marker), "note": str(entry.get("note") or ""),
+               "age_minutes": max(0, int((now - changed).total_seconds() // 60))}
+        if holders:
+            rows.append(dict(row, verdict="under-claim", why="set while {} holds a slot".format(", ".join(holders))))
+        else:
+            rows.append(dict(row, verdict="orphaned", why="no session holds a slot, so nobody is launching or writing "
+                                                          "under it; its owner or the user must clear it"))
+    return rows
+
+
+def launch_holds(path=None, now=None) -> list:
+    """The declared launch holds that are set now. A launch hold is a marker file outside the two slots that tells
+    sessions not to launch (a study's collector pause, an installer's do-not-start file). An install declares its
+    markers in `<ledger>.launch-holds.json`, a list of {"path": FILE, "note": who sets it and how it is cleared}.
+    Verdicts: "under-claim" (a session holds a slot, so the hold has a live owner to wait for), "orphaned" (both
+    slots are free: nothing is launching or writing under it, and no queue wait will ever end it), "unreadable".
+    Nothing here clears a hold: only the tool that set it knows how."""
+    ledger_file = Path(path) if path else _queue_ledger()
+    return _launch_holds(ledger_file, Ledger(ledger_file), now)
+
+
 def claim(slot, owner, reason, pid=None, session=None, path=None, also_free=(), now=None) -> dict:
     """Claim SLOT for OWNER. Refuses a foreign holder (of SLOT or of any slot in also_free). Re-entrant for OWNER."""
     if slot not in SLOTS:
@@ -1049,11 +1101,23 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
                                                 for s, reason in blocking)
             elif running:
                 why = "game or VR running: " + ", ".join(running)
+        undecided = None
+        if not why:
+            # A declared hold with no slot held has no owner to wait for: say so, never queue behind it in silence.
+            undecided = [hold for hold in _launch_holds(ledger_file, ledger, now) if hold["verdict"] != "under-claim"]
+            if undecided:
+                why = "; ".join(
+                    hold["why"] if hold["verdict"] == "unreadable" else
+                    "launch hold {}{} has been set for {} with both slots free: nobody is launching or writing under "
+                    "it, so this is not a queue wait. Its owner or the user must clear it".format(
+                        hold["hold"], " ({})".format(hold["note"]) if hold["note"] else "", _age(hold["age_minutes"]))
+                    for hold in undecided)
         if why:
             if len(tickets) != len(ledger.value.get(QUEUE) or []):   # write only when a dead ticket was dropped:
                 _save_queue(ledger, tickets)                         # a waiter polls every 10 s for hours, and each
                 ledger.save(now)                                     # rewrite can collide with a reader (review 12-08)
-            return {"turn": False, "position": position + 1, "of": len(tickets), "waiting_for": why}
+            waiting = {"turn": False, "position": position + 1, "of": len(tickets), "waiting_for": why}
+            return dict(waiting, needs_decision=True) if undecided else waiting
         ticket = tickets[0]
         context = None
         if ticket.get("kind", "test") == "test":
@@ -1392,6 +1456,9 @@ def main(argv=None) -> int:
             tickets = queue_status(args.ledger)
             if tickets:
                 result = result + [{"launch_queue": tickets}]
+            holds = launch_holds(args.ledger)
+            if holds:
+                result = result + [{"launch_holds": holds}]
         elif args.command == "queue":
             result = queue_status(args.ledger)
         elif args.command == "dequeue":

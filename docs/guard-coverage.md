@@ -148,6 +148,25 @@ none of the ordinary commands from other projects (the only refusals there were 
 game when run (`python runner.py`), a path held in a variable, `python -c` with `os.startfile`/`Popen`, a single `&`
 background start (`sleep 1 & ./sksevr_loader.exe`), the text inside `cmd /c "..."`, a bash heredoc or PowerShell here-string body (none of its text is judged, not even a `$(...)` in it), a process substitution `<(...)`, a program named by a substitution (`& $(Join-Path $g SkyrimVR.exe)`), `explorer.exe ...SkyrimVR.exe` and `rundll32 url.dll,FileProtocolHandler
 steam://...`. A `$(...)` substitution (and a bash backtick pair), also inside double quotes, IS judged as a command of its own; in PowerShell a backtick is an escape. The launchers' own held-turn checks cover their routes, and the instructions name the queue as the only way.
+**Launch holds outside the slots (4.7.0).** Some installs have a marker file that tells sessions not to launch while
+it exists: a study's collector pause, an installer's do-not-start file. No slot shows it, so a session could wait on
+one for hours while `status` reported both slots free. Declare each such file in `<ledger>.launch-holds.json`, next to
+the launch ledger:
+
+```json
+[{"path": "C:/path/to/HOLD", "note": "who sets it, and the command that clears it"}]
+```
+
+`python tools/shared_claims.py status` then lists every declared hold that is set, with its age and one of three
+verdicts. `under-claim`: a session holds a slot, so the hold has a live owner and waiting is right. `orphaned`: both
+slots are free, so nothing is launching or writing under it and no wait will end it. `unreadable`: the declaration or
+the file could not be read. Under an orphaned or unreadable hold the queue gives no turn and answers
+`needs_decision`; a launcher waiting in the queue stops after two minutes (a hold cleared a moment after its slot is
+normal) with a refusal that names the file, its note and its age. The session then tells the user and the hold's
+owner. The toolkit never clears a declared hold: only the tool that set it knows how. The working rule is the slots'
+own: set a hold after approval, immediately before the first write or the launch, and clear it before releasing the
+slot. Never hold one while waiting on the user.
+
 The refusal names a route that works per runtime: Skyrim VR through `vr-headless.py run ... --queue`, SE/AE through
 `skyrim-launch.py run ... --queue`; a user's own play session is started by the user (`shared_claims.py bind-play`). Fail open with an audit line (`tools/skyguard/queue_launch.py`), like
 the rule below. OpenCode reaches both 2026-12-09 rules through the same portable engine (no OpenCode-specific test
