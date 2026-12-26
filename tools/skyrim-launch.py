@@ -63,7 +63,9 @@ STATE_DIR = TOOLS.parent / ".claude" / "backups" / "skyrim-launch"   # $SKYRIM_L
 
 USAGE = ("usage: python tools/skyrim-launch.py run --owner NAME --queue [--test-file PATH]... [--game-file PATH]... "
          "[--approved-at WHEN] [--reason TEXT] [--queue-timeout MIN] [--hold] [--vanilla]\n"
-         "       python tools/skyrim-launch.py run --owner NAME [--vanilla]    (after --hold, once the user confirms)")
+         "       python tools/skyrim-launch.py run --owner NAME [--vanilla]    (after --hold, once the user confirms)\n"
+         "       python tools/skyrim-launch.py run --owner NAME --parent-turn [--vanilla]    (started by the process that "
+         "holds the turn and restores and releases it afterwards)")
 
 
 class Refused(Exception):
@@ -326,15 +328,13 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
         print(json.dumps({"exited": True}), flush=True)
     finally:
         clear_session()
-        if parent_turn:
-            vr.leave_parent_turn(owner)     # this run is over, whatever follows; a parent that is gone leaves the rest to us
         if started and game_still_running():
             # A game that came up late or was not followed: never restore or give the turn back under a running game.
             kept = True
             print("WARNING: a Skyrim process is still running, so {0}'s turn is KEPT and nothing was restored. Once "
                   "every game has closed: `python tools/shared_claims.py restore --owner {0}` (if files were listed), "
                   "then release each slot".format(owner), file=sys.stderr)
-        elif parent_turn and (parent := vr.parent_owned_turn(owner)) is not None:
+        elif parent_turn and (parent := vr.parent_still_holds(owner)) is not None:
             # A runner that took the turn itself started this launcher as its child and asked for this (issue #95):
             # it restores the listed files and releases the slots after this process has exited.
             print(json.dumps({"turn_left_to_parent": {
@@ -351,6 +351,10 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
                 print("WARNING: the listed files were not restored, so {}'s turn is KEPT: no other session may launch "
                       "on a half-restored install. Once the game has closed: `python tools/shared_claims.py restore "
                       "--owner {}`, then release each slot".format(owner, owner), file=sys.stderr)
+        if parent_turn:
+            # Last: until here this run's record kept other sessions off the turn's files (a parent that is gone left
+            # the restore to this run).
+            vr.leave_parent_turn(owner)
     if kept:
         return 3
     return 0 if appeared else 4

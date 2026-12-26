@@ -38,8 +38,9 @@ it listed files: then it waits until `python tools/shared_claims.py restore --ow
 A runner that takes the turn with its own process may start `run --owner NAME --parent-turn` as its child and keep
 the turn: the run does not take it over, is recorded on it (one such run at a time), and afterwards leaves the listed
 files and the slots to that runner (it prints `turn_left_to_parent`), which restores and releases once this process
-has exited. The run's exit code is then the game's. Without `--parent-turn` such a run is refused, as before. If the
-run reports that its own restoration did not finish (exit 3, "claims are KEPT"), the runner must not release.
+has exited. The run's exit code is then its own lifecycle's, not a cleanup result. Without `--parent-turn` such a run
+is refused, as before. If the run's own restoration did not finish it prints a `restoration_unfinished` line ("claims
+are KEPT"): the runner reads that line (or `shared_claims.py status`), not the exit code, and must not release.
 While waiting, X4 and flat Skyrim count as running games (shared_claims.running_games); a run without `--queue` checks
 only for Skyrim VR and SteamVR. Managed tests need a verified turn in the pinned launch queue. They record
 activity at startup and again at game exit. When restoration remains unresolved, the run keeps its claims.
@@ -1496,6 +1497,7 @@ def refuse_reused_db_session(st) -> None:
 
 CLAIM_OWNER = None   # `--owner NAME`: the shared-claims owner this run works under (tools/shared_claims.py)
 PARENT_TURN = False  # `run --parent-turn`: the process that started this run holds the turn and keeps it (issue #95)
+JOINED_PARENT = None  # (pid, start) of that process, once this run is recorded on its turn
 
 
 def pinned_ledger():
@@ -1585,6 +1587,8 @@ def claim_live_test(owner):
                 raise Refused("--parent-turn: no running process that started this run holds {}'s queued turn"
                               .format(name))
             shared_claims.join_parent_turn(name, os.getpid(), parent, path=str(ledger))
+            global JOINED_PARENT
+            JOINED_PARENT = (parent, shared_claims.process_start(parent))
             touch_claim(name)
             return None
         if held:
@@ -1641,6 +1645,10 @@ def keep_claims_for_restore(owner) -> None:
           "half-restored install. Finish with `python tools/vr-headless.py off` (or `stop`), then release each slot it holds with "
           "`python tools/shared_claims.py release SLOT --owner {}`".format(owner or "this run", owner or "NAME"),
           file=sys.stderr)
+    # The exit code cannot carry this: 2 is also an ordinary refusal, after which a runner restores and releases.
+    print(json.dumps({"restoration_unfinished": {
+        "owner": owner, "state": str(state_dir() / "state.json"),
+        "next": "finish with `off` (or `stop`); do not release the turn before that"}}), flush=True)
     if PARENT_TURN:
         print("WARNING: this run was started under its parent's turn: that parent must NOT release the turn until "
               "`off` has finished, whatever it does with its own listed files", file=sys.stderr)
@@ -1792,6 +1800,19 @@ def parent_owned_turn(owner, ledger=None):
         return None
 
 
+def parent_still_holds(owner):
+    """The pid of the parent process whose turn this run joined, while that process is alive; else None. A life
+    that cannot be read counts as alive: taking a live parent for gone would have this run restore and release a
+    turn that is not its own."""
+    if JOINED_PARENT is None or JOINED_PARENT[1] is None:
+        return None
+    import shared_claims
+    try:
+        return JOINED_PARENT[0] if shared_claims.process_alive(*JOINED_PARENT) else None
+    except (shared_claims.Unknown, OSError, ValueError):
+        return JOINED_PARENT[0]
+
+
 def leave_parent_turn(owner) -> None:
     """End of a `--parent-turn` run: take this run's record off the parent's turn. A failure only says so: the
     record lapses with this process."""
@@ -1809,18 +1830,37 @@ def finish_turn(owner) -> bool:
     `--parent-turn` the turn is left to the live parent process that holds it, and says so: its restore and release
     are not this run's to attempt, so their refusal is not this run's failure. A parent that is gone leaves them to
     this run after all, since nobody else will."""
-    if PARENT_TURN and owner:
-        parent = parent_owned_turn(owner)
+    joined = bool(PARENT_TURN and owner)
+    parent = parent_still_holds(owner) if joined else None
+    if parent is not None:
         leave_parent_turn(owner)
-        if parent is not None:
-            print(json.dumps({"turn_left_to_parent": {
-                "owner": owner, "pid": parent, "note": "the turn's listed files and slots are left to process {}, "
-                "which holds the turn; it restores and releases after this process has exited".format(parent)}}),
-                flush=True)
-            return True
+        print(json.dumps({"turn_left_to_parent": {
+            "owner": owner, "pid": parent, "note": "the turn's listed files and slots are left to process {}, "
+            "which holds the turn; it restores and releases after this process has exited".format(parent)}}),
+            flush=True)
+        return True
     restored = restore_test_files(owner)
     release_queued_claims(owner)
+    if joined:
+        leave_parent_turn(owner)        # last: until here this run's record kept other sessions off the turn's files
     return restored
+
+
+def other_live_process(details):
+    """The pid of a live process other than this one that holds a turn's slot or runs under it, else None. A life
+    that cannot be read counts as alive."""
+    import shared_claims
+    run = details.get("child_run")
+    for row in (run if isinstance(run, dict) else {}, details):
+        pid = row.get("pid")
+        if pid is None or int(pid) == os.getpid():
+            continue
+        try:
+            if shared_claims.process_alive(int(pid), str(row.get("pid_start") or "")):
+                return int(pid)
+        except (shared_claims.Unknown, OSError, ValueError):
+            return int(pid)
+    return None
 
 
 def release_queued_claims(owner) -> None:
@@ -1834,6 +1874,13 @@ def release_queued_claims(owner) -> None:
         for slot in shared_claims.SLOTS:
             details = ledger.details(slot) or {}
             if ledger.value.get(slot) == owner and str(details.get("reason", "")).startswith("queued launch"):
+                other = other_live_process(details)
+                if other is not None:
+                    # A run that was refused still ends here. A turn with no listed files has nothing unrestored to
+                    # refuse the release, so only this check keeps the turn of the process that holds it.
+                    print("note: {} stays held: process {} holds {}'s turn or runs under it".format(slot, other, owner),
+                          file=sys.stderr)
+                    continue
                 shared_claims.release(slot, owner, path=str(path))
     except (shared_claims.Refused, OSError, ValueError) as e:
         print("WARNING: queued claims not released ({}); release them with tools/shared_claims.py".format(e),
@@ -2312,7 +2359,7 @@ def cmd_status() -> int:
     return 0
 
 
-USAGE = ("usage: vr-headless {status | run --desktop background|current [--park] [--emu] [--owner NAME] "
+USAGE = ("usage: vr-headless {status | run --desktop background|current [--park] [--emu] [--owner NAME [--parent-turn]] "
          "[--queue [--hold] [--approved-at T] [--reason R] [--queue-timeout MIN] [--test-file PATH ...] [--game-file PATH ...]] | on [--park] | "
          "launch --desktop background|current [--owner NAME] | stop [--force-hung] | off [--skyrimnet-db restore|keep] | emu on|off}")
 

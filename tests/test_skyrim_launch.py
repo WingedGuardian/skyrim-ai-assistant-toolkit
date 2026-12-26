@@ -30,7 +30,7 @@ class FakeQueue:
 
     PARENT_TURN = False
 
-    def parent_owned_turn(self, owner):
+    def parent_still_holds(self, owner):
         return self.parent
 
     def leave_parent_turn(self, owner):
@@ -231,7 +231,7 @@ def test_a_run_whose_parent_is_gone_restores_and_releases_itself(sl, tmp_path, m
     _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")])
     monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: True)
     assert call(sl, queue, popen, queued=False, parent_turn=True) == 0
-    assert queue.calls[-4:] == ["leave", "restore", "release", "release-live"]
+    assert queue.calls[-4:] == ["restore", "release", "release-live", "leave"]   # protected until it has restored
 
 
 def test_parent_turn_does_not_go_with_queue(sl, capsys):

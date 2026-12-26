@@ -286,6 +286,13 @@ def turn_parent(owner, path=None, alive=process_alive, pid=None, ancestors=ances
     return next((ancestor for ancestor in ancestors(pid) if ancestor in holders), None)
 
 
+def _child_run(details) -> dict:
+    """The run recorded on a turn by join_parent_turn ({"pid", "pid_start"}), or {} (also for a value that is not a
+    record: a ledger edited by hand must not end in a traceback)."""
+    run = (details or {}).get("child_run")
+    return run if isinstance(run, dict) else {}
+
+
 def _queued_turn(details) -> bool:
     """True for a slot row written by a queue turn (not a claim made by hand)."""
     return bool(details) and details.get("kind") == "process" and str(details.get("reason", "")).startswith(
@@ -309,7 +316,7 @@ def join_parent_turn(owner, pid, parent, path=None, now=None, alive=process_aliv
         if not rows:
             raise Refused("{!r}'s turn is not held by process {}".format(owner, parent))
         for slot, details in rows:
-            run = details.get("child_run") or {}
+            run = _child_run(details)
             if run.get("pid") is not None and int(run["pid"]) != int(pid) and alive(
                     int(run["pid"]), str(run.get("pid_start") or "")):
                 raise Refused("{!r}'s turn already has a run in progress (process {}); one run at a time".format(
@@ -330,7 +337,7 @@ def leave_parent_turn(owner, pid, path=None, now=None) -> list:
     with _Lock(lock_path(ledger_file)):
         ledger = Ledger(ledger_file)
         rows = [slot for slot in SLOTS if ledger.value.get(slot) == owner
-                and int(((ledger.details(slot) or {}).get("child_run") or {}).get("pid") or 0) == int(pid)]
+                and int(_child_run(ledger.details(slot)).get("pid") or 0) == int(pid)]
         for slot in rows:
             del ledger.details(slot)["child_run"]
         if rows:
@@ -600,15 +607,18 @@ def _verdict(ledger: Ledger, slot: str, now=None, alive=process_alive, games=run
         # A run whose restoration failed keeps its claim until that state is cleared (`off` succeeded), even after
         # its process has exited and the quiet period has passed (user ruling 2026-12-08).
         unrestored = "the run's restoration has not finished ({} exists); finish it with `off`".format(pending)
-    pid = details.get("pid")
-    if pid is not None:
-        # The holder first: a RUNNING test has not restored yet by design, and must never read as "restore-unfinished"
-        # (that invites another session to restore it mid-test; 4.5.0 review A-H1).
+    # The holder first: a RUNNING test has not restored yet by design, and must never read as "restore-unfinished"
+    # (that invites another session to restore it mid-test; 4.5.0 review A-H1). A run that joined a parent's turn is
+    # that test too, whether or not the parent still lives.
+    for holder, what in ((_child_run(details), "the run under this turn (process {}) is running"),
+                         (details, "the holding process {} is running")):
+        pid = holder.get("pid")
+        if pid is None:
+            continue
         try:
-            if alive(int(pid), str(details.get("pid_start") or "")):
-                why = "the holding process {} is running".format(pid)
-                return dict(row, verdict="live", why=why + ("; it restores its test files when it finishes"
-                                                            if unrestored else ""))
+            if alive(int(pid), str(holder.get("pid_start") or "")):
+                return dict(row, verdict="live", why=what.format(pid) + (
+                    "; it restores its test files when it finishes" if unrestored else ""))
         except (Unknown, ValueError, TypeError) as error:
             return dict(row, verdict="unknown", why=str(error))
     if unrestored:
@@ -663,7 +673,7 @@ def claim(slot, owner, reason, pid=None, session=None, path=None, also_free=(), 
         if same:
             # A re-claim keeps the turn's obligations: its backed-up files and a pending restoration stay recorded, so
             # release still refuses until they are restored, and a queued turn stays the queue's (4.5.0 review F2).
-            for field in ("context", "restore_pending"):
+            for field in ("context", "restore_pending", "child_run"):
                 if previous.get(field):
                     row[field] = previous[field]
             if str(previous.get("reason") or "").startswith("queued launch: "):
@@ -798,6 +808,11 @@ def rebind_turn(owner, pid, path=None, now=None, alive=process_alive) -> list:
             if alive(int(details["pid"]), str(details.get("pid_start") or "")):
                 raise Refused("{!r}'s turn is held by the running process {}; not taking it over".format(
                     owner, details["pid"]))
+            run = _child_run(details)                   # its parent may have exited; the run is the test
+            if run.get("pid") is not None and int(run["pid"]) != int(pid) and alive(
+                    int(run["pid"]), str(run.get("pid_start") or "")):
+                raise Refused("{!r}'s turn is not taken over while a run under it is in progress (process {})".format(
+                    owner, run["pid"]))
         for slot, details in rows:
             # Keeps any rewritten_by_another_tool mark on purpose: a rebind moves the turn to the reconfirmed run's
             # process; trust comes back only when that owner touches or claims.
@@ -1283,7 +1298,7 @@ def _holder_running(owner, path, alive, caller):
         if ledger.value.get(slot) != owner:
             continue
         # The run that joined a parent's turn comes first: it is the test, whether or not the parent still lives.
-        for row in (details.get("child_run") or {}, details):
+        for row in (_child_run(details), details):
             pid = row.get("pid")
             if pid is not None and int(pid) != caller and alive(int(pid), str(row.get("pid_start") or "")):
                 return int(pid)
