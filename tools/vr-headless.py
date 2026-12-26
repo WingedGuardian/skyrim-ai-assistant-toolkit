@@ -1582,6 +1582,7 @@ def claim_live_test(owner):
         return None
     name = owner or "vr-headless"
     slot = shared_claims.SLOTS[1]
+    held = False
     try:
         held = shared_claims.Ledger(ledger).value.get(slot) == name
         if PARENT_TURN:
@@ -1622,7 +1623,8 @@ def claim_live_test(owner):
         raise Refused("cannot claim the live-test slot: {}".format(e) + (
             ". " + TURN_STAYS_HELD.format(name) if PARENT_TURN and held else ""))
     except (OSError, ValueError, shared_claims.Unknown) as e:
-        raise Refused("cannot claim the live-test slot ({}); not launching".format(e))
+        raise Refused("cannot claim the live-test slot ({}); not launching".format(e) + (
+            ". " + TURN_STAYS_HELD.format(name) if PARENT_TURN and held else ""))
     return name
 
 

@@ -1033,6 +1033,19 @@ def test_a_parent_turn_run_whose_owner_holds_no_turn_is_not_told_a_turn_stays_he
     assert "stays held" not in str(no.value)
 
 
+def test_a_parent_turn_run_stopped_by_a_check_that_could_not_run_is_told_the_turn_stays_held(L, tmp_path,
+                                                                                            monkeypatch):
+    vrh = _vrh()
+    _parent_turn(L, tmp_path, pid=4242, start="s", files=False)
+    read = sc.process_start
+    monkeypatch.setattr(vrh, "PARENT_TURN", True)
+    monkeypatch.setattr(vrh, "parent_owned_turn", lambda owner, ledger=None: 4242)
+    monkeypatch.setattr(sc, "process_start",
+                        lambda pid: (_ for _ in ()).throw(sc.Unknown("cannot tell")) if pid == 4242 else read(pid))
+    with pytest.raises(vrh.Refused, match="not launching. This run changed nothing and t's turn stays held"):
+        vrh.claim_live_test("t")
+
+
 def test_a_live_holder_keeps_its_turn_and_the_note_names_it(L, tmp_path, monkeypatch, capsys):
     vrh = _vrh()
     _parent_turn(L, tmp_path, pid=4242, start="s", files=False)
@@ -1501,7 +1514,8 @@ def test_the_queue_gives_no_turn_under_an_orphaned_hold_and_says_it_is_not_a_que
     assert str(marker) in state["waiting_for"] and "not a queue wait" in state["waiting_for"]
     assert NOTE in state["waiting_for"] and "1 h 05 min" in state["waiting_for"]
     marker.unlink()
-    assert sc.take_turn("t", games=none)["turn"] is True
+    state = sc.take_turn("t", games=none)
+    assert state["turn"] is True and "undecided_since" not in state          # the first-sight stamp goes with it
 
 
 def test_a_launch_of_another_game_is_not_held_up_by_this_installs_hold(L, tmp_path):
@@ -1545,6 +1559,7 @@ def test_a_waiter_behind_the_head_of_the_queue_is_told_about_the_hold_too(L, tmp
     state = sc.take_turn("t", games=none)
     assert state["needs_decision"] is True and state["position"] == 2
     assert "(ahead) is ahead" in state["waiting_for"] and str(marker) in state["waiting_for"]
+    assert state["waiting_for"].endswith("This is not a queue wait")
 
 
 def test_a_hold_of_a_holder_that_only_waits_for_the_user_is_not_launched_under(L, tmp_path):
@@ -1575,6 +1590,9 @@ def test_a_hold_under_another_sessions_slot_is_an_ordinary_queue_wait(L, tmp_pat
     _queued()
     state = sc.take_turn("t", games=none)
     assert state["turn"] is False and "needs_decision" not in state and state["waiting_for"].startswith("slot held")
+    # Named all the same: if that session has died, releasing its slot is not the end of this wait.
+    assert "launch hold {} ({}) is set under that claim".format(marker, NOTE) in state["waiting_for"]
+    assert "undecided_since" not in sc.queue_status()[0]
 
 
 def test_a_session_that_set_the_hold_under_its_own_slot_still_gets_its_turn(L, tmp_path):
@@ -1602,8 +1620,22 @@ def test_a_slot_of_its_own_does_not_let_a_session_launch_under_someone_elses_old
     sc.claim(sc.SLOTS[0], "t", "other work", pid=ME)
     _queued()
     state = sc.take_turn("t", games=none)
-    assert state["turn"] is False and state["needs_decision"] is True and "set before t claimed its slot" in \
-        state["waiting_for"]
+    assert state["turn"] is False and state["needs_decision"] is True
+    assert "set before t's current claim" in state["waiting_for"] and "if t set it" in state["waiting_for"]
+
+
+def test_its_own_slot_does_not_make_a_hold_its_own_while_a_session_that_awaits_the_user_holds_one_too(L, tmp_path):
+    """The other session may have written it: with no slot of its own this launch would be asked for a decision,
+    and holding an unrelated slot must not change that."""
+    marker = _declare_hold(L, tmp_path)
+    sc.claim(sc.SLOTS[1], "t", "earlier work", pid=ME)
+    sc.claim(sc.SLOTS[0], "installer", "writing", pid=ME)
+    _set(marker)
+    sc.await_user("installer", staged=True)
+    _queued()
+    state = sc.take_turn("t", games=none)
+    assert state["turn"] is False and state["needs_decision"] is True
+    assert "installer holds a slot but only waits for the user, and t holds one too" in state["waiting_for"]
 
 
 def test_a_name_only_claim_of_its_own_covers_no_hold(L, tmp_path):
@@ -1657,6 +1689,43 @@ def test_a_first_sight_stamp_nobody_can_read_is_set_again_not_waited_on(L, tmp_p
         with pytest.raises(sc.Refused, match="needs a decision"):
             sc.take_turn("t", games=none, now=start + datetime.timedelta(minutes=5))
         _queued()
+
+
+def test_hold_files_are_read_before_the_ledger_lock_is_taken(L, tmp_path, monkeypatch):
+    """One may sit on a share that does not answer; every other session's claim waits on that lock."""
+    _set(_declare_hold(L, tmp_path))
+    _queued()
+    order, read, enter = [], sc._hold_markers, sc._Lock.__enter__
+    monkeypatch.setattr(sc, "_hold_markers", lambda *a, **k: (order.append("holds"), read(*a, **k))[1])
+    monkeypatch.setattr(sc._Lock, "__enter__", lambda self: (order.append("lock"), enter(self))[1])
+    sc.take_turn("t", games=none)
+    assert order == ["holds", "lock"]
+
+
+def test_a_look_at_the_queue_that_fails_costs_one_poll_and_judges_nothing(L, tmp_path, monkeypatch):
+    """The ledger is being replaced at that instant: an asking launch is neither let through unchecked nor counted
+    as waiting under a hold, and another game's launch gets its turn without the hold files being read."""
+    _set(_declare_hold(L, tmp_path))
+    _queued()
+    real, calls = sc.Ledger, []
+
+    def ledger(path):
+        calls.append(path)
+        if len(calls) == 1:
+            raise OSError("being replaced")
+        return real(path)
+
+    monkeypatch.setattr(sc, "Ledger", ledger)
+    state = sc.take_turn("t", games=none)
+    assert state == {"turn": False, "position": 1, "of": 1,
+                     "waiting_for": "the launch holds, which could not be checked this time"}
+    assert "undecided_since" not in sc.queue_status()[0]
+    assert sc.take_turn("t", games=none)["needs_decision"] is True           # the next poll reads them
+    sc.dequeue("t")
+    sc.enqueue("other-game", "test", ME, "main", files=[])
+    calls.clear()
+    monkeypatch.setattr(sc, "_hold_markers", lambda *a, **k: pytest.fail("read the hold files"))
+    assert sc.take_turn("other-game", games=none)["turn"] is True
 
 
 def test_a_launch_the_holds_do_not_apply_to_never_reads_the_hold_files(L, tmp_path, monkeypatch):

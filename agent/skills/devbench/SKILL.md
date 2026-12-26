@@ -84,7 +84,10 @@ backup, if any, so your restore can tell its changes from yours; your next claim
 Claim again for your restore; a new claim, or your own queued run, clears the mark. A holder with an unfinished
 restore is never taken over.
 **A test's own launcher must list the files it will change** (user ruling 2026-12-08): `shared_claims.enqueue(...,
-files=[absolute paths])`, or `files=[]` when it changes none or keeps its own journal (vr-headless does). The queue
+files=[absolute paths], honors_holds=True)`, or `files=[]` when it changes none or keeps its own journal (vr-headless
+does). `honors_holds=True` makes the queue check the install's declared launch holds for this run, as the toolkit's
+launchers do: without it a runner gets its turn under another session's do-not-launch file. A runner that sets such a
+hold itself creates the file new and stops if it already exists. The queue
 refuses a test without the list, backs the files up when it grants the turn, and keeps the turn's slots until
 `python tools/shared_claims.py restore --owner NAME` has run after the game closed: it puts the originals back and
 keeps other sessions' edits to the same files. Run `seal --owner NAME` just before starting the game, after staging.

@@ -724,7 +724,6 @@ def _hold_verdicts(markers: list, ledger: Ledger, asker=None) -> list:
             waiting.add(str(owner))
         else:
             working.add(str(owner))
-    waiting -= working
     rows = []
     for marker in markers:
         row = {name: value for name, value in marker.items() if name != "set_at"}
@@ -733,13 +732,18 @@ def _hold_verdicts(markers: list, ledger: Ledger, asker=None) -> list:
         elif working:
             rows.append(dict(row, verdict="under-claim", why="a slot is held by {}; while that lasts the hold counts "
                                                             "as that session's".format(", ".join(sorted(working)))))
+        elif own_claims and waiting:
+            rows.append(dict(row, verdict="orphaned", why="{0} holds a slot but only waits for the user, and {1} "
+                             "holds one too: whose hold this is cannot be told; ask {0} or the user".format(
+                                 ", ".join(sorted(waiting)), asker)))
         elif own_claims:
             set_at = parse(marker["set_at"]) + datetime.timedelta(seconds=2)      # coarse file times
             if any(_readable_time(claimed) is not None and _readable_time(claimed) <= set_at for claimed in own_claims):
                 rows.append(dict(row, verdict="own", why="set while {} held its slot".format(asker)))
             else:
-                rows.append(dict(row, verdict="orphaned", why="set before {0} claimed its slot, so it is not {0}'s; "
-                                 "its owner or the user must clear it".format(asker)))
+                rows.append(dict(row, verdict="orphaned", why="set before {0}'s current claim, so that claim does "
+                                 "not cover it; if {0} set it, {0} clears it or writes it again, otherwise its owner "
+                                 "or the user must clear it".format(asker)))
         elif waiting:
             rows.append(dict(row, verdict="orphaned", why="{} holds a slot but only waits for the user, so nothing "
                              "is launching or writing under the hold; ask that session or the user".format(
@@ -1075,8 +1079,9 @@ def enqueue(owner, reason, pid, desktop, approved_at=None, session=None, path=No
             alive=process_alive, files=None, kind="test", game_files=None, honors_holds=False) -> dict:
     """Add a ticket for OWNER bound to process PID (re-entrant for the same process: its live ticket is returned).
     HONORS_HOLDS: this launch starts the game the install's declared launch holds are about, so take_turn gives it
-    no turn under a hold that no slot claim covers and refuses it after HOLD_GRACE. Other games' launchers and a
-    user's play session share this queue and leave it off.
+    no turn under a hold that no slot claim covers and refuses it after HOLD_GRACE. Every launcher of that game sets
+    it, a test's own runner included: without it a runner gets its turn under someone else's hold. Other games'
+    launchers and a user's play session share this queue and leave it off.
     A live ticket of OWNER held by ANOTHER process refuses: sharing it would hand that process's turn, bound to its
     pid, to this one, and either one's exit would remove the other's place (review 2026-12-08)."""
     owner = _owner_name(owner)
@@ -1150,12 +1155,16 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
         return {"turn": False, "waiting_for": "the process list cannot be read: {}".format(error)}
     # Hold files are read before the lock too (one may sit on a slow share), and only for a launch they apply to:
     # another game's launcher polling this queue never pays for them.
+    # A look that fails, or that does not show this owner's ticket (the ledger is being replaced this instant),
+    # reads nothing: under the lock an asking ticket then waits one poll instead of being judged without them.
+    markers = None
     try:
-        asks = any(type(t) is dict and t.get("owner") == owner and t.get("honors_holds")
-                   for t in Ledger(ledger_file).value.get(QUEUE) or [])
+        queued = Ledger(ledger_file).value.get(QUEUE)
+        if type(queued) is list and any(type(t) is dict and t.get("owner") == owner and t.get("honors_holds")
+                                        for t in queued):
+            markers = _hold_markers(ledger_file, now)
     except (OSError, ValueError):
-        asks = True                               # unreadable without the lock: read them, the lock decides
-    markers = _hold_markers(ledger_file, now) if asks else []
+        pass
     with _Lock(lock_path(ledger_file)):
         ledger = Ledger(ledger_file)
         tickets = _queue(ledger, alive)
@@ -1189,11 +1198,24 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
         changed = len(tickets) != len(ledger.value.get(QUEUE) or [])
         undecided = under_own = []
         if tickets[position].get("honors_holds"):
+            if markers is None:
+                if changed:
+                    _save_queue(ledger, tickets)
+                    ledger.save(now)
+                return {"turn": False, "position": position + 1, "of": len(tickets),
+                        "waiting_for": "the launch holds, which could not be checked this time"}
             # A declared hold that no slot claim covers has no owner to wait for, wherever this ticket stands: say so
             # and stop, never queue behind it in silence (2026-12-26: a run waited a night on one).
             verdicts = _hold_verdicts(markers, ledger, asker=owner)
             undecided = [hold for hold in verdicts if hold["verdict"] in ("orphaned", "unreadable")]
             under_own = [hold for hold in verdicts if hold["verdict"] == "own"]
+            # A hold under another session's claim is that claim's to end, but the waiter is told it is there: if
+            # that session has died, the slot's release is not the end of the wait.
+            covered = ["launch hold {}{} is set under that claim".format(
+                hold["hold"], " ({})".format(hold["note"]) if hold["note"] else "")
+                for hold in verdicts if hold["verdict"] == "under-claim"]
+            if covered and why:
+                why = "{}; {}".format(why, "; ".join(covered))
         if undecided:
             holds = "; ".join(_hold_text(hold) for hold in undecided)
             waited = _readable_time(tickets[position].get("undecided_since"))
@@ -1209,7 +1231,7 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
                                    "why": "a launch hold no slot claim covers"})
                 raise Refused("the launch needs a decision, not a queue wait: {}. Tell the user and the hold's owner "
                               "now; ticket removed".format(holds))
-            why = "{}; {}".format(why, holds) if why else holds + ". This is not a queue wait"
+            why = ("{}; {}".format(why, holds) if why else holds) + ". This is not a queue wait"
         elif tickets[position].pop("undecided_since", None):
             changed = True
         if why:

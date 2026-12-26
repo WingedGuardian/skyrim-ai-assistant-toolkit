@@ -185,14 +185,16 @@ the user and the hold's owner. Other games' launchers and a user's play session 
 check. The toolkit never clears a declared hold: only the tool that set it knows how.
 
 A session that sets a hold around its own launch takes the queue turn first and sets the hold after: a runner
-process takes the turn itself, writes the hold, starts the launcher with `--parent-turn`, clears the hold, then
-restores (only when the turn listed files; without any, `restore` refuses) and releases. If the launcher printed
-`restoration_unfinished`, the runner finishes that before it releases. Write the hold file new each time: a file
-moved or copied into place keeps its old time.
+process takes the turn itself with `shared_claims.enqueue(..., honors_holds=True)` (without that option its turn is
+not checked against the declared holds, and it could start under another session's), creates the hold file new and
+stops if it already exists, starts the launcher with `--parent-turn`, clears the hold, then restores (only when the
+turn listed files; without any, `restore` refuses) and releases. If the launcher printed `restoration_unfinished`,
+the runner finishes that before it releases. A file moved or copied into place keeps its old time, so write it new.
 
 A session that already holds a slot and then queues a launch is the one case where a file time is compared, and only
 against its own claim: a hold written after that claim lets the launch through and the turn record names it
-(`under_own_holds`), an older one stops it. Prefer the runner sequence above: a ticket that queues behind another
+(`under_own_holds`); an older one stops it, and so does any hold while another session that waits for the user holds
+a slot as well. A hold under another session's working claim is named in what the waiter is told, without a refusal. Prefer the runner sequence above: a ticket that queues behind another
 while its owner holds a slot makes both wait until one times out.
 
 The working rule is the slots' own: take a hold after approval, immediately before the first write or the launch,
