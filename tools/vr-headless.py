@@ -1589,8 +1589,8 @@ def claim_live_test(owner):
             # turn stays bound to that runner, and this run is recorded on it so that a second one cannot start.
             parent = parent_owned_turn(name, ledger) if held else None
             if parent is None:
-                raise Refused("--parent-turn: no running process that started this run holds {0}'s queued turn. "
-                              "{1}".format(name, TURN_STAYS_HELD.format(name)))
+                raise Refused("--parent-turn: no running process that started this run holds {}'s queued turn"
+                              .format(name) + (". " + TURN_STAYS_HELD.format(name) if held else ""))
             # Read before the run is recorded: a run recorded under a parent it cannot recognise afterwards would
             # take that parent for gone and clean up a turn that is not its own.
             parent_start = shared_claims.process_start(parent)
@@ -1619,7 +1619,8 @@ def claim_live_test(owner):
         shared_claims.claim(slot, name, "vr-headless run", pid=os.getpid(), also_free=shared_claims.SLOTS,
                             path=str(ledger))
     except shared_claims.Refused as e:
-        raise Refused("cannot claim the live-test slot: {}".format(e))
+        raise Refused("cannot claim the live-test slot: {}".format(e) + (
+            ". " + TURN_STAYS_HELD.format(name) if PARENT_TURN and held else ""))
     except (OSError, ValueError, shared_claims.Unknown) as e:
         raise Refused("cannot claim the live-test slot ({}); not launching".format(e))
     return name

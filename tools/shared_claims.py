@@ -656,6 +656,11 @@ def _age(minutes: int) -> str:
     return "{} h {:02d} min".format(minutes // 60, minutes % 60) if minutes >= 60 else "{} min".format(minutes)
 
 
+def _ascii(text) -> str:
+    """ASCII like every other ledger text: `status` prints to consoles and pipes that cannot encode more."""
+    return str(text).encode("ascii", "backslashreplace").decode("ascii")
+
+
 def _hold_markers(ledger_file: Path, now=None) -> list:
     """The declared hold files that are set, as read from disk. No ledger and no lock: callers read these BEFORE
     taking the ledger lock, because a path on a share that does not answer must not stall every other session."""
@@ -668,68 +673,88 @@ def _hold_markers(ledger_file: Path, now=None) -> list:
                 type(e) is dict and isinstance(e.get("path"), str) and e["path"].strip() for e in entries):
             raise ValueError('expected a list of {"path": FILE, "note": TEXT}')
     except (OSError, ValueError) as error:
-        return [{"hold": str(declared), "note": "", "verdict": "unreadable",
-                 "why": "the declared launch holds in {} cannot be read ({}), so no hold can be ruled out; fix or "
-                        "remove that file".format(declared, error)}]
+        return [{"hold": _ascii(declared), "note": "", "verdict": "unreadable",
+                 "why": _ascii("the declared launch holds in {} cannot be read ({}), so no hold can be ruled out; fix "
+                               "or remove that file".format(declared, error))}]
     now = now or now_utc()
     rows = []
     for entry in entries:
         marker = Path(entry["path"])
-        # ASCII like every other ledger text: `status` prints to consoles and pipes that cannot encode more.
-        row = {"hold": str(marker),
-               "note": str(entry.get("note") or "").encode("ascii", "backslashreplace").decode("ascii")}
+        row = {"hold": _ascii(marker), "note": _ascii(entry.get("note") or "")}
         if not marker.is_absolute():
-            rows.append(dict(row, verdict="unreadable", why="the declared hold path {} is not a full path, so whether "
-                             "it is set would depend on who asks; declare the full path".format(marker)))
+            rows.append(dict(row, verdict="unreadable", why=_ascii(
+                "the declared hold path {} is not a full path, so whether it is set would depend on who asks; "
+                "declare the full path".format(marker))))
             continue
         try:
             changed = datetime.datetime.fromtimestamp(marker.stat().st_mtime, datetime.timezone.utc)
         except (OSError, ValueError) as error:
-            # Windows reports a share that does not answer as "not found" too, with another code than a missing file
-            # (2) or folder (3): only those two mean the hold is not set.
-            if isinstance(error, FileNotFoundError) and getattr(error, "winerror", None) in (None, 2, 3):
+            # Only a missing file (Windows error 2) or a missing folder on a drive that is there (3) means "not
+            # set". A share that does not answer and a drive letter this logon does not have are "not found" too.
+            code = getattr(error, "winerror", None)
+            if isinstance(error, FileNotFoundError) and (code in (None, 2) or (
+                    code == 3 and Path(marker.anchor).exists())):
                 continue
             rows.append(dict(row, verdict="unreadable",
-                             why="the hold file {} cannot be checked ({})".format(marker, error)))
+                             why=_ascii("the hold file {} cannot be checked ({})".format(marker, error))))
             continue
         rows.append(dict(row, set_at=stamp(changed),
                          age_minutes=max(0, int((now - changed).total_seconds() // 60))))
     return rows
 
 
-def _claimed_by(claimed_at, moment) -> bool:
-    """True when a claim made at CLAIMED_AT was in place at MOMENT. A claim with no readable time counts: a hold is
-    never called ownerless on a guess."""
-    try:
-        return parse(str(claimed_at)) <= moment + datetime.timedelta(seconds=2)
-    except (ValueError, TypeError):
-        return True
-
-
-def _hold_verdicts(markers: list, ledger: Ledger, ignore=()) -> list:
-    """A verdict for each set hold. A hold belongs to a claim only when it was set after that claim was made: a
-    session claims a slot, then sets its hold. A slot claimed later by someone else does not adopt an old hold, and
-    slots in IGNORE (their holders only wait for the user) own none."""
-    claims = [(str(ledger.value.get(slot)), (ledger.details(slot) or {}).get("claimed_at"))
-              for slot in SLOTS if ledger.value.get(slot) and slot not in ignore]
+def _hold_verdicts(markers: list, ledger: Ledger, asker=None) -> list:
+    """A verdict for each set hold, for `status` (ASKER None) or for ASKER's queued launch.
+    - "under-claim": another session holds a slot and is not merely waiting for the user. While that lasts the hold
+      cannot be told apart from that session's own, and the slot is the thing to wait for.
+    - "own": ASKER holds a slot and the hold file was written after ASKER claimed it.
+    - "orphaned": none of the above. Nobody is launching or writing under it and no queue wait ends it.
+    Whose hold it is is never guessed from another session's claim times: only ASKER's own claim is compared, and a
+    claim whose details are another owner's or have no time covers nothing."""
+    working, waiting, own_claims = set(), set(), []
+    for slot in SLOTS:
+        owner = ledger.value.get(slot)
+        if not owner:
+            continue
+        details = ledger.details(slot) or {}
+        details = details if details.get("owner") == owner else {}       # another tool's leftovers prove nothing
+        if owner == asker:
+            own_claims.append(details.get("claimed_at"))
+        elif isinstance(details.get("awaiting_user"), dict):
+            waiting.add(str(owner))
+        else:
+            working.add(str(owner))
+    waiting -= working
     rows = []
     for marker in markers:
         row = {name: value for name, value in marker.items() if name != "set_at"}
         if row.get("verdict"):
             rows.append(row)
-            continue
-        set_at = parse(marker["set_at"])
-        owners = sorted({owner for owner, claimed_at in claims if _claimed_by(claimed_at, set_at)})
-        if owners:
-            rows.append(dict(row, verdict="under-claim", why="set while {} held a slot it still holds; that claim is "
-                                                            "the thing to wait for".format(", ".join(owners))))
-        elif claims:
-            rows.append(dict(row, verdict="orphaned", why="set before {} claimed a slot, so it is not that claim's; "
-                             "its owner or the user must clear it".format(", ".join(sorted({o for o, _ in claims})))))
+        elif working:
+            rows.append(dict(row, verdict="under-claim", why="a slot is held by {}; while that lasts the hold counts "
+                                                            "as that session's".format(", ".join(sorted(working)))))
+        elif own_claims:
+            set_at = parse(marker["set_at"]) + datetime.timedelta(seconds=2)      # coarse file times
+            if any(_readable_time(claimed) is not None and _readable_time(claimed) <= set_at for claimed in own_claims):
+                rows.append(dict(row, verdict="own", why="set while {} held its slot".format(asker)))
+            else:
+                rows.append(dict(row, verdict="orphaned", why="set before {0} claimed its slot, so it is not {0}'s; "
+                                 "its owner or the user must clear it".format(asker)))
+        elif waiting:
+            rows.append(dict(row, verdict="orphaned", why="{} holds a slot but only waits for the user, so nothing "
+                             "is launching or writing under the hold; ask that session or the user".format(
+                                 ", ".join(sorted(waiting)))))
         else:
             rows.append(dict(row, verdict="orphaned", why="no session holds a slot, so nobody is launching or writing "
                                                           "under it; its owner or the user must clear it"))
     return rows
+
+
+def _readable_time(value):
+    try:
+        return parse(str(value)) if value else None
+    except (ValueError, TypeError):
+        return None
 
 
 def _hold_text(hold: dict) -> str:
@@ -739,21 +764,14 @@ def _hold_text(hold: dict) -> str:
         hold["hold"], " ({})".format(hold["note"]) if hold["note"] else "", _age(hold["age_minutes"]), hold["why"])
 
 
-def _awaiting_user(ledger: Ledger) -> set:
-    return {slot for slot in SLOTS if isinstance((ledger.details(slot) or {}).get("awaiting_user"), dict)}
-
-
 def launch_holds(path=None, now=None) -> list:
     """The declared launch holds that are set now. A launch hold is a marker file outside the two slots that tells
     sessions not to launch (a study's collector pause, an installer's do-not-start file). An install declares its
     markers in the ledger's file name plus `.launch-holds.json`: a list of {"path": FULL PATH, "note": who sets it
-    and how it is cleared}.
-    Verdicts: "under-claim" (set while a current slot holder already held its slot: wait for that claim), "orphaned"
-    (no such claim: nothing is launching or writing under it, and no queue wait will ever end it), "unreadable".
+    and how it is cleared}. Verdicts: see _hold_verdicts ("under-claim", "orphaned", "unreadable").
     Nothing here clears a hold: only the tool that set it knows how."""
     ledger_file = Path(path) if path else _queue_ledger()
-    ledger = Ledger(ledger_file)
-    return _hold_verdicts(_hold_markers(ledger_file, now), ledger, ignore=_awaiting_user(ledger))
+    return _hold_verdicts(_hold_markers(ledger_file, now), Ledger(ledger_file))
 
 
 def claim(slot, owner, reason, pid=None, session=None, path=None, also_free=(), now=None) -> dict:
@@ -1130,7 +1148,14 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
         running = games()
     except Unknown as error:
         return {"turn": False, "waiting_for": "the process list cannot be read: {}".format(error)}
-    markers = _hold_markers(ledger_file, now)      # also before the lock: a hold file may sit on a slow share
+    # Hold files are read before the lock too (one may sit on a slow share), and only for a launch they apply to:
+    # another game's launcher polling this queue never pays for them.
+    try:
+        asks = any(type(t) is dict and t.get("owner") == owner and t.get("honors_holds")
+                   for t in Ledger(ledger_file).value.get(QUEUE) or [])
+    except (OSError, ValueError):
+        asks = True                               # unreadable without the lock: read them, the lock decides
+    markers = _hold_markers(ledger_file, now) if asks else []
     with _Lock(lock_path(ledger_file)):
         ledger = Ledger(ledger_file)
         tickets = _queue(ledger, alive)
@@ -1162,19 +1187,21 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
             elif running:
                 why = "game or VR running: " + ", ".join(running)
         changed = len(tickets) != len(ledger.value.get(QUEUE) or [])
-        undecided = []
+        undecided = under_own = []
         if tickets[position].get("honors_holds"):
             # A declared hold that no slot claim covers has no owner to wait for, wherever this ticket stands: say so
             # and stop, never queue behind it in silence (2026-12-26: a run waited a night on one).
-            undecided = [hold for hold in _hold_verdicts(markers, ledger, ignore=_awaiting_user(ledger))
-                         if hold["verdict"] != "under-claim"]
+            verdicts = _hold_verdicts(markers, ledger, asker=owner)
+            undecided = [hold for hold in verdicts if hold["verdict"] in ("orphaned", "unreadable")]
+            under_own = [hold for hold in verdicts if hold["verdict"] == "own"]
         if undecided:
             holds = "; ".join(_hold_text(hold) for hold in undecided)
-            since = tickets[position].get("undecided_since")
-            if not since:
+            waited = _readable_time(tickets[position].get("undecided_since"))
+            waited = now - waited if waited is not None else None
+            if waited is None or waited < datetime.timedelta(0):     # first sight, or a stamp nobody can use
                 tickets[position]["undecided_since"] = stamp(now)    # a hold cleared a moment after its slot is
                 changed = True                                       # no reason to stop
-            elif now - parse(since) >= HOLD_GRACE:
+            elif waited >= HOLD_GRACE:
                 ticket = tickets.pop(position)
                 _save_queue(ledger, tickets)
                 ledger.save(now)
@@ -1260,8 +1287,11 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
         ledger.save(now)
         for row in overtaken:                   # logged once the change is saved
             _log(ledger_file, row)
-        _log(ledger_file, {"at": stamp(now), "event": "turn", **ticket, "context": context})
-    return dict(ticket, turn=True, context=context)
+        _log(ledger_file, {"at": stamp(now), "event": "turn", **ticket, "context": context,
+                           **({"under_own_holds": [hold["hold"] for hold in under_own]} if under_own else {})})
+    turn = dict(ticket, turn=True, context=context)
+    # Said, not assumed: the hold was written while OWNER held its slot, which does not prove OWNER wrote it.
+    return dict(turn, under_own_holds=under_own) if under_own else turn
 
 
 # --------------------------------------------------------------------------- test files (user ruling 2026-12-08)

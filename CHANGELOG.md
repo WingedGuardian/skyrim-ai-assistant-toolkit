@@ -27,12 +27,12 @@
 - **A "do not launch" marker file outside the two slots is now visible, and Skyrim's queued launchers no longer
   wait behind one that no slot claim covers.** An install can declare such files (a study's collector pause, an
   installer's do-not-start file) in a file beside the launch ledger. `shared_claims.py status` then lists each one
-  that is set, with its age. A hold set by a session that held a slot at the time, and still holds it, is that
-  session's: its slot is the thing to wait for. Any other set hold is reported as `orphaned`. Under one,
-  `vr-headless.py run --queue` and `skyrim-launch.py run --queue` get no turn, are told it is not a queue wait, and
-  are refused after five minutes with the file, its note and its age, instead of waiting out their timeout. Other
-  games' launchers and a user's play session in the same queue are not affected. Nothing in the toolkit clears a
-  declared hold. Without the declaration file nothing changes.
+  that is set, with its age. While another session works under a slot, the hold counts as that session's and the
+  slot is the thing to wait for. With both slots free, or held only by a session that waits for the user, the hold
+  is reported as `orphaned`. Under one, `vr-headless.py run --queue` and `skyrim-launch.py run --queue` get no
+  turn, are told it is not a queue wait, and are refused after five minutes with the file, its note and its age,
+  instead of waiting out their timeout. Other games' launchers and a user's play session in the same queue do not
+  get this check. Nothing in the toolkit clears a declared hold. Without the declaration file nothing changes.
 - Shared preservation core pinned to f364a43 (adds the agent mailbox, its MCP server, its registration and waking).
 
 ## v4.6.0 — 2026-12-23

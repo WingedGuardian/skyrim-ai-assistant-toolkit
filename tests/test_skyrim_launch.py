@@ -416,3 +416,17 @@ def test_devbench_own_reads_the_game_folder_not_the_toolkit_folder(tmp_path, mon
     monkeypatch.setenv("SKYRIM_GAME_ROOT", str(game))
     monkeypatch.setattr(dbo, "ROOT", tmp_path / "toolkit")
     assert dbo._port() == 8920            # read from the game folder; the toolkit folder holds no exe
+
+
+def test_whether_a_turn_listed_files_is_read_from_the_ledger_and_a_failed_read_names_the_restore(sl, tmp_path,
+                                                                                                monkeypatch):
+    import shared_claims
+    monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "claims.json"))
+    monkeypatch.setenv("SHARED_CLAIMS_LOCK", str(tmp_path / "claims.lock"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))          # no machine pin decides this test
+    assert sl.turn_lists_files("tester") is False                               # no turn, so no listed files
+    monkeypatch.setattr(shared_claims, "test_files", lambda owner, path=None: {"folder": "x"})
+    assert sl.turn_lists_files("tester") is True
+    monkeypatch.setattr(shared_claims, "test_files",
+                        lambda owner, path=None: (_ for _ in ()).throw(shared_claims.Refused("two folders")))
+    assert sl.turn_lists_files("tester") is True                                # `restore` then says so itself

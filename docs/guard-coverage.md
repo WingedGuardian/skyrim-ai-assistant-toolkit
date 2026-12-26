@@ -170,28 +170,33 @@ any other name is not read):
 
 | Verdict | Meaning |
 |---|---|
-| `under-claim` | A session that holds a slot now already held it when the hold was set. The hold is that claim's; whether the claim is live is the slot's own verdict. |
-| `orphaned` | No such claim: both slots are free, or they were claimed after the hold was set, or their holder only waits for the user. No queue wait ends this. |
-| `unreadable` | The declaration, or the file, could not be read; a path that is not a full path is reported this way too. |
+| `under-claim` | Another session holds a slot and is not merely waiting for the user. While that lasts the hold counts as that session's, and the slot is the thing to wait for; whether that claim is live is the slot's own verdict. |
+| `orphaned` | Both slots are free, or their holder only waits for the user. Nothing is launching or writing under the hold, and no queue wait ends it. |
+| `unreadable` | The declaration or the file could not be read. A path that is not a full path, a drive this logon does not have and a share that does not answer are reported this way, never as "not set". |
+
+Whose hold it is is never worked out from another session's claim times or the file's age: a reclaim, a copied file
+or a share's clock would each give a wrong answer.
 
 A launcher started with `vr-headless.py run --queue` or `skyrim-launch.py run --queue` queues as a launch the holds
 apply to. Under an orphaned or unreadable hold it gets no turn, wherever it stands in the queue, and the answer says
 `needs_decision`. After five minutes of that (a hold cleared shortly after its slot is normal) the queue refuses it
 and removes its ticket; for an orphaned hold the refusal names the file, its note and its age. The session then tells
-the user and the hold's owner. Other games' launchers and a user's play session share the queue and are not held up
-by these holds. The toolkit never clears a declared hold: only the tool that set it knows how.
+the user and the hold's owner. Other games' launchers and a user's play session share the queue and do not get this
+check. The toolkit never clears a declared hold: only the tool that set it knows how.
 
-Two sequences work for a session that sets a hold around its own launch:
+A session that sets a hold around its own launch takes the queue turn first and sets the hold after: a runner
+process takes the turn itself, writes the hold, starts the launcher with `--parent-turn`, clears the hold, then
+restores (only when the turn listed files; without any, `restore` refuses) and releases. If the launcher printed
+`restoration_unfinished`, the runner finishes that before it releases. Write the hold file new each time: a file
+moved or copied into place keeps its old time.
 
-1. Claim the shared-config slot (`shared_claims.py claim active_shared_config_owner ...`), set the hold, queue the
-   launch, clear the hold when the launcher has exited, release the slot. The launcher gives back only the slot the turn added, so the claimed slot still covers
-   the hold while it is cleared.
-2. A runner process takes the queue turn itself, sets the hold, starts the launcher with `--parent-turn`, clears the
-   hold, then restores and releases.
+A session that already holds a slot and then queues a launch is the one case where a file time is compared, and only
+against its own claim: a hold written after that claim lets the launch through and the turn record names it
+(`under_own_holds`), an older one stops it. Prefer the runner sequence above: a ticket that queues behind another
+while its owner holds a slot makes both wait until one times out.
 
-A hold set with no slot held, then `run --queue`, is refused after the five minutes: nothing says whose it is. The
-working rule is the slots' own: take a hold after approval, immediately before the first write or the launch, and
-never keep one while waiting on the user.
+The working rule is the slots' own: take a hold after approval, immediately before the first write or the launch,
+and never keep one while waiting on the user.
 
 ## Game files a running test holds (2026-12-09): W-GAME-FILE-HELD / S-GAME-FILE-HELD
 

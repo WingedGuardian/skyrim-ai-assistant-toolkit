@@ -827,6 +827,7 @@ def test_a_parents_turn_carries_one_run_at_a_time(L, tmp_path):
         assert sorted(sc.join_parent_turn("t", first.pid, ME)) == sorted(sc.SLOTS)
         child = _launcher_child("--parent-turn")
         assert "already has a run in progress (process {})".format(first.pid) in child["refused"]
+        assert "t's turn stays held" in child["refused"]
         # A run that never joined the turn has no part in its cleanup: nothing restored or freed, and no warning
         # about a restore that was never this run's to make.
         assert child["finished"] is True and "WARNING" not in child["err"], child
@@ -1021,6 +1022,15 @@ def test_a_holder_whose_pid_is_not_a_number_keeps_its_turn(L, tmp_path, monkeypa
     vrh.release_queued_claims("t")
     assert _held_by(L) == {slot: ("t", "edited by hand") for slot in sc.SLOTS}
     assert "could not be checked" in capsys.readouterr().err
+
+
+def test_a_parent_turn_run_whose_owner_holds_no_turn_is_not_told_a_turn_stays_held(L, monkeypatch):
+    vrh = _vrh()
+    L.write_text(json.dumps({"updated": None, **{slot: None for slot in sc.SLOTS}}))
+    monkeypatch.setattr(vrh, "PARENT_TURN", True)
+    with pytest.raises(vrh.Refused, match="no running process that started this run holds t's queued turn") as no:
+        vrh.claim_live_test("t")
+    assert "stays held" not in str(no.value)
 
 
 def test_a_live_holder_keeps_its_turn_and_the_note_names_it(L, tmp_path, monkeypatch, capsys):
@@ -1379,12 +1389,67 @@ def test_a_hold_set_under_a_held_slot_is_reported_under_that_claim(L, tmp_path):
     assert row["verdict"] == "under-claim" and "installer" in row["why"]
 
 
-def test_a_slot_claimed_after_the_hold_was_set_does_not_adopt_it(L, tmp_path):
-    """A hold abandoned hours ago is not covered by whoever claims a slot next."""
-    marker = _set(_declare_hold(L, tmp_path), minutes_ago=300)
+def test_whose_hold_it_is_is_not_guessed_from_another_sessions_claim(L, tmp_path):
+    """File times and claim times of other sessions prove nothing either way (a reclaim, a copied file, a share's
+    clock): while another session works under a slot, the hold is reported under that claim, whatever its age."""
+    _set(_declare_hold(L, tmp_path), minutes_ago=300)
     sc.claim(sc.SLOTS[0], "later", "other work", pid=ME)
     (row,) = sc.launch_holds()
-    assert row["verdict"] == "orphaned" and "set before later claimed a slot" in row["why"]
+    assert row["verdict"] == "under-claim" and "later" in row["why"] and "counts as that session's" in row["why"]
+
+
+def test_a_holder_that_only_waits_for_the_user_covers_no_hold_and_is_named(L, tmp_path):
+    marker = _declare_hold(L, tmp_path)
+    sc.claim(sc.SLOTS[0], "installer", "writing", pid=ME)
+    _set(marker)
+    sc.await_user("installer", staged=True)
+    (row,) = sc.launch_holds()
+    assert row["verdict"] == "orphaned" and "installer holds a slot but only waits for the user" in row["why"]
+
+
+def test_slot_details_left_by_another_owner_prove_nothing_about_a_hold(L, tmp_path):
+    """Another tool rewrote the slot to a new owner and left the old owner's details: its waiting mark is not the
+    new owner's."""
+    marker = _declare_hold(L, tmp_path)
+    sc.claim(sc.SLOTS[0], "old", "writing", pid=ME)
+    sc.await_user("old", staged=True)
+    led = sc.Ledger(L)
+    led.value[sc.SLOTS[0]] = "new"
+    led.save(sc.now_utc())
+    _set(marker)
+    (row,) = sc.launch_holds()
+    assert row["verdict"] == "under-claim" and "new" in row["why"]
+
+
+@pytest.mark.parametrize("code,anchor_exists,expected", [(2, True, []), (3, True, []), (3, False, ["unreadable"]),
+                                                         (53, True, ["unreadable"]), (67, True, ["unreadable"])],
+                         ids=["no-file", "no-folder", "no-drive", "host-does-not-answer", "no-such-share"])
+def test_only_a_missing_file_or_folder_means_the_hold_is_not_set(L, tmp_path, monkeypatch, code, anchor_exists,
+                                                                 expected):
+    """Windows calls a drive letter this logon lacks and a share that does not answer "not found" as well."""
+    marker = _declare_hold(L, tmp_path)
+    real_stat, real_exists = Path.stat, Path.exists
+
+    def stat(self, *args, **kwargs):
+        if self == marker:
+            error = FileNotFoundError(2, "not found")
+            error.winerror = code
+            raise error
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(Path, "exists", lambda self: anchor_exists if str(self) == marker.anchor else real_exists(self))
+    assert [row["verdict"] for row in sc.launch_holds()] == expected
+
+
+def test_a_hold_path_with_characters_a_console_cannot_print_is_escaped(L, tmp_path, capsys):
+    marker = tmp_path / "HOLD-\u00e9\u4e2d"
+    Path(str(L) + sc.HOLDS_SUFFIX).write_text(json.dumps([{"path": str(marker), "note": "caf\u00e9"}]),
+                                              encoding="utf-8")
+    _set(marker)
+    (row,) = sc.launch_holds()
+    assert row["hold"].isascii() and row["note"].isascii() and row["why"].isascii()
+    assert sc.main(["status"]) == 0 and capsys.readouterr().out.isascii()
 
 
 def test_a_hold_declaration_that_cannot_be_read_is_reported_not_ignored(L, tmp_path):
@@ -1493,6 +1558,16 @@ def test_a_hold_of_a_holder_that_only_waits_for_the_user_is_not_launched_under(L
     assert state["turn"] is False and state["needs_decision"] is True and str(marker) in state["waiting_for"]
 
 
+def test_a_session_that_awaits_the_user_still_gets_its_own_launch_under_its_own_hold(L, tmp_path):
+    """Its own queued run is a supported flow; only OTHER sessions' waiting marks stop covering a hold."""
+    marker = _declare_hold(L, tmp_path)
+    sc.claim(sc.SLOTS[0], "t", "installing", pid=ME)
+    _set(marker)
+    sc.await_user("t", staged=True)
+    _queued()
+    assert sc.take_turn("t", games=none)["turn"] is True
+
+
 def test_a_hold_under_another_sessions_slot_is_an_ordinary_queue_wait(L, tmp_path):
     marker = _declare_hold(L, tmp_path)
     sc.claim(sc.SLOTS[0], "installer", "writing", pid=ME)
@@ -1508,7 +1583,18 @@ def test_a_session_that_set_the_hold_under_its_own_slot_still_gets_its_turn(L, t
     sc.claim(sc.SLOTS[0], "t", "installing", pid=ME)
     _set(marker)
     _queued()
-    assert sc.take_turn("t", games=none)["turn"] is True
+    state = sc.take_turn("t", games=none)
+    assert state["turn"] is True
+    # Said, not assumed: written while t held its slot does not prove t wrote it.
+    assert [hold["hold"] for hold in state["under_own_holds"]] == [str(marker)]
+    turn = [json.loads(line) for line in Path(str(L) + ".claims-log.jsonl").read_text().splitlines()][-1]
+    assert turn["event"] == "turn" and turn["under_own_holds"] == [str(marker)]
+
+
+def test_a_turn_with_no_hold_set_says_nothing_about_holds(L, tmp_path):
+    _declare_hold(L, tmp_path)
+    _queued()
+    assert "under_own_holds" not in sc.take_turn("t", games=none)
 
 
 def test_a_slot_of_its_own_does_not_let_a_session_launch_under_someone_elses_old_hold(L, tmp_path):
@@ -1516,7 +1602,70 @@ def test_a_slot_of_its_own_does_not_let_a_session_launch_under_someone_elses_old
     sc.claim(sc.SLOTS[0], "t", "other work", pid=ME)
     _queued()
     state = sc.take_turn("t", games=none)
-    assert state["turn"] is False and state["needs_decision"] is True
+    assert state["turn"] is False and state["needs_decision"] is True and "set before t claimed its slot" in \
+        state["waiting_for"]
+
+
+def test_a_name_only_claim_of_its_own_covers_no_hold(L, tmp_path):
+    """A claim with no recorded time cannot show the hold came after it."""
+    marker = _declare_hold(L, tmp_path)
+    led = sc.Ledger(L)
+    led.value[sc.SLOTS[0]] = "t"
+    led.save(sc.now_utc())
+    _set(marker)
+    _queued()
+    assert sc.take_turn("t", games=none)["needs_decision"] is True
+
+
+def test_an_unreadable_hold_declaration_stops_a_queued_launch_too(L, tmp_path):
+    Path(str(L) + sc.HOLDS_SUFFIX).write_text("{not json", encoding="utf-8")
+    _queued()
+    state = sc.take_turn("t", games=none)
+    assert state["needs_decision"] is True and "cannot be read" in state["waiting_for"]
+
+
+def test_a_waiter_behind_the_head_is_refused_after_the_five_minutes_as_well(L, tmp_path):
+    _set(_declare_hold(L, tmp_path))
+    sc.enqueue("ahead", "test", ME, "main", files=[])
+    _queued()
+    start = sc.now_utc()
+    sc.take_turn("t", games=none, now=start)
+    with pytest.raises(sc.Refused, match="needs a decision"):
+        sc.take_turn("t", games=none, now=start + datetime.timedelta(minutes=5))
+    assert [ticket["owner"] for ticket in sc.queue_status()] == ["ahead"]
+
+
+def test_a_poll_under_a_hold_rewrites_the_ledger_once_not_every_ten_seconds(L, tmp_path):
+    _set(_declare_hold(L, tmp_path))
+    _queued()
+    start = sc.now_utc()
+    sc.take_turn("t", games=none, now=start)
+    first = L.read_bytes()
+    sc.take_turn("t", games=none, now=start + datetime.timedelta(seconds=10))
+    assert L.read_bytes() == first
+
+
+def test_a_first_sight_stamp_nobody_can_read_is_set_again_not_waited_on(L, tmp_path):
+    _set(_declare_hold(L, tmp_path))
+    _queued()
+    for bad in ("not a time", 12, "2999-01-01T00:00:00+00:00"):
+        led = sc.Ledger(L)
+        led.value[sc.QUEUE][0]["undecided_since"] = bad
+        led.save(sc.now_utc())
+        start = sc.now_utc()
+        assert sc.take_turn("t", games=none, now=start)["needs_decision"] is True
+        with pytest.raises(sc.Refused, match="needs a decision"):
+            sc.take_turn("t", games=none, now=start + datetime.timedelta(minutes=5))
+        _queued()
+
+
+def test_a_launch_the_holds_do_not_apply_to_never_reads_the_hold_files(L, tmp_path, monkeypatch):
+    """Another game's launcher polls this queue every two seconds; a hold on a share that does not answer must not
+    cost it anything."""
+    _set(_declare_hold(L, tmp_path))
+    sc.enqueue("other-game", "test", ME, "main", files=[])
+    monkeypatch.setattr(sc, "_hold_markers", lambda *a, **k: pytest.fail("read the hold files"))
+    assert sc.take_turn("other-game", games=none)["turn"] is True
 
 
 def test_the_vr_launcher_queues_as_a_launch_the_holds_apply_to_and_ends_its_wait_on_the_refusal(L, tmp_path,
