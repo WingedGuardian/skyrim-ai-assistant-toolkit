@@ -35,6 +35,9 @@ are kept), before the turn is released. `--game-file PATH` lists a file the game
 (SkyrimNet settings, not saves): it is reset to its original after exit, the live copy kept in the journal.
 The held turn is bound to the process that exited, so after 30 quiet minutes another session may release it, unless
 it listed files: then it waits until `python tools/shared_claims.py restore --owner NAME` has run.
+A runner that takes the turn with its own process and starts `run --owner NAME` as its child keeps the turn: the run
+does not take it over, and afterwards it leaves the listed files and the slots to that runner (it prints
+`turn_left_to_parent`), which restores and releases once this process has exited. Its exit code is then the game's.
 While waiting, X4 and flat Skyrim count as running games (shared_claims.running_games); a run without `--queue` checks
 only for Skyrim VR and SteamVR. Managed tests need a verified turn in the pinned launch queue. They record
 activity at startup and again at game exit. When restoration remains unresolved, the run keeps its claims.
@@ -1571,6 +1574,11 @@ def claim_live_test(owner):
     slot = shared_claims.SLOTS[1]
     try:
         if shared_claims.Ledger(ledger).value.get(slot) == name:
+            if parent_owned_turn(name, ledger) is not None:
+                # A runner that took the turn itself started this run as its child (issue #95): the turn stays bound
+                # to that runner, which is alive for as long as this run lasts.
+                touch_claim(name)
+                return None
             # The run reconfirmed after `--hold`: take the turn over from the waiting process that exited, so the turn
             # reads as live while this run lasts (4.5.0 re-review N2).
             shared_claims.rebind_turn(name, os.getpid(), path=str(ledger))
@@ -1748,6 +1756,37 @@ def restore_test_files(owner) -> bool:
         print("WARNING: the test's listed files were not restored ({}); the turn stays held. After the game has "
               "closed: `python tools/shared_claims.py restore --owner {}`".format(e, owner), file=sys.stderr)
         return False
+
+
+def parent_owned_turn(owner, ledger=None):
+    """The pid of a live process that holds `owner`'s turn and started this one (directly or through a shell), else
+    None. Such a runner took the turn itself and runs this launcher as its child: it restores the turn's listed files
+    and releases its slots after this process has exited, and shared_claims refuses both to anyone else while it
+    lives (issue #95). A check that cannot be made answers None, which is the behaviour from before the check."""
+    if not owner:
+        return None
+    import shared_claims
+    try:
+        return shared_claims.turn_parent(owner, path=str(ledger or shared_claims.write_ledger_path()))
+    except (Refused, shared_claims.Refused, shared_claims.Unknown, OSError, ValueError):
+        return None
+
+
+def finish_turn(owner) -> bool:
+    """After a run: put back the files the turn listed, then release the slots it claimed. False when the listed
+    files were not restored: the run is then not a success, whatever the game did (4.5.0 review F4). A turn held by
+    a live parent process is left to it, and says so: its restore and release are not this run's to attempt, so
+    their refusal is not this run's failure."""
+    parent = parent_owned_turn(owner)
+    if parent is not None:
+        print(json.dumps({"turn_left_to_parent": {
+            "owner": owner, "pid": parent,
+            "note": "the turn's listed files and slots are left to process {}, which holds the turn".format(parent)}}),
+            flush=True)
+        return True
+    restored = restore_test_files(owner)
+    release_queued_claims(owner)
+    return restored
 
 
 def release_queued_claims(owner) -> None:
@@ -2326,8 +2365,7 @@ def main(argv) -> int:
                     code = cmd_run(desktop, park="--park" in flags, emu="--emu" in flags, force="--force" in flags)
                 finally:                  # also covers the reconfirmed run after `--queue --hold`
                     if not RESTORE_UNFINISHED:    # an unfinished restore keeps the turn (cmd_run said so)
-                        restored = restore_test_files(CLAIM_OWNER)
-                        release_queued_claims(CLAIM_OWNER)
+                        restored = finish_turn(CLAIM_OWNER)
                 # A run whose listed files were not restored is not a success, whatever the game did (4.5.0 review
                 # F4; skyrim-launch.py returns 3 the same way).
                 return 3 if code == 0 and not restored else code

@@ -191,6 +191,101 @@ def process_alive(pid: int, start: str) -> bool:
     return abs((parse(current) - parse(start)).total_seconds()) <= 0.001
 
 
+def _parent_pids() -> dict:
+    """{pid: parent pid} of every running process, from one look. {} when it cannot be read."""
+    found = {}
+    if sys.platform != "win32":
+        try:
+            entries = [entry for entry in os.scandir("/proc") if entry.name.isdigit()]
+        except OSError:
+            return {}
+        for entry in entries:
+            try:
+                found[int(entry.name)] = int(Path(entry.path, "stat").read_text().rsplit(")", 1)[1].split()[1])
+            except (OSError, IndexError, ValueError):   # it ended meanwhile, or is not ours to read
+                continue
+        return found
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):                      # PROCESSENTRY32W
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", ctypes.c_long), ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.Process32FirstW.argtypes = kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)               # TH32CS_SNAPPROCESS
+    if not snapshot or snapshot == wintypes.HANDLE(-1).value:
+        return {}
+    try:
+        entry = Entry()
+        entry.dwSize = ctypes.sizeof(Entry)
+        more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while more:
+            found[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
+            more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snapshot)
+    return found
+
+
+def _started(pid: int):
+    """When a running PID started, as a number that orders processes; None when it is not running or cannot be read."""
+    try:
+        start = process_start(pid)
+        if start is None:
+            return None
+        return float(start[len("ticks:"):]) if start.startswith("ticks:") else parse(start).timestamp()
+    except (Unknown, OSError, ValueError):
+        return None
+
+
+def ancestor_pids(pid=None, parents=None, started=_started, depth=32) -> list:
+    """The pids of the processes that started PID (this process by default), nearest first. The system keeps a
+    process's parent pid after that parent has exited, and the number can be given to a new process: so the chain
+    ends at a 'parent' that started after its child, since it never started it. It also ends at a process that is
+    not running or cannot be read, so an answer is never longer than what was seen."""
+    child = os.getpid() if pid is None else int(pid)
+    parents = _parent_pids() if parents is None else parents
+    chain, seen, child_started = [], {child}, started(child)
+    while child_started is not None and len(chain) < depth:
+        parent = parents.get(child)
+        if not parent or parent in seen:
+            break
+        parent_started = started(parent)
+        if parent_started is None or parent_started > child_started:
+            break
+        chain.append(parent)
+        seen.add(parent)
+        child, child_started = parent, parent_started
+    return chain
+
+
+def turn_parent(owner, path=None, alive=process_alive, pid=None, ancestors=ancestor_pids):
+    """The pid of the live process holding OWNER's turn when it started PID (this process by default), directly or
+    through other processes; else None. That is a runner which took the turn itself and runs a launcher as its
+    child: the turn, its listed files and its slots are that runner's to restore and release (issue #95). A turn
+    held by PID itself, by a process that has exited, or by a live process that is no ancestor is not a parent's.
+    Unknown propagates, as for any liveness question."""
+    pid = os.getpid() if pid is None else int(pid)
+    ledger = Ledger(Path(path) if path else _queue_ledger())
+    holders = set()
+    for slot in SLOTS:
+        details = ledger.details(slot) or {}
+        held = details.get("pid")
+        if ledger.value.get(slot) == owner and held is not None and int(held) != pid:
+            if alive(int(held), str(details.get("pid_start") or "")):
+                holders.add(int(held))
+    if not holders:
+        return None
+    return next((ancestor for ancestor in ancestors(pid) if ancestor in holders), None)
+
+
 def running_games() -> list:
     """Image names of running game/VR/loader processes. A failed read raises Unknown, never returns []."""
     if sys.platform != "win32":

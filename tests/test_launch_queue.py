@@ -644,6 +644,179 @@ def test_a_turn_held_by_a_running_process_is_not_taken_over(L, tmp_path):
         sc.rebind_turn("t", ME, alive=live)
 
 
+# --- a parent process owns the turn and runs the launcher as its child (issue #95) -------------------------------
+
+def _parent_turn(L, tmp_path, pid=None, start=None):
+    """This test process takes a queued turn for owner "t" with one declared file, changes it and seals. With `pid`,
+    the turn is then recorded as held by that process instead."""
+    config = tmp_path / "c.yaml"
+    config.write_bytes(b"a: 1\n")
+    sc.enqueue("t", "test", ME, "background", files=[str(config)])
+    sc.take_turn("t", games=none)
+    config.write_bytes(b"a: TEST\n")
+    sc.seal("t")
+    if pid is not None:
+        led = sc.Ledger(L)
+        for slot in sc.SLOTS:
+            led.details(slot).update(pid=pid, pid_start=start)
+        led.save(sc.now_utc())
+    return config
+
+
+def _sleeper():
+    import subprocess
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    return proc
+
+
+def _held_by(L):
+    led = sc.Ledger(L)
+    return {slot: (led.value.get(slot), (led.details(slot) or {}).get("pid")) for slot in sc.SLOTS}
+
+
+CHILD = r"""
+import contextlib, importlib.util, io, json, sys
+sys.path.insert(0, sys.argv[1])
+spec = importlib.util.spec_from_file_location("vrh_child", sys.argv[1] + "/vr-headless.py")
+vrh = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vrh)
+out, err = io.StringIO(), io.StringIO()
+result = {}
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+    try:
+        result["claimed"] = vrh.claim_live_test("t")
+    except vrh.Refused as error:
+        result["refused"] = str(error)
+    result["finished"] = vrh.finish_turn("t")
+result.update(out=out.getvalue(), err=err.getvalue())
+print(json.dumps(result))
+"""
+
+
+def _launcher_child():
+    import subprocess
+    done = subprocess.run([sys.executable, "-B", "-c", CHILD, str(TOOLS)], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_a_live_ancestor_that_holds_the_turn_is_named_as_its_parent(L, tmp_path):
+    import subprocess
+    _parent_turn(L, tmp_path)
+    code = "import sys; sys.path.insert(0, sys.argv[1]); import shared_claims as sc; print(sc.turn_parent('t'))"
+    done = subprocess.run([sys.executable, "-B", "-c", code, str(TOOLS)], capture_output=True, text=True, timeout=60)
+    assert done.stdout.strip() == str(ME), done
+
+
+def test_a_process_is_not_its_own_turns_parent(L, tmp_path):
+    _parent_turn(L, tmp_path)
+    assert sc.turn_parent("t") is None
+
+
+def test_a_live_holder_that_is_not_an_ancestor_is_not_a_parent(L, tmp_path):
+    other = _sleeper()
+    try:
+        _parent_turn(L, tmp_path, pid=other.pid, start=sc.process_start(other.pid))
+        assert sc.turn_parent("t") is None
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_holder_that_has_exited_is_not_a_parent(L, tmp_path):
+    _parent_turn(L, tmp_path, pid=ME + 100000, start="gone")
+    dead = lambda pid, start: False
+    assert sc.turn_parent("t", alive=dead, ancestors=lambda pid: [ME + 100000]) is None
+
+
+def test_an_owner_with_no_turn_has_no_parent(L):
+    assert sc.turn_parent("nobody") is None
+
+
+def test_a_reused_pid_in_the_parent_chain_is_not_an_ancestor():
+    """Windows keeps a process's parent pid after that parent exits, and the number can be given to a new process:
+    a 'parent' that started after its child never started it."""
+    starts = {10: 300.0, 20: 200.0, 30: 250.0, 40: 100.0}
+    parents = {10: 20, 20: 30, 30: 40}                  # 30 started after 20: the pid was reused
+    assert sc.ancestor_pids(10, parents=parents, started=starts.get) == [20]
+    starts[30] = 150.0
+    assert sc.ancestor_pids(10, parents=parents, started=starts.get) == [20, 30, 40]
+
+
+def test_a_parent_chain_that_loops_or_cannot_be_read_ends(L):
+    assert sc.ancestor_pids(10, parents={10: 20, 20: 10}, started={10: 2.0, 20: 1.0}.get) == [20]
+    assert sc.ancestor_pids(10, parents={}, started=lambda pid: 1.0) == []
+    assert sc.ancestor_pids(10, parents={10: 20}, started=lambda pid: None) == []
+
+
+def test_this_process_has_a_real_parent_chain():
+    chain = sc.ancestor_pids()
+    assert chain and chain[0] == os.getppid() and ME not in chain
+
+
+def test_the_launcher_under_a_parents_turn_leaves_the_files_and_the_slots_to_the_parent(L, tmp_path):
+    """Issue #95: the parent restores its declared files and releases its slots after the child has exited. The child
+    must not report a cleanup failure for work that is not its own."""
+    config = _parent_turn(L, tmp_path)
+    child = _launcher_child()
+    assert "refused" not in child, child                 # it runs under the parent's turn; nothing is taken over
+    assert child["claimed"] is None
+    assert child["finished"] is True
+    assert "WARNING" not in child["err"], child["err"]
+    assert str(ME) in child["out"] and "left to" in child["out"]
+    assert _held_by(L) == {slot: ("t", ME) for slot in sc.SLOTS}             # still the parent's turn
+    assert config.read_bytes() == b"a: TEST\n"                                # not restored by the child
+    sc.restore("t", games=none)                                               # the parent finishes its own turn
+    assert config.read_bytes() == b"a: 1\n"
+    for slot in sc.SLOTS:
+        sc.release(slot, "t")
+    assert _held_by(L) == {slot: (None, None) for slot in sc.SLOTS}
+
+
+def test_the_launcher_does_not_run_under_a_turn_held_by_an_unrelated_running_process(L, tmp_path):
+    """Unchanged: a second run for a turn another live process holds is refused, and nothing is released early."""
+    other = _sleeper()
+    try:
+        config = _parent_turn(L, tmp_path, pid=other.pid, start=sc.process_start(other.pid))
+        child = _launcher_child()
+        assert "held by the running process" in child["refused"]
+        assert child["finished"] is False
+        assert "were not restored" in child["err"]
+        assert _held_by(L) == {slot: ("t", other.pid) for slot in sc.SLOTS}
+        assert config.read_bytes() == b"a: TEST\n"
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_launcher_that_owns_its_turn_still_restores_releases_and_reports_a_failed_restore(L, tmp_path, monkeypatch):
+    vrh = _vrh()
+    config = tmp_path / "c.yaml"
+    config.write_bytes(b"a: 1\n")
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    vrh.wait_for_turn("h", "background", "r", None, 1, sleep=lambda s: None, files=[str(config)])
+    config.write_bytes(b"a: TEST\n")
+    vrh.seal_test_files("h")
+    monkeypatch.setattr(sc, "running_games", lambda: ["skyrimvr.exe"])
+    assert vrh.finish_turn("h") is False                                      # a genuine failure is still reported
+    assert _held_by(L) == {slot: ("h", ME) for slot in sc.SLOTS}
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    assert vrh.finish_turn("h") is True
+    assert config.read_bytes() == b"a: 1\n"
+    assert _held_by(L) == {slot: (None, None) for slot in sc.SLOTS}
+
+
+@pytest.mark.parametrize("parent,restored,expected", [(4242, False, 0), (None, False, 3), (None, True, 0)],
+                         ids=["parent-owned", "own-turn-restore-failed", "own-turn-restored"])
+def test_the_exit_code_is_the_games_unless_the_launchers_own_restore_failed(L, monkeypatch, parent, restored, expected):
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "cmd_run", lambda desktop, **_: 0)
+    monkeypatch.setattr(sc, "turn_parent", lambda owner, **_: parent)
+    monkeypatch.setattr(vrh, "restore_test_files", lambda owner: restored)
+    monkeypatch.setattr(vrh, "release_queued_claims", lambda owner: None)
+    assert vrh.main(["run", "--owner", "a", "--desktop", "background"]) == expected
+
+
 def test_restore_give_up_releases_a_file_that_keeps_failing(L, tmp_path, monkeypatch, capsys):
     """Re-review N3: a persisting OS error keeps the turn held (retry); `restore --give-up` (the user's call) records
     it under kept, so the turn can be released."""

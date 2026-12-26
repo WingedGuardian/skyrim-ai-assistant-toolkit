@@ -23,9 +23,13 @@ def sl(monkeypatch):
 class FakeQueue:
     """The vr-headless queue helpers, recording the order they were called in."""
 
-    def __init__(self, restored=True):
+    def __init__(self, restored=True, parent=None):
         self.calls = []
         self.restored = restored
+        self.parent = parent                # the pid of a live parent process that holds the turn, if one does
+
+    def parent_owned_turn(self, owner):
+        return self.parent
 
     def refuse_foreign_claims(self, owner):
         self.calls.append("foreign")
@@ -180,6 +184,31 @@ def test_the_reconfirmed_run_takes_over_the_held_turn_without_a_second_one(sl, t
     assert call(sl, queue, popen, queued=False) == 0
     assert not any(isinstance(c, tuple) and c[0] == "turn" for c in queue.calls)
     assert queue.calls[:2] == ["claim", "seal"] and queue.calls[-3:] == ["restore", "release", "release-live"]
+
+
+def test_a_turn_held_by_a_live_parent_process_is_left_to_it(sl, tmp_path, monkeypatch, capsys):
+    """Issue #95: a runner that took the turn itself and starts this launcher as its child restores and releases
+    afterwards; the launcher reports what the game did, not a cleanup that is not its own."""
+    queue = FakeQueue(parent=4242)
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")], restored=False)     # the parent has not restored yet
+    monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: True)
+    assert call(sl, queue, popen, queued=False) == 0
+    assert "restore" not in queue.calls and "release" not in queue.calls
+    captured = capsys.readouterr()
+    assert "KEPT" not in captured.err and "WARNING" not in captured.err
+    left = json.loads(captured.out.strip().splitlines()[-1])["turn_left_to_parent"]
+    assert (left["owner"], left["pid"]) == ("tester", 4242)
+
+
+def test_a_game_still_running_keeps_the_turn_even_under_a_parents_turn(sl, tmp_path, monkeypatch, capsys):
+    queue = FakeQueue(parent=4242)
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")])
+    monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: True)
+    monkeypatch.setattr(sl, "game_still_running", lambda: True)
+    assert call(sl, queue, popen, queued=False) == 3
+    assert "KEPT" in capsys.readouterr().err
 
 
 def test_a_run_without_queue_and_without_a_held_turn_refuses(sl, tmp_path, monkeypatch):

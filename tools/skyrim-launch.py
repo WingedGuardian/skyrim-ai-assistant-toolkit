@@ -330,6 +330,13 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
             print("WARNING: a Skyrim process is still running, so {0}'s turn is KEPT and nothing was restored. Once "
                   "every game has closed: `python tools/shared_claims.py restore --owner {0}` (if files were listed), "
                   "then release each slot".format(owner), file=sys.stderr)
+        elif (parent := vr.parent_owned_turn(owner)) is not None:
+            # A runner that took the turn itself started this launcher as its child (issue #95): it restores the
+            # listed files and releases the slots after this process has exited, and nobody else may meanwhile.
+            print(json.dumps({"turn_left_to_parent": {
+                "owner": owner, "pid": parent,
+                "note": "the turn's listed files and slots are left to process {}, which holds the turn".format(parent)}}),
+                flush=True)
         else:
             vr.restore_test_files(owner)
             if test_files_restored(owner):
