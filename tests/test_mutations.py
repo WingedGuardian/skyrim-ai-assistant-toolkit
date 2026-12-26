@@ -151,8 +151,8 @@ CLI_FLOOR_MUTATIONS = [pytest.param(path, before, after, "tests/test_cli_python_
 
 SHARED_CLAIMS_MUTATIONS = [pytest.param("tools/shared_claims.py", before, after, "tests/test_shared_claims.py::" + test,
     id="shared-claims-" + name) for before, after, test, name in (
-    ('            if alive(int(pid), str(details.get("pid_start") or "")):\n                why = ',
-     "            if False:\n                why = ",
+    ('            if alive(int(pid), str(holder.get("pid_start") or "")):\n                return dict(row, verdict="live"',
+     '            if False:\n                return dict(row, verdict="live"',
      "test_a_running_holder_process_keeps_the_claim_live_however_old", "holder-alive"),
     ('    if running:\n        return dict(row, verdict="live"', '    if False:\n        return dict(row, verdict="live"',
      "test_a_running_game_keeps_the_claim_live", "game-running"),
@@ -9774,9 +9774,10 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _AU]
 
 # 4.5.0 review fixes in the launch queue (A-H1, A-M4, B8): one twin per clause.
 _RV = [
-    ('tools/shared_claims.py', '    pid = details.get("pid")\n    if pid is not None:\n        # The holder first:',
-     '    pid = details.get("pid")\n    if unrestored:\n        return dict(row, verdict="restore-unfinished", why=unrestored)\n'
-     '    if pid is not None:\n        # The holder first:',
+    ('tools/shared_claims.py',
+     '    # The holder first: a RUNNING test has not restored yet by design, and must never read as "restore-unfinished"\n',
+     '    if unrestored:\n        return dict(row, verdict="restore-unfinished", why=unrestored)\n'
+     '    # The holder first: a RUNNING test has not restored yet by design, and must never read as "restore-unfinished"\n',
      'tests/test_launch_queue.py::test_a_running_test_reads_as_live_not_restore_unfinished',
      'queue-A-H1-live-before-unrestored'),
     ('tools/shared_claims.py', '    holder = _holder_running(owner, path, alive, os.getpid() if caller is None else caller)\n',
@@ -9808,7 +9809,8 @@ _RV = [
     ('tools/shared_claims.py', '            if alive(int(details["pid"]), str(details.get("pid_start") or "")):\n                raise Refused("{!r}\'s turn is held',
      '            if False:\n                raise Refused("{!r}\'s turn is held',
      'tests/test_launch_queue.py::test_a_turn_held_by_a_running_process_is_not_taken_over', 'queue-N2-no-live-takeover'),
-    ('tools/vr-headless.py', '            shared_claims.rebind_turn(name, os.getpid(), path=str(ledger))\n', '',
+    ('tools/vr-headless.py', '                shared_claims.rebind_turn(name, os.getpid(), path=str(ledger))\n',
+     '                pass\n',
      'tests/test_vr_headless.py::test_the_reconfirmed_run_rebinds_its_turn', 'queue-N2-vr-headless-rebinds'),
     ('tools/shared_claims.py', '        if bare and (ticket.get("files") or ticket.get("game_files")):\n', '        if False:\n',
      'tests/test_launch_queue.py::test_a_name_only_claim_cannot_take_a_turn_that_backs_up_files',
@@ -14348,7 +14350,8 @@ _R450_REVIEW = [
      'tests/test_launch_queue.py::test_a_second_turn_over_an_unrestored_one_is_refused', 'turn-over-unrestored'),
     ('tools/shared_claims.py', '    if pending and Path(str(pending)).exists():\n        return "the run\'s restoration has not finished ({} exists); finish it with `off`".format(pending)\n    return None', '    if False:\n        return None\n    return None',
      'tests/test_launch_queue.py::test_a_turn_with_an_unfinished_off_is_not_retaken', 'turn-over-pending-off'),
-    ('tools/shared_claims.py', '            for field in ("context", "restore_pending"):', '            for field in ():',
+    ('tools/shared_claims.py', '            for field in ("context", "restore_pending", "child_run"):',
+     '            for field in ("child_run",):',
      'tests/test_launch_queue.py::test_a_reclaim_keeps_the_turns_restore_obligation', 'reclaim-keeps-context'),
     ('tools/shared_claims.py', '            if str(previous.get("reason") or "").startswith("queued launch: "):', '            if False:',
      'tests/test_launch_queue.py::test_a_reclaim_keeps_the_turns_restore_obligation', 'reclaim-keeps-queued-reason'),
