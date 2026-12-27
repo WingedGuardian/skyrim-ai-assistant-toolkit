@@ -47,6 +47,9 @@ again with `native_unavailable` set to true.
   nothing, allow the server and the command in `~/.gemini/antigravity-cli/settings.json` under `permissions.allow`:
   `mcp(agent-mailbox/*)`, and `command(...)` with the whole command line the mailbox gives.
 - **A closed session** is never opened by a message. The sender is told, and the message arrives when you open it again.
+  Codex keeps a conversation running for about a minute after you close its window; a message in that minute is still
+  worked on there.
+- **A message may come twice**, marked "it may be a repeat", when the mailbox could not see whether it arrived.
 
 A message starts an ordinary turn: it uses your plan like any other, and runs with the permissions that session already
 has. So that two agents cannot go on answering each other without end, one session gets at most 20 deliveries an hour
