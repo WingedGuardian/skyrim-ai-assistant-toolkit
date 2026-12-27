@@ -253,6 +253,27 @@ def test_one_folder_is_finished_before_the_next_is_zipped(install, monkeypatch):
     assert run(cfg)["failed"] == 0 and len(seen) == 2 and seen[1].count(True) == 1
 
 
+def test_saying_off_stops_a_cleanup_that_is_running(install, monkeypatch):
+    cfg, task, _ = install
+    second = cfg["root"] / "out/second-task"
+    second.mkdir()
+    (second / "data.txt").write_text("b line\n" * 50_000)
+    os.utime(second / "data.txt", (time.time() - 20 * DAY,) * 2)
+    module, answers = h._archive_module(), []
+    real, yes = module.archive_folder, h.consent.read
+
+    def then_off(*args, **kwargs):
+        monkeypatch.setattr(h.consent, "read", lambda root: {"answer": "off", "kinds": []})
+        answers.append(1)
+        return real(*args, **kwargs)
+    monkeypatch.setattr(module, "archive_folder", then_off)
+    monkeypatch.setattr(h, "_archive_module", lambda: module)
+    done = run(cfg)
+    assert len(answers) == 1 and done["deferred"] == 1 and "switched" in done["paused"]
+    assert [(task / "deep/data.txt").exists(), (second / "data.txt").exists()].count(True) == 1
+    monkeypatch.setattr(h.consent, "read", yes)
+
+
 def test_what_was_done_is_said_by_name(install, capsys):
     cfg, task, _ = install
     run(cfg)

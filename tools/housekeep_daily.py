@@ -620,6 +620,8 @@ def clean_builds(cfg, dry=False) -> str:
         return guard.why_protected(path)
 
     def busy():
+        if not housekeep.consent.may(cfg["root"], "builds"):
+            return "the user switched cleaning off"
         running = running_games([*cfg["pause_while_running"], *COMPILERS])
         return "{} is running".format(", ".join(running)) if running else \
             "the time for today is up" if time.monotonic() > end else ""

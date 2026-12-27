@@ -60,6 +60,17 @@ def test_without_your_approval_or_switch_it_only_lists_what_it_would_do(install,
     assert str(old.parents[1]) in review and "newest 2" in review
 
 
+def test_saying_off_stops_the_deleting(install, monkeypatch):
+    cfg, old = install
+    plan, consent = hd.housekeep_builds.plan, hd.housekeep.consent
+
+    def then_off(*args):
+        monkeypatch.setattr(consent, "read", lambda root: {"answer": "off", "kinds": []})
+        return plan(*args)
+    monkeypatch.setattr(hd.housekeep_builds, "plan", then_off)
+    assert "switched" in hd.clean_builds(cfg) and old.exists()
+
+
 def test_nothing_is_deleted_while_a_compiler_runs(install, monkeypatch):
     cfg, old = install
     monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: [n for n in names if n == "ninja.exe"])

@@ -2222,11 +2222,14 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
             print('REFUSED: archive cleanup version has not been approved after first-output review: '+cleanup_code_sha256())
             return {'gib':0,'failed':1,'deferred':0} if summary else 1
     pause_reason = ""
+    agreed = consent.classes(cfg["root"])
 
     def paused(*, force=False):
         nonlocal pause_reason
         if pause is not None and not pause_reason:
             pause_reason = pause(force=force)
+        if not pause_reason and agreed and not consent.classes(cfg["root"]):
+            pause_reason = "the user switched cleaning off"
         return bool(pause_reason)
 
     def did(action):
@@ -2234,7 +2237,6 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
 
     now = time.time() if now is None else now
     order = [c for c in CLASSES if not only or c in only]
-    agreed = consent.classes(cfg["root"])
     if paused():
         deferred = sum(a["class"] in order for a in plan_doc["actions"])
         return {"gib": 0, "failed": 0, "deferred": deferred, "paused": pause_reason} if summary else 1
