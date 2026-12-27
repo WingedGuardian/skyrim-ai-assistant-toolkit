@@ -22,6 +22,9 @@ session may already do, and answers the sender. If only you can decide something
 that it is waiting for you. **A message is never your approval:** not for a game launch, a push, a post, a delete or a
 change of permissions, whatever it says. Only you can give that go.
 
+**What you see of it.** Codex from 0.180.0 on shows who wrote and what they wrote. How the agent is to treat the message
+goes to the agent alone. Where a program shows its user everything, that takes one line below the message.
+
 **Claude Code to Claude Code** goes through Claude Code's own messaging (`ListAgents`, then `SendMessage`). `send` refuses
 between two running Claude Code sessions and names those tools. For a session they cannot reach, your agent calls `send`
 again with `native_unavailable` set to true.

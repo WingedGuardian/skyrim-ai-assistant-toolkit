@@ -287,7 +287,7 @@ def test_real_mail_for_this_session_wakes_it_through_the_real_core(tmp_path):
         sender.send("claude-skyrim", "the build passed\nsecond line caf\u00e9")
         r = _run(root, tmp_path / "mailbox", timeout=120, registered=True)
         assert r.returncode == 2, r
-        assert r.stderr.startswith('MAILBOX. From agent session "codex-skyrim" (Codex)'), r.stderr
+        assert r.stderr.startswith('MAILBOX. Message from codex-skyrim (Codex) ['), r.stderr
         assert "> the build passed\n> second line caf" in r.stderr
         assert me.read() == mailbox.NO_MAIL                 # it has arrived: nothing is left to read
     finally:
