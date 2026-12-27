@@ -13,6 +13,7 @@ next session's start note. Policy: docs/RETENTION.md.
 import collections
 import ctypes
 import datetime
+import fnmatch
 import hashlib
 import importlib.util
 import io
@@ -33,18 +34,21 @@ housekeep = sys.modules.get("housekeep") or importlib.util.module_from_spec(_spe
 if "housekeep" not in sys.modules:
     sys.modules["housekeep"] = housekeep
     _spec.loader.exec_module(housekeep)
+_builds_spec = importlib.util.spec_from_file_location("housekeep_builds", Path(__file__).with_name("housekeep_builds.py"))
+housekeep_builds = importlib.util.module_from_spec(_builds_spec)
+_builds_spec.loader.exec_module(housekeep_builds)
 
 # Every file lives under the CONFIG's root, never this module's: a test with its own config can never touch -- or
 # trigger a run against -- the real install's state. last-plan.json is overwritten each run, never a series.
 NAMES = {"LOG": "daily.log", "PLAN": "last-plan.json", "REVIEW": "REVIEW-NEEDED.md", "ALERTS": "alerts.txt",
-         "SIZES": "agent-output-size.json", "STAMP": "last-daily.json", "PROGRESS": "daily-inventory.sqlite3"}
+         "SIZES": "agent-output-size.json", "BUILDS": "OLD-BUILDS.md", "STAMP": "last-daily.json", "PROGRESS": "daily-inventory.sqlite3"}
 
 
 def f(cfg, name) -> Path:
     return Path(cfg["root"]) / ".claude" / "diag" / "housekeep" / NAMES[name]
 GIB = 1024 ** 3
 CODE_FILES = ("housekeep.py", "housekeep_archive.py", "housekeep_archive_policy.py", "housekeep_daily.py",
-              "housekeep_backups.py", "modding_harness/housekeep_budget.py", "modding_harness/windows_recycle.py")
+              "housekeep_backups.py", "housekeep_builds.py", "housekeep_destination.py", "modding_harness/housekeep_budget.py", "modding_harness/windows_recycle.py")
 
 
 class DailyDeferred(RuntimeError):
@@ -526,6 +530,75 @@ def run(cfg, dry=False, now=None) -> str:
     log(cfg, "{} {} ({:.1f}s, inventory units saved {}, reused {})\nStages: {}\n{}".format(
         stamp, summary, time.monotonic() - started, control.saved, control.reused, control.timing_note(), buf.getvalue()))
     return "housekeep: " + summary + " -- " + str(f(cfg, "LOG"))
+
+
+def build_settings(cfg) -> dict:
+    """`builds` from the config, checked: a setting that cannot be meant is refused, not guessed at."""
+    given = cfg["builds"]
+    if not isinstance(given, dict) or set(given) - set(housekeep_builds.DEFAULTS):
+        raise ValueError("builds takes only {}".format(", ".join(sorted(housekeep_builds.DEFAULTS))))
+    out = dict(housekeep_builds.DEFAULTS, **given)
+    if out["mode"] not in ("off", "report", "delete"):
+        raise ValueError('builds.mode is "off", "report" or "delete"')
+    for name in ("roots", "installed"):
+        if not isinstance(out[name], list) or any(not isinstance(p, str) or not p for p in out[name]):
+            raise ValueError("builds.{} must be a list of folders".format(name))
+    for name, least in (("keep_newest", 1), ("idle_hours", 1)):
+        if isinstance(out[name], bool) or not isinstance(out[name], (int, float)) or not out[name] >= least:
+            raise ValueError("builds.{} must be a number of at least {}".format(name, least))
+    out["roots"] = [str(housekeep._abs(cfg, p)) for p in out["roots"]]
+    out["installed"] = [str(housekeep._abs(cfg, p)) for p in out["installed"]] or \
+        [str(housekeep._abs(cfg, p) / "SKSE" / "Plugins") for p in cfg["live_roots"]]
+    return out
+
+
+def clean_builds(cfg, dry=False) -> str:
+    """Old builds lose what the compiler makes again (housekeep_builds.py) -> one line for the session, or "". It deletes only
+    with this code approved AND builds.mode "delete"; otherwise the list goes to OLD-BUILDS.md."""
+    settings = build_settings(cfg)
+    if settings["mode"] == "off" or not settings["roots"]:
+        return ""
+    low_priority()
+    tokens, roots = housekeep.live_state_tokens(cfg), [Path(root) for root in settings["roots"]]
+    globs = [glob.lower().replace("\\", "/") for glob in cfg["protected_globs"]]
+
+    def protected(build):
+        root = next((r for r in roots if r in build.parents), build.parent)
+        if housekeep.names_build(tokens, build, root):
+            return "named in the Live state block"
+        path = str(build).lower().replace("\\", "/")
+        if any(glob.startswith(path + "/") or fnmatch.fnmatch(path, glob) for glob in globs):
+            return "protected_globs"
+        return ""
+
+    def playing():
+        games = running_games(cfg["pause_while_running"])
+        return "{} is running".format(", ".join(games)) if games else ""
+    now = time.time()
+    doc = housekeep_builds.plan(settings, protected, now)
+    size = lambda rows: "{:.1f} GiB".format(sum(row["bytes"] for row in rows) / GIB)     # noqa: E731
+    act = settings["mode"] == "delete" and approved(cfg) and not dry
+    f(cfg, "BUILDS").parent.mkdir(parents=True, exist_ok=True)
+    lines = ["# Old builds", "", "Files a compiler makes again, of builds that are not among the newest {} of their project, not used "
+             "for {:g} hours, and not needed by anything (docs/RETENTION.md).".format(settings["keep_newest"], settings["idle_hours"]),
+             "", "## {} ({})".format("Cleaned" if act else "Would be cleaned", size(doc["clean"])), ""]
+    lines += ["- {}  {}".format(size([row]), row["path"]) for row in sorted(doc["clean"], key=lambda r: -r["bytes"])]
+    lines += ["", "## Kept whole ({})".format(size(doc["kept"])), ""]
+    lines += ["- {}  {}: {}".format(size([row]), row["path"], row["why"]) for row in sorted(doc["kept"], key=lambda r: -r["bytes"])]
+    atomic_text(f(cfg, "BUILDS"), "\n".join(lines) + "\n")
+    if not doc["clean"]:
+        return ""
+    if not act:
+        return "{} old build(s) would free {}: see {}{}".format(len(doc["clean"]), size(doc["clean"]), f(cfg, "BUILDS"), "" if
+                settings["mode"] == "delete" else ' (builds.mode "delete" in .claude/housekeep.json lets housekeep do it)')
+    done = housekeep_builds.apply(doc, settings, protected, now, stop=playing)
+    left = {path for path, _ in done["left"]}
+    log(cfg, "old builds: {} file(s), {:.2f} GiB deleted\n{}\nleft: {}".format(done["files"], done["bytes"] / GIB, "\n".join(
+        path for row in doc["clean"] if row["path"] not in left for path, _, _ in row["files"] if path not in left),
+        "; ".join("{} ({})".format(path, why) for path, why in done["left"]) or "nothing"))
+    note = "deleted {:.1f} GiB of compiler files from {} old build(s)".format(
+        done["bytes"] / GIB, sum(row["path"] not in left for row in doc["clean"]))
+    return note + ("; {} left, first: {}".format(len(done["left"]), done["left"][0][1]) if done["left"] else "")
 
 
 def main(argv, *, cli=False) -> int:

@@ -1,0 +1,117 @@
+"""The build cleanup inside the daily run: when it only reports, when it deletes, and that no other failure stops it."""
+import os
+from types import SimpleNamespace
+
+import pytest
+
+from test_housekeep_rules import h, hd
+
+DAY, NOW = 86400, 2_000_000_000.0
+
+
+@pytest.fixture
+def install(tmp_path, monkeypatch):
+    cfg = dict(h.DEFAULTS, root=tmp_path, live_roots=["Data"], builds={"mode": "delete", "roots": ["projects"]})
+    cfg["approved_sha256"] = hd.code_sha256()
+    monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: 0))
+    monkeypatch.setattr(hd, "low_priority", lambda: None)
+    monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: [])
+    for name, days in (("one", 3), ("two", 4), ("old", 9)):
+        for rel, text in (("CMakeCache.txt", "CMAKE_PROJECT_NAME:STATIC=P\n"), ("a.obj", "o" * 1000), ("p.dll", name)):
+            path = tmp_path / "projects" / name / "build" / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            os.utime(path, (NOW - days * DAY,) * 2)
+    return cfg, tmp_path / "projects/old/build/a.obj"
+
+
+def test_an_approved_run_deletes_and_says_how_much(install):
+    cfg, old = install
+    note = hd.clean_builds(cfg)
+    assert not old.exists() and "deleted" in note and "1 old build" in note
+    assert (old.parent / "p.dll").exists() and (cfg["root"] / "projects/two/build/a.obj").exists()
+    assert str(old) in hd.f(cfg, "LOG").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("change", [{"approved_sha256": ""}, {"approved_sha256": "0" * 64},
+                                    {"builds": {"mode": "report", "roots": ["projects"]}},
+                                    {"builds": {"roots": ["projects"]}}])
+def test_without_your_approval_or_switch_it_only_lists_what_it_would_do(install, change):
+    cfg, old = install
+    cfg.update(change)
+    note = hd.clean_builds(cfg)
+    assert old.exists() and "would free" in note
+    review = hd.f(cfg, "BUILDS").read_text(encoding="utf-8")
+    assert str(old.parent) in review and "newest 2" in review
+
+
+def test_a_dry_run_deletes_nothing(install):
+    cfg, old = install
+    hd.clean_builds(cfg, dry=True)
+    assert old.exists()
+
+
+def test_nothing_is_deleted_while_a_game_runs(install, monkeypatch):
+    cfg, old = install
+    monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: ["SkyrimVR.exe"])
+    assert "SkyrimVR.exe" in hd.clean_builds(cfg)
+    assert old.exists()
+
+
+@pytest.mark.parametrize("named, held", [("old", True), ("projects/old/build", True), ("projects/old/other", False),
+                                         ("projects/one", False)])
+def test_a_build_named_in_live_state_stays(install, named, held):
+    cfg, old = install
+    (cfg["root"] / "CLAUDE.md").write_text("## Live state\n- in use: `%s`\n" % named, encoding="utf-8")
+    hd.clean_builds(cfg)
+    assert old.exists() is held
+
+
+def test_a_protected_glob_holds_a_build(install):
+    cfg, old = install
+    cfg["protected_globs"] = [str(old.parent).replace("\\", "/") + "/*"]
+    hd.clean_builds(cfg)
+    assert old.exists()
+
+
+def test_a_build_whose_plugin_is_installed_stays_without_naming_the_folder(install):
+    cfg, old = install
+    plugins = cfg["root"] / "Data/SKSE/Plugins"
+    plugins.mkdir(parents=True)
+    (plugins / "p.dll").write_text("old")
+    hd.clean_builds(cfg)
+    assert old.exists()
+
+
+def test_without_configured_folders_nothing_is_said(install):
+    cfg, _ = install
+    cfg["builds"] = {}
+    assert hd.clean_builds(cfg) == "" and not hd.f(cfg, "BUILDS").exists()
+
+
+@pytest.mark.parametrize("value", [{"mode": "Delete"}, {"roots": "projects"}, {"keep_newest": 0}, {"idle_hours": -1},
+                                   {"keep": 2}, []])
+def test_a_setting_that_cannot_be_meant_is_refused(install, value):
+    cfg, old = install
+    cfg["builds"] = value if isinstance(value, list) else dict({"mode": "delete", "roots": ["projects"]}, **value)
+    with pytest.raises(ValueError):
+        hd.clean_builds(cfg)
+    assert old.exists()
+
+
+def test_the_rest_of_housekeep_failing_does_not_stop_it(install, monkeypatch, tmp_path):
+    cfg, old = install
+    monkeypatch.setattr(hd, "run", lambda cfg: (_ for _ in ()).throw(h.ProtectionUnavailable("log too long")))
+    monkeypatch.setattr(hd, "due", lambda cfg: "")
+    monkeypatch.setattr(h, "sweep_switched_off", lambda: False)
+    monkeypatch.setattr(h, "_daily_module", lambda: hd)
+    monkeypatch.setattr(h, "sweep_temp", lambda cfg: {"rows": {"recycled": 0, "failed": 0}, "failed": []})
+    monkeypatch.setattr(h, "sweep_retired", lambda roots: {"rows": {"recycled": 0, "failed": 0, "waiting: no Recycle Bin here": 0}, "waiting_bytes": 0})
+    state = tmp_path / "session.txt"
+    h.session(cfg, state)
+    note = state.read_text(encoding="utf-8")
+    assert not old.exists() and "deleted" in note and "FAILED" in note
+
+
+def test_the_new_files_count_as_housekeep_code_you_approve():
+    assert {"housekeep_builds.py", "housekeep_destination.py"} <= set(hd.CODE_FILES)

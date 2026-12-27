@@ -115,6 +115,7 @@ DEFAULTS = {
     "archive_after_days": 14,         # agent_output task folders: done and idle this long
     "min_idle_days": 7,               # no WRITE for this long; sooner only via .housekeep-closed
     "read_veto_hours": 48,            # any READ this recent blocks archiving (a build linking, a session reading)
+    "builds": {},                     # old compiler output: housekeep_builds.py and docs/RETENTION.md
     "budget_gib": 0,                  # agent output above this: done folders idle >= min_idle_days go, oldest first
     "pin_warn_gib": 1,                # a .housekeep-keep folder this big is named in the session note
     "growth_warn_gib": 5,             # agent output grew more than this since the previous daily run: session note
@@ -576,6 +577,18 @@ def rb_job_cwds() -> list:
         return [_key(e["cwd"]) for e in json.loads(text).get("entries", []) if e.get("cwd")]
     except (ValueError, AttributeError, TypeError):
         return None                             # unreadable is not "nothing is running": is_done holds the work
+
+
+def names_build(tokens: set, build: Path, root: Path) -> bool:
+    """A Live state token names this build folder, or a folder above it below ROOT. A token for something beside it (another
+    worktree, another task) does not."""
+    folder = build
+    while folder != root and folder != folder.parent:
+        name, path = folder.name.lower(), str(folder).replace("\\", "/").lower()
+        if any(t == name and folder != build or path.endswith("/" + t) and "/" in t or path == t for t in tokens):
+            return True
+        folder = folder.parent
+    return False
 
 
 def is_done(task: Path, idle_days: float, tokens: set, cwds: list, guard) -> str:
@@ -2515,6 +2528,12 @@ def session(cfg, state: Path) -> int:
         r = res["rows"]
         sweep_held = held_by_drive(BIN_HELD[held_from:])   # read before the daily run clears the list
     if daily_due:
+        try:                                      # first, and on its own: what follows can fail for its own reasons
+            note = daily.clean_builds(cfg)
+            if note:
+                notes.append(note)
+        except Exception as e:
+            notes.append("housekeep: the build cleanup FAILED ({}: {})".format(type(e).__name__, e))
         try:
             notes.append(daily.run(cfg))
         except Exception as e:                    # never cost the next session its note; say what broke instead
