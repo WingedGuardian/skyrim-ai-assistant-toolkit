@@ -15,6 +15,8 @@
 - **The update adds one hook entry** to `.claude/settings.json` (a turn-end hook that waits for messages,
   `tools/mailbox-wake.sh`), so the guarded update asks before applying it, as for any hook change. Codex needs no new
   hook. For Codex, use version 0.180.0 or newer: older ones work on a message without showing it.
+- **Updates work while a session is open.** Windows refuses to replace a script that an open Claude Code session is running;
+  the updater now moves the old one aside instead of failing.
 - **Claude Code's own messaging comes first.** `send` from one running Claude Code session to another is refused and names
   `ListAgents` and `SendMessage`. A session those cannot reach is sent to with `native_unavailable` set to true.
 - **Sessions keep their mailbox names.** A resumed session gets its own name, mail and description back, and a name is
@@ -36,7 +38,7 @@
   turn, are told it is not a queue wait, and are refused after five minutes with the file, its note and its age,
   instead of waiting out their timeout. Other games' launchers and a user's play session in the same queue do not
   get this check. Nothing in the toolkit clears a declared hold. Without the declaration file nothing changes.
-- Shared preservation core pinned to 7022127 (adds the agent mailbox, its MCP server, its registration and waking).
+- Shared preservation core pinned to db4ca95 (adds the agent mailbox, its MCP server, its registration and waking).
 
 ## v4.6.0 — 2026-12-23
 
