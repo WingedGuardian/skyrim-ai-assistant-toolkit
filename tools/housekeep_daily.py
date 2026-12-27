@@ -650,6 +650,15 @@ def worked(cfg, part) -> None:
     housekeep_space.worked(_diag(cfg), part)
 
 
+#: housekeep.is_done's reasons as the user is told them; the rest are plain already.
+PLAIN = {"pinned (.housekeep-keep)": "marked to be kept",
+         "named in the Live state block": "a note in this project's instructions says it is still needed",
+         "holds an ownership receipt without qualified release proof": "a test run in it never recorded that it had finished",
+         "holds a protected_globs file": "holds a file your housekeep settings protect",
+         "a running rb job works here": housekeep_space.IN_USE,
+         "the rb ledger could not be read, so a running job may work here": housekeep_space.IN_USE}
+
+
 def space_note(cfg) -> str:
     """What the user has to hear about disk space, or "". Measures every folder our work writes to and remembers it."""
     given = cfg["builds"].get("roots", []) if isinstance(cfg["builds"], dict) else []
@@ -670,12 +679,12 @@ def space_note(cfg) -> str:
         guard = guard or housekeep.Guard(cfg)
         reason = housekeep.is_done(path, cfg["min_idle_days"], tokens, cwds, guard)
         if reason:
-            return reason
+            return PLAIN.get(reason, reason)
         place = housekeep.archive_place(cfg, path, item["bytes"])
         return "" if place["folder"] else "finished; {}{}".format(place["why"], ": " + place["ask"] if place["ask"] else "")
     over = housekeep_space.over_limit(items, cfg["limit_gib"], why, housekeep_space.accepted(_diag(cfg)))
     if over:
-        over += " To keep one as it is: python tools/housekeep.py accept <folder>."
+        over += " If the user keeps one as it is: python tools/housekeep.py accept <folder>."
     return " ".join(filter(None, (housekeep_space.fast_loss(housekeep_space.records(_diag(cfg)), cfg["loss_warn_gib"], now), over)))
 
 

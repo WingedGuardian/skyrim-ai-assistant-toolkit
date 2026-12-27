@@ -1,6 +1,7 @@
 """What a session is told about disk space at its start, and how the user settles it."""
 import json
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -39,10 +40,31 @@ def test_the_user_is_told_what_only_the_user_can_decide_and_why_it_stays(install
     install.folder("projects/repo", 15)
     text = hd.space_note(install.cfg)
     assert "busy" not in text and "40.0 GiB more is in use" in text
-    assert "pinned (30.0 GiB, pinned (.housekeep-keep))" in text
+    assert "pinned (30.0 GiB, marked to be kept)" in text
     assert "saves (20.0 GiB, holds a save)" in text
     assert "repo (15.0 GiB, housekeep only cleans old builds there)" in text
     assert "housekeep.py accept" in text
+
+
+@pytest.mark.parametrize("name, plain", [
+    ("owned-session-1.json", "a test run in it never recorded that it had finished"),
+    (".git", "a git repository")])
+def test_a_reason_is_said_in_words_the_user_knows(install, name, plain):
+    install.folder("game/out/task", 40, **{name: "{}"})
+    assert "task (40.0 GiB, {})".format(plain) in hd.space_note(install.cfg)
+
+
+def test_a_folder_a_job_works_in_is_in_use(install, monkeypatch):
+    path = install.folder("game/out/task", 40)
+    install.folder("game/out/pinned", 30, **{".housekeep-keep": "why"})
+    monkeypatch.setattr(h, "rb_job_cwds", lambda: [h._key(path)])
+    text = hd.space_note(install.cfg)
+    assert "task" not in text.split("keep: ")[1].split(".")[0] and "40.0 GiB more is in use" in text
+
+
+def test_every_plain_word_replaces_a_reason_that_exists():
+    source = Path(h.__file__).read_text(encoding="utf-8")
+    assert all('return "{}"'.format(reason) in source for reason in hd.PLAIN)
 
 
 def test_finished_work_housekeep_will_archive_is_not_brought_up(install):
