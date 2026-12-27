@@ -22,8 +22,10 @@ import math
 import os
 import sqlite3
 import uuid
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -34,6 +36,9 @@ housekeep = sys.modules.get("housekeep") or importlib.util.module_from_spec(_spe
 if "housekeep" not in sys.modules:
     sys.modules["housekeep"] = housekeep
     _spec.loader.exec_module(housekeep)
+_space_spec = importlib.util.spec_from_file_location("housekeep_space", Path(__file__).with_name("housekeep_space.py"))
+housekeep_space = importlib.util.module_from_spec(_space_spec)
+_space_spec.loader.exec_module(housekeep_space)
 _builds_spec = importlib.util.spec_from_file_location("housekeep_builds", Path(__file__).with_name("housekeep_builds.py"))
 housekeep_builds = importlib.util.module_from_spec(_builds_spec)
 _builds_spec.loader.exec_module(housekeep_builds)
@@ -48,7 +53,8 @@ def f(cfg, name) -> Path:
     return Path(cfg["root"]) / ".claude" / "diag" / "housekeep" / NAMES[name]
 GIB = 1024 ** 3
 CODE_FILES = ("housekeep.py", "housekeep_archive.py", "housekeep_archive_policy.py", "housekeep_daily.py",
-              "housekeep_backups.py", "housekeep_builds.py", "housekeep_destination.py", "modding_harness/housekeep_budget.py", "modding_harness/windows_recycle.py")
+              "housekeep_backups.py", "housekeep_builds.py", "housekeep_destination.py", "housekeep_space.py",
+              "modding_harness/housekeep_budget.py", "modding_harness/windows_recycle.py")
 
 
 class DailyDeferred(RuntimeError):
@@ -615,6 +621,54 @@ def clean_builds(cfg, dry=False) -> str:
     done = housekeep_builds.apply(doc, settings, protected, now, stop=busy, record=record)
     note = "deleted {:.1f} GiB that compilers make again, from old builds (list: {})".format(done["bytes"] / GIB, f(cfg, "LOG"))
     return note + ("; {} left, first: {}: {}".format(len(done["left"]), *done["left"][0]) if done["left"] else "")
+
+
+def _diag(cfg) -> Path:
+    return f(cfg, "LOG").parent
+
+
+def failed(cfg, part, reason) -> str:
+    return housekeep_space.failed(_diag(cfg), part, "{}: {}".format(type(reason).__name__, reason), time.time())
+
+
+def worked(cfg, part) -> None:
+    housekeep_space.worked(_diag(cfg), part)
+
+
+def space_note(cfg) -> str:
+    """What the user has to hear about disk space, or "". Measures every folder our work writes to and remembers it."""
+    given = cfg["builds"].get("roots", []) if isinstance(cfg["builds"], dict) else []
+    roots = [housekeep._abs(cfg, p) for p in [*cfg["agent_output"], *cfg["nested_task_roots"], *given, *cfg["watched"]]]
+    items, now = housekeep_space.measure([*roots, Path(tempfile.gettempdir())]), time.time()
+    housekeep_space.remember(_diag(cfg), {"at": now, "free": shutil.disk_usage(str(cfg["root"])).free,
+                                          "items": {item["path"]: item["bytes"] for item in items}})
+    tokens, cwds, guard = housekeep.live_state_tokens(cfg), housekeep.rb_job_cwds(), None
+    archived = [housekeep._real(housekeep._abs(cfg, p)) for p in [*cfg["agent_output"], *cfg["nested_task_roots"], *cfg["archive_roots"]]]
+
+    def why(item):
+        nonlocal guard
+        path = Path(item["path"])
+        if now - item["written"] < cfg["active_hours"] * 3600:
+            return "written to within {:g} hours".format(cfg["active_hours"]), "the session working there"
+        if housekeep._real(path).parent not in archived:
+            return "housekeep only cleans old builds there", "you"
+        guard = guard or housekeep.Guard(cfg)
+        return housekeep.is_done(path, cfg["min_idle_days"], tokens, cwds, guard), "you"
+    over = housekeep_space.over_limit(items, cfg["budget_gib"], why, housekeep_space.accepted(_diag(cfg)))
+    if over:
+        over += ". To keep one as it is: python tools/housekeep.py accept <folder>."
+    return " ".join(filter(None, (housekeep_space.fast_loss(housekeep_space.records(_diag(cfg)), cfg["loss_warn_gib"], now), over)))
+
+
+def accept(cfg, folder) -> str:
+    """The user keeps FOLDER as it is. Only a folder of the last measurement, so that a typing error is not taken for one."""
+    last = housekeep_space.records(_diag(cfg))
+    items = last[-1]["items"] if last else {}
+    path = next((p for p in items if housekeep._key(p) == housekeep._key(housekeep._abs(cfg, folder))), None)
+    if path is None:
+        raise ValueError("not one of the measured folders: {}. They are: {}".format(folder, ", ".join(list(items)[:20]) or "none yet"))
+    housekeep_space.accept(_diag(cfg), path, items[path])
+    return "Kept as it is, and not brought up again until it has grown by a quarter: {} ({:.1f} GiB)".format(path, items[path] / GIB)
 
 
 def main(argv, *, cli=False) -> int:

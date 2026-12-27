@@ -116,8 +116,10 @@ DEFAULTS = {
     "min_idle_days": 7,               # no WRITE for this long; sooner only via .housekeep-closed
     "read_veto_hours": 48,            # any READ this recent blocks archiving (a build linking, a session reading)
     "builds": {},                     # old compiler output: housekeep_builds.py and docs/RETENTION.md
+    "watched": [],                    # more folders our work writes to, for the size limit below
     "budget_gib": 0,                  # agent output above this: done folders idle >= min_idle_days go, oldest first
     "pin_warn_gib": 1,                # a .housekeep-keep folder this big is named in the session note
+    "loss_warn_gib": 30,              # the drive lost this much within three days: the user is told
     "growth_warn_gib": 5,             # agent output grew more than this since the previous daily run: session note
     # The daily run (tools/housekeep_daily.py) is started only by a Claude Code session, announced in it first.
     "daily_enabled": True,
@@ -2499,7 +2501,7 @@ def session(cfg, state: Path) -> int:
     daily_due = daily.due(cfg) == ""
     if not sweep_due and not daily_due:
         return 0
-    notes, temp_raised = [], False
+    notes, urgent, temp_raised = [], [], False
     r = {"recycled": 0, "failed": 0}
     res = {"rows": r, "failed": []}
     ret = {"rows": {"recycled": 0, "failed": 0, "waiting: no Recycle Bin here": 0}, "waiting_bytes": 0}
@@ -2534,15 +2536,23 @@ def session(cfg, state: Path) -> int:
     if daily_due:
         try:                                      # first, so that a plan that fails below does not stop it as well
             note = daily.clean_builds(cfg)
+            daily.worked(cfg, "build cleanup")
             if note:
                 notes.append(note)
         except Exception as e:
             notes.append("housekeep: the build cleanup FAILED ({}: {})".format(type(e).__name__, e))
+            urgent.append(daily.failed(cfg, "build cleanup", e))
         try:
             notes.append(daily.run(cfg))
+            daily.worked(cfg, "daily run")
         except Exception as e:                    # never cost the next session its note; say what broke instead
             notes.append("housekeep: today's run FAILED ({}: {}) -- {}".format(
                 type(e).__name__, e, daily.f(cfg, "LOG")))
+            urgent.append(daily.failed(cfg, "daily run", e))
+        try:
+            urgent.append(daily.space_note(cfg))
+        except Exception as e:
+            notes.append("work folders not measured ({}: {})".format(type(e).__name__, e))
     if res.get("preflight_error"):
         notes.append("temp cleanup skipped; no recycling attempted")
     # Its own flag, not "no note yet": a retired-store failure note must not hide dirs the temp sweep LEFT IN PLACE.
@@ -2588,7 +2598,11 @@ def session(cfg, state: Path) -> int:
     if floor and free - floor < 20:
         notes.append("{:.0f} GiB free, floor {} GiB".format(free, floor))
     state.parent.mkdir(parents=True, exist_ok=True)
-    state.write_text(("DISK: " + "; ".join(notes) + " -- python tools/housekeep.py report\n") if notes else "",
+    # What needs a person goes first, as an instruction: for two weeks a "FAILED" inside the long line below reached nobody.
+    urgent = " ".join(" ".join(text.split()) for text in urgent if text)
+    state.write_text(("DISK SPACE, TELL THE USER NOW, before other work (it comes back until it is settled): " + urgent + "\n"
+                      if urgent else "") +
+                     ("DISK: " + "; ".join(notes) + " -- python tools/housekeep.py report\n" if notes else ""),
                      encoding="utf-8")
     return 1 if r["failed"] or rr["failed"] else 0
 
@@ -2779,6 +2793,13 @@ def _run(cmd, args, cfg) -> int:
             err = "refused: " + refused[p] if refused[p] else res[p]
             print("OK\t" + p if err is None else "FAILED\t{}\t{}".format(p, err))
         return 1 if any(refused.values()) or any(res.values()) else 0
+    if cmd == "accept" and len(args) == 1:       # the user keeps this folder as it is: not brought up again until it grows
+        try:
+            print(_daily_module().accept(cfg, args[0]))
+            return 0
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 2
     if cmd == "announce" and not args:            # the session-start hook prints this BEFORE launching `session`
         line = _daily_module().announcement(cfg)
         if line:
