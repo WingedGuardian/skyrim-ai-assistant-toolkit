@@ -580,8 +580,11 @@ def rb_job_cwds() -> list:
 
 
 def names_build(tokens: set, build: Path, root: Path) -> bool:
-    """A Live state token names this build folder, or a folder above it below ROOT. A token for something beside it (another
-    worktree, another task) does not."""
+    """A Live state token names this build folder, something in it, or a folder above it below ROOT. A token for something
+    beside it (another worktree, another task) does not."""
+    inside = "/{}/{}/".format(build.parent.name, build.name).lower()
+    if any(inside in "/" + t for t in tokens):
+        return True
     folder = build
     while folder != root and folder != folder.parent:
         name, path = folder.name.lower(), str(folder).replace("\\", "/").lower()

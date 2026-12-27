@@ -72,14 +72,15 @@ def other_drives(path) -> list:
 
 
 def _answers(folder) -> bool:
-    """A place is there when it exists, or when it is still to be made in a folder that exists."""
+    """The named folder itself has to be there. Making it would put the archive on whatever answers for its parent: the
+    system disk, where a share is not mounted."""
     try:
-        return folder.is_dir() or folder.parent.is_dir()
+        return folder.is_dir()
     except OSError:
         return False
 
 
-def choose(work, size, archive_root="", local_root="", floor=0, free=free_bytes, other_drives=other_drives) -> dict:
+def choose(work, size, archive_root="", local_root="", *, floor, free=free_bytes, other_drives=other_drives) -> dict:
     """{"folder": where to zip WORK (SIZE bytes) or None, "saves": part saved on this drive, "why", "ask"}. FLOOR: bytes
     that must stay free. `ask`: what only the user can decide, or ""."""
     if size <= 0:

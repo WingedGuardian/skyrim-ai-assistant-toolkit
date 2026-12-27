@@ -47,9 +47,10 @@ class Choosing(unittest.TestCase):
         self.assertIn("cannot be reached", got["why"])
         self.assertFalse((self.base / "unplugged").exists())
 
-    def test_a_named_folder_that_does_not_exist_yet_is_used_when_its_parent_does(self):
+    def test_a_named_folder_that_is_missing_is_never_made(self):
         self.fill(True)
-        self.assertEqual(self.choose(self.nas / "archive")["folder"], str(self.nas / "archive"))
+        self.assertIsNone(self.choose(self.nas / "archive")["folder"])
+        self.assertFalse((self.nas / "archive").exists())
 
     def test_a_full_named_place_is_not_used(self):
         self.fill(True)

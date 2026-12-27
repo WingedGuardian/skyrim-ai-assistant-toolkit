@@ -359,8 +359,10 @@ def announcement(cfg, now=None) -> str:
     return ("HOUSEKEEP: today's cleanup (toolkit housekeep, approved version {}) starts now in the background -- low "
             "priority, no windows; no new step starts after {} min (one already running finishes). It archives finished work to {} and applies a plan made just now by the "
             "code version you approved (you approved the code, not this list); "
-            "nothing in use, no saves. Summary at the next session start; log: {}.".format(
-                cfg["approved_sha256"][:8], cfg["daily_minutes"], cfg["archive_root"], f(cfg, "LOG")))
+            "nothing in use, no saves.{} Summary at the next session start; log: {}.".format(
+                cfg["approved_sha256"][:8], cfg["daily_minutes"], cfg["archive_root"],
+                " It also deletes, permanently, what compilers make again from old builds (builds.mode is \"delete\")."
+                if isinstance(cfg["builds"], dict) and cfg["builds"].get("mode") == "delete" else "", f(cfg, "LOG")))
 
 
 def write_review(cfg, doc, sha):
@@ -547,58 +549,68 @@ def build_settings(cfg) -> dict:
         if isinstance(out[name], bool) or not isinstance(out[name], (int, float)) or not out[name] >= least:
             raise ValueError("builds.{} must be a number of at least {}".format(name, least))
     out["roots"] = [str(housekeep._abs(cfg, p)) for p in out["roots"]]
+    for root in out["roots"]:
+        real = Path(os.path.realpath(root))
+        too_wide = {Path(real.anchor), Path(os.path.realpath(Path.home())), Path(os.path.realpath(cfg["root"]))}
+        if any(real == wide or real in wide.parents for wide in too_wide) or str(root).startswith(("\\\\", "//")):
+            raise ValueError("builds.roots takes folders where builds are made, not {}: a drive, a home folder, the install "
+                             "itself and a network share are too wide or too far".format(root))
     out["installed"] = [str(housekeep._abs(cfg, p)) for p in out["installed"]] or \
         [str(housekeep._abs(cfg, p) / "SKSE" / "Plugins") for p in cfg["live_roots"]]
     return out
 
 
+#: A compiler that runs may be writing or reading any build folder.
+COMPILERS = ["cl.exe", "clang-cl.exe", "link.exe", "lld-link.exe", "ninja.exe", "MSBuild.exe", "cmake.exe", "vcpkg.exe"]
+
+
 def clean_builds(cfg, dry=False) -> str:
-    """Old builds lose what the compiler makes again (housekeep_builds.py) -> one line for the session, or "". It deletes only
-    with this code approved AND builds.mode "delete"; otherwise the list goes to OLD-BUILDS.md."""
+    """Old builds lose what CMake and vcpkg make again (housekeep_builds.py) -> one line for the session, or "". It deletes
+    only with this code approved AND builds.mode "delete"; otherwise it only writes the list, OLD-BUILDS.md. Housekeep's own
+    Forever rules (Guard) are asked about every file."""
     settings = build_settings(cfg)
     if settings["mode"] == "off" or not settings["roots"]:
         return ""
     low_priority()
-    tokens, roots = housekeep.live_state_tokens(cfg), [Path(root) for root in settings["roots"]]
-    globs = [glob.lower().replace("\\", "/") for glob in cfg["protected_globs"]]
+    guard, tokens = housekeep.Guard(cfg), housekeep.live_state_tokens(cfg)
+    roots = [Path(os.path.realpath(root)) for root in settings["roots"]]
 
-    def protected(build):
-        root = next((r for r in roots if r in build.parents), build.parent)
-        if housekeep.names_build(tokens, build, root):
+    def protected(path):
+        path = Path(path)
+        if path.is_dir() and housekeep.names_build(tokens, path, next((r for r in roots if r in path.parents), path.parent)):
             return "named in the Live state block"
-        path = str(build).lower().replace("\\", "/")
-        if any(glob.startswith(path + "/") or fnmatch.fnmatch(path, glob) for glob in globs):
-            return "protected_globs"
-        return ""
+        return guard.why_protected(path)
 
-    def playing():
-        games = running_games(cfg["pause_while_running"])
-        return "{} is running".format(", ".join(games)) if games else ""
+    def busy():
+        running = running_games([*cfg["pause_while_running"], *COMPILERS])
+        return "{} is running".format(", ".join(running)) if running else ""
+
+    def size(rows):
+        return "{:.1f} GiB".format(sum(row["bytes"] for row in rows) / GIB)
+
+    def record(row, deleted):
+        log(cfg, "old build {}: {} file(s) deleted\n{}".format(row["path"], len(deleted), "\n".join(deleted)))
     now = time.time()
     doc = housekeep_builds.plan(settings, protected, now)
-    size = lambda rows: "{:.1f} GiB".format(sum(row["bytes"] for row in rows) / GIB)     # noqa: E731
     act = settings["mode"] == "delete" and approved(cfg) and not dry
     f(cfg, "BUILDS").parent.mkdir(parents=True, exist_ok=True)
-    lines = ["# Old builds", "", "Files a compiler makes again, of builds that are not among the newest {} of their project, not used "
-             "for {:g} hours, and not needed by anything (docs/RETENTION.md).".format(settings["keep_newest"], settings["idle_hours"]),
-             "", "## {} ({})".format("Cleaned" if act else "Would be cleaned", size(doc["clean"])), ""]
+    lines = ["# Old builds", "", "Files that CMake and vcpkg make again, of builds that are not among the newest {} of their project, "
+             "not used for {:g} hours, and not needed by anything (tools/housekeep_builds.py).".format(
+                 settings["keep_newest"], settings["idle_hours"]),
+             "", "## Can go ({})".format(size(doc["clean"])), ""]
     lines += ["- {}  {}".format(size([row]), row["path"]) for row in sorted(doc["clean"], key=lambda r: -r["bytes"])]
     lines += ["", "## Kept whole ({})".format(size(doc["kept"])), ""]
     lines += ["- {}  {}: {}".format(size([row]), row["path"], row["why"]) for row in sorted(doc["kept"], key=lambda r: -r["bytes"])]
+    lines += ["", "What was deleted, file by file: {}".format(f(cfg, "LOG").name) if act else "Nothing was deleted."]
     atomic_text(f(cfg, "BUILDS"), "\n".join(lines) + "\n")
     if not doc["clean"]:
         return ""
     if not act:
         return "{} old build(s) would free {}: see {}{}".format(len(doc["clean"]), size(doc["clean"]), f(cfg, "BUILDS"), "" if
                 settings["mode"] == "delete" else ' (builds.mode "delete" in .claude/housekeep.json lets housekeep do it)')
-    done = housekeep_builds.apply(doc, settings, protected, now, stop=playing)
-    left = {path for path, _ in done["left"]}
-    log(cfg, "old builds: {} file(s), {:.2f} GiB deleted\n{}\nleft: {}".format(done["files"], done["bytes"] / GIB, "\n".join(
-        path for row in doc["clean"] if row["path"] not in left for path, _, _ in row["files"] if path not in left),
-        "; ".join("{} ({})".format(path, why) for path, why in done["left"]) or "nothing"))
-    note = "deleted {:.1f} GiB of compiler files from {} old build(s)".format(
-        done["bytes"] / GIB, sum(row["path"] not in left for row in doc["clean"]))
-    return note + ("; {} left, first: {}".format(len(done["left"]), done["left"][0][1]) if done["left"] else "")
+    done = housekeep_builds.apply(doc, settings, protected, now, stop=busy, record=record)
+    note = "deleted {:.1f} GiB that compilers make again, from old builds (list: {})".format(done["bytes"] / GIB, f(cfg, "LOG"))
+    return note + ("; {} left, first: {}: {}".format(len(done["left"]), *done["left"][0]) if done["left"] else "")
 
 
 def main(argv, *, cli=False) -> int:

@@ -1,5 +1,6 @@
 """The build cleanup inside the daily run: when it only reports, when it deletes, and that no other failure stops it."""
 import os
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -16,20 +17,24 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: 0))
     monkeypatch.setattr(hd, "low_priority", lambda: None)
     monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: [])
+    subprocess.run(["git", "init", "-q", str(tmp_path / "projects")], check=True, capture_output=True, **h.NO_WINDOW)
     for name, days in (("one", 3), ("two", 4), ("old", 9)):
-        for rel, text in (("CMakeCache.txt", "CMAKE_PROJECT_NAME:STATIC=P\n"), ("a.obj", "o" * 1000), ("p.dll", name)):
-            path = tmp_path / "projects" / name / "build" / rel
+        source = tmp_path / "projects" / name
+        cache = "CMAKE_PROJECT_NAME:STATIC=P\nCMAKE_HOME_DIRECTORY:INTERNAL={}\n".format(source.as_posix())
+        for rel, text in (("CMakeLists.txt", "x"), ("build/CMakeCache.txt", cache), ("build/CMakeFiles/a.obj", "o" * 1000),
+                          ("build/p.dll", name)):
+            path = source / rel
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
             os.utime(path, (NOW - days * DAY,) * 2)
-    return cfg, tmp_path / "projects/old/build/a.obj"
+    return cfg, tmp_path / "projects/old/build/CMakeFiles/a.obj"
 
 
 def test_an_approved_run_deletes_and_says_how_much(install):
     cfg, old = install
     note = hd.clean_builds(cfg)
-    assert not old.exists() and "deleted" in note and "1 old build" in note
-    assert (old.parent / "p.dll").exists() and (cfg["root"] / "projects/two/build/a.obj").exists()
+    assert not old.exists() and "deleted" in note
+    assert (old.parents[1] / "p.dll").exists() and (cfg["root"] / "projects/two/build/CMakeFiles/a.obj").exists()
     assert str(old) in hd.f(cfg, "LOG").read_text(encoding="utf-8")
 
 
@@ -42,7 +47,14 @@ def test_without_your_approval_or_switch_it_only_lists_what_it_would_do(install,
     note = hd.clean_builds(cfg)
     assert old.exists() and "would free" in note
     review = hd.f(cfg, "BUILDS").read_text(encoding="utf-8")
-    assert str(old.parent) in review and "newest 2" in review
+    assert str(old.parents[1]) in review and "newest 2" in review
+
+
+def test_nothing_is_deleted_while_a_compiler_runs(install, monkeypatch):
+    cfg, old = install
+    monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: [n for n in names if n == "ninja.exe"])
+    hd.clean_builds(cfg)
+    assert old.exists()
 
 
 def test_a_dry_run_deletes_nothing(install):
@@ -54,11 +66,12 @@ def test_a_dry_run_deletes_nothing(install):
 def test_nothing_is_deleted_while_a_game_runs(install, monkeypatch):
     cfg, old = install
     monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: ["SkyrimVR.exe"])
-    assert "SkyrimVR.exe" in hd.clean_builds(cfg)
+    assert "SkyrimVR.exe is running" in hd.clean_builds(cfg)
     assert old.exists()
 
 
 @pytest.mark.parametrize("named, held", [("old", True), ("projects/old/build", True), ("projects/old/other", False),
+                                         ("projects/old/build/release", True), ("old/build/p.dll", True),
                                          ("projects/one", False)])
 def test_a_build_named_in_live_state_stays(install, named, held):
     cfg, old = install
@@ -69,9 +82,38 @@ def test_a_build_named_in_live_state_stays(install, named, held):
 
 def test_a_protected_glob_holds_a_build(install):
     cfg, old = install
-    cfg["protected_globs"] = [str(old.parent).replace("\\", "/") + "/*"]
+    for glob in ("*/build/*", "*/CMakeFiles/*.obj"):
+        cfg["protected_globs"] = [glob]
+        hd.clean_builds(cfg)
+        assert old.exists()
+
+
+@pytest.mark.parametrize("folder", ["known-good-build", "my backups"])
+def test_housekeeps_forever_names_hold_a_build(install, folder):
+    cfg, old = install
+    kept = cfg["root"] / "projects" / folder
+    old.parents[2].rename(kept)
+    cache = kept / "build/CMakeCache.txt"
+    cache.write_text(cache.read_text().replace("/old\n", "/{}\n".format(folder)))
+    os.utime(cache, (NOW - 9 * DAY,) * 2)
     hd.clean_builds(cfg)
-    assert old.exists()
+    assert (kept / "build/CMakeFiles/a.obj").exists()
+
+
+def test_a_folder_too_wide_to_search_is_refused(install):
+    cfg, old = install
+    for root in (".", "..", str(old.anchor), os.path.expanduser("~"), "//server/share/projects"):
+        cfg["builds"] = {"mode": "delete", "roots": [root]}
+        with pytest.raises(ValueError, match="builds.roots"):
+            hd.clean_builds(cfg)
+
+
+def test_the_announcement_says_that_builds_are_deleted_for_good(install, monkeypatch):
+    cfg, _ = install
+    monkeypatch.setattr(hd, "due", lambda cfg, now=None: "")
+    assert "permanently" in hd.announcement(cfg)
+    cfg["builds"] = {}
+    assert "permanently" not in hd.announcement(cfg)
 
 
 def test_a_build_whose_plugin_is_installed_stays_without_naming_the_folder(install):

@@ -1,10 +1,12 @@
 """Old compiler output: which build folders lose what the compiler makes again, and which never do."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,6 +15,7 @@ import housekeep_builds as hb  # noqa: E402
 
 DAY = 86400
 NOW = 2_000_000_000.0
+PIN = ".housekeep-keep"
 NO_WINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}
 
 
@@ -27,21 +30,45 @@ class Base(unittest.TestCase):
         self.cfg = {"mode": "delete", "roots": [str(self.top)], "keep_newest": 2, "idle_hours": 48,
                     "installed": [str(self.live)]}
         self.held = {}
+        self.git(self.top, "init", "-q")                                    # its folders are one project
 
-    def tree(self, name, days, project="Core", dll=b"dll", where="build", files=()):
-        """A CMake build folder of PROJECT, last written DAYS ago."""
+    @staticmethod
+    def git(where, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(where), *args], check=True,
+                       capture_output=True, **NO_WINDOW)
+
+    @staticmethod
+    def link(link, folder):
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(folder)], check=True, capture_output=True, **NO_WINDOW)
+        else:
+            link.symlink_to(folder, target_is_directory=True)
+
+    def tree(self, name, days, project="Core", dll=b"dll", where="build", files=(), source=None, vcpkg=None, cache=""):
+        """A CMake build folder of PROJECT, last written DAYS ago, with its source folder above it."""
         build = self.top / name / where
-        made = {"CMakeCache.txt": "CMAKE_PROJECT_NAME:STATIC=%s\n" % project, "build.ninja": "rule x\n",
-                "compile_commands.json": "[]", "CMakeFiles/core.dir/a.obj": "o" * 1000, "core.lib": "l" * 500,
-                "core.pdb": "symbols", "build.log": "log", "vcpkg_installed/x64/lib/z.lib": "z" * 300,
-                "vcpkg_installed/x64/bin/z.dll": "z" * 200, "_deps/fmt-src/fmt.h": "source"}
+        source = self.top / name if source is None else source
+        vcpkg = build / "vcpkg_installed" if vcpkg is None else vcpkg
+        if source:
+            source.mkdir(parents=True, exist_ok=True)
+            (source / "CMakeLists.txt").write_text("project(x)")
+        made = {"CMakeCache.txt": "CMAKE_PROJECT_NAME:STATIC=%s\nCMAKE_HOME_DIRECTORY:INTERNAL=%s\n"
+                                  "VCPKG_INSTALLED_DIR:PATH=%s\n%s" % (project, str(source).replace("\\", "/"),
+                                                                      str(vcpkg).replace("\\", "/"), cache),
+                "build.ninja": "rule x\n", "compile_commands.json": "[]", "CMakeFiles/core.dir/a.obj": "o" * 1000,
+                "CMakeFiles/core.dir/pch.pch": "p" * 500, "core.lib": "l", "core.pdb": "symbols", "build.log": "log",
+                "_deps/fmt-src/fmt.h": "source", "_deps/fmt-src/lib/prebuilt.lib": "theirs"}
         made.update(dict(files))
         for rel, text in made.items():
             (build / rel).parent.mkdir(parents=True, exist_ok=True)
             (build / rel).write_text(text, encoding="utf-8")
+        for rel, text in (("vcpkg/status", ""), ("x64/lib/z.lib", "z" * 300), ("x64/bin/z.dll", "z" * 200)):
+            (vcpkg / rel).parent.mkdir(parents=True, exist_ok=True)
+            (vcpkg / rel).write_text(text)
         if dll is not None:
             (build / "core.dll").write_bytes(dll + name.encode())
         self.age(build, days)
+        self.age(vcpkg, days)
         return build
 
     def age(self, build, days):
@@ -90,7 +117,8 @@ class WhichBuilds(Base):
 
     def test_a_pinned_build_stays_wherever_the_pin_is(self):
         old = self.old_one()
-        for place in (old, old.parent):
+        (old / "clone" / ".git").mkdir(parents=True)
+        for place in (old, old.parent, old / "CMakeFiles" / "core.dir", old / "_deps" / "fmt-src", old / "clone"):
             (place / ".housekeep-keep").write_text("needed")
             os.utime(place / ".housekeep-keep", (NOW - 9 * DAY,) * 2)
             self.assertIn("pinned", self.why(old))
@@ -117,42 +145,110 @@ class WhichBuilds(Base):
             self.age(user, 3)
             self.assertIn("used by", self.why(old))
 
+    def test_a_build_named_without_a_closing_slash_is_used_too(self):
+        old = self.old_one()
+        self.tree("user", 3, project="Other", cache="Core_DIR:PATH=%s\n" % str(old).replace("\\", "/"))
+        self.assertIn("used by", self.why(old))
+
+    def test_a_build_whose_dependencies_another_one_uses_stays(self):
+        beside = self.top / "old" / "build" / "vcpkg_installed"
+        old = self.old_one(where="build/release", vcpkg=beside)
+        self.tree("user", 3, project="Other", vcpkg=beside)
+        self.age(beside, 9)
+        self.assertIn("used by", self.why(old))
+
+    def test_what_vcpkg_builds_for_itself_is_no_build_and_no_user(self):
+        beside = self.top / "old" / "build" / "vcpkg_installed"
+        old = self.old_one(where="build/release", vcpkg=beside)
+        for inner in (beside / "vcpkg/blds/detect_compiler/x64-rel", self.top / "tools/buildtrees/zlib/x64-rel"):
+            inner.mkdir(parents=True)
+            (inner / "CMakeCache.txt").write_text("CMAKE_PROJECT_NAME:STATIC=z\nX:PATH=%s\n" % old.as_posix())
+            self.age(inner, 9)
+        plan = self.plan()
+        self.assertEqual([row["path"] for row in plan["clean"]], [str(old)])
+        self.assertEqual(len(plan["kept"]), 2)
+        self.assertTrue([f for f in plan["clean"][0]["files"] if "detect_compiler" in f[0]])
+
     def test_a_folder_with_a_similar_name_is_not_a_use(self):
         old = self.old_one()
-        user = self.tree("user", 3, project="Other")
-        (user / "build.ninja").write_text("build x: cc %s-2/core.lib\n" % old)
-        self.age(user, 3)
-        self.assertEqual(self.goes(), ["old"])
+        for near in ("%s-2/core.lib", "%s2", "%s.bak/x"):
+            user = self.tree("user", 3, project="Other")
+            (user / "build.ninja").write_text("build x: cc " + near % old)
+            self.age(user, 3)
+            self.assertEqual(self.goes(), ["old"])
 
-    def test_a_build_that_only_makes_libraries_stays(self):
-        self.assertIn("libraries", self.why(self.old_one(dll=None)))
+    def test_a_build_read_within_the_idle_time_stays(self):
+        old = self.old_one()
+        path = old / "CMakeFiles/core.dir/pch.pch"
+        os.utime(path, (NOW - 60, NOW - 9 * DAY))
+        self.assertIn("read within", self.why(old))
 
-    def test_presets_below_one_build_folder_are_one_build(self):
+    def test_a_build_without_its_source_stays(self):
+        old = self.old_one()
+        (old.parent / "CMakeLists.txt").unlink()
+        self.assertIn("source folder is gone", self.why(old))
+
+    def test_a_build_inside_its_own_source_folder_stays(self):
         self.tree("one", 3)
         self.tree("two", 4)
-        self.tree("old", 9, where="build/release")
-        (self.top / "old/build/vcpkg_installed").mkdir()
-        (self.top / "old/build/vcpkg_installed/y.lib").write_text("y")
-        self.age(self.top / "old/build", 9)
-        clean, = self.plan()["clean"]
-        self.assertEqual(clean["path"], str(self.top / "old/build"))
-        self.assertIn(str(self.top / "old/build/vcpkg_installed/y.lib"), [f[0] for f in clean["files"]])
+        repo = self.top / "vendored"
+        self.tree("vendored", 9, where=".", source=repo, files={"CMakeFiles/theirs.obj": "x"})
+        self.assertIn("own source folder", self.why(repo))
+
+    def test_unrelated_builds_below_a_folder_called_build_are_judged_one_by_one(self):
+        for name, days in (("build/a", 3), ("build/b", 4), ("build/c", 9)):
+            self.tree(name, days, project=name, where=".", source=self.top / "src")
+        self.assertEqual(self.goes(), [])
+
+    def test_a_root_given_twice_or_inside_another_counts_a_build_once(self):
+        for name, days in (("one", 3), ("two", 4)):
+            self.tree(name, days)
+        for roots in ([self.top, self.top], [self.top, self.top / "one" / ".."], [self.top, self.top / "two"]):
+            plan = self.plan(roots=[str(r) for r in roots])
+            self.assertEqual((self.goes(plan), len(plan["kept"])), ([], 2))
+        self.tree("old", 9)
+        (self.top / PIN).write_text("all of it")
+        for roots in ([self.top, self.top / "old"], [self.top / "old", self.top]):
+            self.assertEqual(self.goes(self.plan(roots=[str(r) for r in roots])), [])
+
+    def test_a_root_reached_through_a_link_as_well_counts_a_build_once(self):
+        for name, days in (("one", 3), ("two", 4)):
+            self.tree(name, days)
+        link = self.top.parent / "again"
+        self.link(link, self.top)
+        self.assertEqual(self.goes(self.plan(roots=[str(self.top), str(link)])), [])
+
+    def test_a_repository_that_does_not_answer_keeps_the_build(self):
+        old = self.old_one()
+        (old.parent / ".git").write_text("gitdir: nowhere")
+        self.assertIn("does not answer", self.why(old))
+
+    def test_a_clock_set_back_keeps_everything(self):
+        for name in ("one", "two", "three"):
+            self.tree(name, -5)
+        self.assertEqual(self.goes(), [])
 
     def test_worktrees_of_one_repository_are_one_project_and_clones_of_others_are_not(self):
-        def git(where, *args):
-            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(where), *args], check=True,
-                           capture_output=True, **NO_WINDOW)
         for repo in ("main", "elsewhere"):
             (self.top / repo).mkdir()
-            git(self.top / repo, "init", "-q")
+            self.git(self.top / repo, "init", "-q")
             (self.top / repo / ".gitignore").write_text("build/\n")
-            git(self.top / repo, "add", "-A")
-            git(self.top / repo, "commit", "-qm", "x")
+            self.git(self.top / repo, "add", "-A")
+            self.git(self.top / repo, "commit", "-qm", "x")
         for name in ("w1", "w2"):
-            git(self.top / "main", "worktree", "add", "-q", "--detach", str(self.top / name))
+            self.git(self.top / "main", "worktree", "add", "-q", "--detach", str(self.top / name))
         for name, days in (("main", 9), ("w1", 3), ("w2", 4), ("elsewhere", 8)):
             self.tree(name, days)
         self.assertEqual(self.goes(), ["main"])
+
+    def test_without_a_repository_only_builds_of_one_source_folder_are_one_project(self):
+        shutil.rmtree(self.top / ".git", onerror=lambda f, p, e: (os.chmod(p, 0o700), f(p)))
+        for name, days in (("one", 3), ("two", 4), ("three", 9)):
+            self.tree(name, days)
+        self.assertEqual(self.goes(), [])
+        for name, days in (("b1", 5), ("b2", 6), ("b3", 9)):
+            self.tree("src", days, where=name)
+        self.assertEqual([Path(row["path"]).name for row in self.plan()["clean"]], ["b3"])
 
 
 class WhichFiles(Base):
@@ -163,33 +259,52 @@ class WhichFiles(Base):
         clean, = self.plan()["clean"]
         return {Path(f[0]).relative_to(old).as_posix() for f in clean["files"]}, clean
 
-    def test_only_what_the_compiler_makes_again_goes(self):
+    OWN = {"CMakeFiles/core.dir/a.obj", "CMakeFiles/core.dir/pch.pch", "vcpkg_installed/x64/lib/z.lib",
+           "vcpkg_installed/x64/bin/z.dll", "vcpkg_installed/vcpkg/status"}
+
+    def test_only_objects_of_a_target_and_what_vcpkg_installed_go(self):
         names, clean = self.files()
-        self.assertEqual(names, {"CMakeFiles/core.dir/a.obj", "core.lib", "vcpkg_installed/x64/lib/z.lib",
-                                 "vcpkg_installed/x64/bin/z.dll"})
+        self.assertEqual(names, self.OWN)
         self.assertEqual(clean["bytes"], 2000)
 
-    def test_saves_plugins_and_programs_stay_wherever_they_are(self):
-        keep = {"CMakeFiles/a.ess": "s", "CMakeFiles/a.skse": "s", "vcpkg_installed/x.esp": "p", "CMakeFiles/t.exe": "e",
-                "CMakeFiles/t.pdb": "p", "CMakeFiles/run.log": "l", "CMakeFiles/x/compile_commands.json": "[]"}
+    def test_what_nobody_can_show_the_compiler_made_stays(self):
+        keep = {"vendor/theirs.obj": "x", "models/chair.obj": "3d", "CMakeFiles/a.ess": "s", "CMakeFiles/t.lib": "l",
+                "CMakeFiles/t.exe": "e", "CMakeFiles/t.pdb": "p", "notes.dir/a.obj": "x", "third/vcpkg_installed/a.lib": "l",
+                "clone/.git/HEAD": "x", "clone/CMakeFiles/x.obj": "x", "vcpkg_installed/x.esp": "p"}
         names, _ = self.files(files=keep)
-        self.assertEqual(names & set(keep), set())
+        self.assertEqual(names, self.OWN)
+
+    def test_objects_of_a_visual_studio_target_go(self):
+        names, _ = self.files(files={"Core.vcxproj": "<Project/>", "Core.dir/Release/a.obj": "x", "Core.dir/Release/a.txt": "x"})
+        self.assertEqual(names - self.OWN, {"Core.dir/Release/a.obj"})
+
+    def test_a_dependency_folder_vcpkg_did_not_fill_stays(self):
+        self.tree("one", 3)
+        self.tree("two", 4)
+        old = self.tree("old", 9)
+        (old / "vcpkg_installed/vcpkg/status").unlink()
+        self.assertEqual({Path(f[0]).suffix for f in self.plan()["clean"][0]["files"]}, {".obj", ".pch"})
+
+    def test_a_dependency_folder_beside_a_preset_build_goes_and_one_elsewhere_stays(self):
+        self.tree("one", 3)
+        self.tree("two", 4)
+        self.tree("old", 9, where="build/release", vcpkg=self.top / "old/build/vcpkg_installed")
+        self.tree("other", 10, vcpkg=self.top / "shared" / "vcpkg_installed")
+        files = {row["path"]: {Path(f[0]).name for f in row["files"]} for row in self.plan()["clean"]}
+        self.assertIn("z.lib", files[str(self.top / "old/build/release")])
+        self.assertNotIn("z.lib", files[str(self.top / "other/build")])
 
     def test_a_file_git_tracks_stays(self):
-        def git(*args):
-            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(self.top / "old"), *args],
-                           check=True, capture_output=True, **NO_WINDOW)
-        (self.top / "old").mkdir()
-        git("init", "-q")
-        for name, days in (("one", 3), ("two", 4)):
-            (self.top / name).mkdir()
-            (self.top / name / ".git").write_text("gitdir: %s\n" % (self.top / "old/.git").as_posix())
-            self.tree(name, days)
-        old = self.tree("old", 9)
-        git("add", "-f", "build/core.lib")
+        self.tree("one", 3)
+        self.tree("two", 4)
+        old = self.tree("old", 9, files={"vcpkg_installed/x64/lib/\u00e9 z.lib": "z"})
+        for name in ("CMakeFiles/core.dir/a.obj", "vcpkg_installed/x64/lib/\u00e9 z.lib"):
+            self.git(old, "add", "-f", name)
+        self.age(old, 9)
         clean, = self.plan()["clean"]
-        self.assertNotIn(str(old / "core.lib"), [f[0] for f in clean["files"]])
-        self.assertIn(str(old / "CMakeFiles/core.dir/a.obj"), [f[0] for f in clean["files"]])
+        names = {Path(f[0]).name for f in clean["files"]}
+        self.assertFalse(names & {"a.obj", "\u00e9 z.lib"})
+        self.assertIn("pch.pch", names)
 
     def test_nothing_behind_a_link_goes(self):
         outside = self.top.parent / "elsewhere"
@@ -198,11 +313,7 @@ class WhichFiles(Base):
         self.tree("one", 3)
         self.tree("two", 4)
         old = self.tree("old", 9)
-        link = old / "CMakeFiles" / "link"
-        if os.name == "nt":
-            subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], check=True, capture_output=True, **NO_WINDOW)
-        else:
-            link.symlink_to(outside, target_is_directory=True)
+        self.link(old / "CMakeFiles" / "link", outside)
         plan = self.plan()
         self.assertFalse([f for t in plan["clean"] for f in t["files"] if "theirs" in f[0]])
         hb.apply(plan, dict(self.cfg), protected=lambda p: "", now=NOW)
@@ -225,44 +336,83 @@ class Deleting(Base):
 
     def test_the_planned_files_are_deleted_and_the_rest_stays(self):
         done = self.apply()
-        self.assertEqual((done["files"], done["bytes"], done["left"]), (4, 2000, []))
+        self.assertEqual((done["files"], done["bytes"], done["left"]), (5, 2000, []))
         self.assertEqual(self.left(), {"CMakeCache.txt", "build.ninja", "compile_commands.json", "core.pdb", "core.dll",
-                                       "build.log", "_deps/fmt-src/fmt.h"})
+                                       "core.lib", "build.log", "_deps/fmt-src/fmt.h", "_deps/fmt-src/lib/prebuilt.lib"})
+
+    def test_each_build_is_recorded_as_it_is_done_also_when_the_run_breaks_off(self):
+        seen = []
+        with self.assertRaises(KeyboardInterrupt), mock.patch.object(hb, "CHECK_EVERY", 2):
+            stops = iter(["", KeyboardInterrupt])
+
+            def stop():
+                step = next(stops)
+                if step:
+                    raise step
+                return ""
+            hb.apply(self.doc, self.cfg, now=NOW, stop=stop, record=lambda row, done: seen.append((row["path"], len(done))))
+        self.assertEqual(seen, [(str(self.old), 1)])
+
+    def test_a_reason_to_stop_ends_the_run_between_files(self):
+        reasons = iter(["", "a compiler is running"])
+        with mock.patch.object(hb, "CHECK_EVERY", 2):
+            done = hb.apply(self.doc, self.cfg, now=NOW, stop=lambda: next(reasons, "later"))
+        self.assertEqual((done["files"], done["left"]), (1, [(str(self.old), "a compiler is running")]))
 
     def test_nothing_is_deleted_unless_the_user_switched_it_on(self):
         for mode in ("report", "off", "", None, "Delete ", True):
             done = self.apply(mode=mode)
             self.assertEqual(done["files"], 0)
         self.assertEqual(hb.DEFAULTS["mode"], "report")
-        self.assertEqual(len(self.left()), 11)
+        self.assertEqual(len(self.left()), 14)
 
     def test_a_build_used_since_the_plan_stays_whole(self):
         (self.old / "CMakeFiles/new.obj").write_text("x")
         os.utime(self.old / "CMakeFiles/new.obj", (NOW - 60,) * 2)
         done = self.apply()
         self.assertEqual(done["files"], 0)
-        self.assertIn("written", done["left"][0][1])
+        self.assertEqual([path for path, _ in done["left"]], [str(self.old)])
+
+    def test_a_build_another_one_has_started_to_use_since_the_plan_stays_whole(self):
+        self.tree("user", 3, project="Other", cache="Core_DIR:PATH=%s\n" % self.old.as_posix())
+        done = self.apply()
+        self.assertEqual(done["files"], 0)
+        self.assertIn("used by", done["left"][0][1])
 
     def test_a_build_protected_since_the_plan_stays_whole(self):
         self.held[str(self.old)] = "named in Live state"
         self.assertEqual(self.apply()["files"], 0)
 
     def test_a_changed_file_stays(self):
-        (self.old / "core.lib").write_text("another")
-        os.utime(self.old / "core.lib", (NOW - 9 * DAY,) * 2)
+        changed = self.old / "CMakeFiles/core.dir/a.obj"
+        changed.write_text("another")
+        os.utime(changed, (NOW - 9 * DAY,) * 2)
         done = self.apply()
-        self.assertEqual(done["files"], 3)
-        self.assertTrue((self.old / "core.lib").exists())
+        self.assertEqual(done["files"], 4)
+        self.assertTrue(changed.exists())
+
+    def test_a_file_the_compiler_replaces_during_the_run_stays(self):
+        target, real = self.old / "CMakeFiles/core.dir/a.obj", os.unlink
+
+        def unlink(path):
+            if target.exists() and Path(path) != target:
+                target.write_text("compiled just now")
+            real(path)
+        doc = json.loads(json.dumps(self.doc))
+        doc["clean"][0]["files"].sort(key=lambda f: f[0] == str(target))
+        with mock.patch.object(hb.os, "unlink", unlink):
+            hb.apply(doc, self.cfg, now=NOW)
+        self.assertEqual(target.read_text(), "compiled just now")
 
     def test_a_plan_that_names_anything_else_deletes_nothing_of_it(self):
-        other = self.top / "one" / "build" / "core.lib"
+        other = self.top / "one" / "build" / "CMakeFiles/core.dir/a.obj"
         source = self.old.parent / "main.cpp"
         source.write_text("x")
         doc = json.loads(json.dumps(self.doc))
         for path in (other, source, self.old / "core.dll", self.old / ".." / "main.cpp"):
             info = path.stat()
             doc["clean"][0]["files"].append([str(path), info.st_size, info.st_mtime_ns])
-        self.assertEqual(self.apply(doc)["files"], 4)
+        self.assertEqual(self.apply(doc)["files"], 5)
         self.assertTrue(other.exists() and source.exists() and (self.old / "core.dll").exists())
 
 
