@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -16,6 +17,7 @@ import zlib
 from pathlib import Path
 
 WORTH_IT = 0.30                     # a zip on the same drive must save at least this part
+MARK = ".housekeep-archive"
 SAMPLE_FILES, SAMPLE_BYTES = 12, 256 * 1024
 GIB = 1024 ** 3
 
@@ -81,8 +83,42 @@ def _answers(folder) -> bool:
         return False
 
 
+def _known(record) -> list:
+    try:
+        known = json.loads(Path(record).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return known if isinstance(known, list) else []
+
+
+def stranger(place, record) -> str:
+    """Why PLACE is not the archive folder used before, or "". An unplugged share can leave its empty folder behind, and a
+    drive letter can belong to another disk today: a zip written there would be the only copy, in the wrong place."""
+    if (Path(place) / MARK).is_file() or os.path.normcase(str(place)) not in _known(record):
+        return ""
+    return "waits: {0} is there, but not the archive folder used before (its file {1} is missing). If it is the right one, " \
+           "put an empty file {1} into it".format(place, MARK)
+
+
+def settle(place, record) -> None:
+    """Mark PLACE as the archive folder, on its first use, and remember in RECORD that it carries the mark."""
+    why = stranger(place, record)
+    if why:
+        raise OSError(why)
+    mark = Path(place) / MARK
+    if not mark.is_file():
+        mark.write_text("Housekeep archives finished work here. It checks for this file before it deletes an original.\n",
+                        encoding="utf-8")
+    known, record = _known(record), Path(record)
+    if os.path.normcase(str(place)) not in known:
+        record.parent.mkdir(parents=True, exist_ok=True)
+        part = record.with_name("{}.{}.tmp".format(record.name, os.getpid()))
+        part.write_text(json.dumps([*known, os.path.normcase(str(place))]), encoding="utf-8")
+        os.replace(part, record)
+
+
 def choose(work, size, archive_root="", local_root="", *, floor, free=free_bytes, other_drives=other_drives,
-           saving=saving) -> dict:
+           saving=saving, record=None) -> dict:
     """{"folder": where to zip WORK (SIZE bytes) or None, "saves": part saved on this drive, "why", "ask"}. FLOOR: bytes
     that must stay free. `ask`: what only the user can decide, or ""."""
     if size <= 0:
@@ -92,6 +128,9 @@ def choose(work, size, archive_root="", local_root="", *, floor, free=free_bytes
         if not _answers(place):
             return {"folder": None, "saves": 0.0, "ask": "",
                     "why": "waits: {} cannot be reached now".format(archive_root)}
+        why = stranger(place, record) if record else ""
+        if why:
+            return {"folder": None, "saves": 0.0, "why": why, "ask": ""}
         if free(place) < size + floor:
             return {"folder": None, "saves": 0.0, "why": "no room in {}".format(archive_root),
                     "ask": "{} is nearly full: make room there or name another place (archive_root)".format(archive_root)}

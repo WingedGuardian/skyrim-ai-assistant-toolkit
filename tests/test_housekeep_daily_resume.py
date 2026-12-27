@@ -372,6 +372,7 @@ def test_pause_checks_again_before_recycling(daily, monkeypatch):
 @pytest.mark.parametrize("cached_pause", [False, True])
 def test_archive_payload_left_when_game_starts_gets_a_receipt(daily, monkeypatch, capsys, cached_pause):
     cfg, _ = daily
+    cfg["after_archive"] = "recycle"              # deleting goes folder by folder and leaves nothing half done
     path = cfg["root"] / "archived-task"
     target = str(path / "payload")
     action = {"class": "archive", "path": str(path), "nas": str(cfg["root"] / "archive"), "bytes": 1}

@@ -1,6 +1,9 @@
 # User-specific settings (contains local paths)
 .claude/settings.local.json
 .claude/housekeep.json
+.claude/housekeep-consent.json
+# Finished work housekeep zipped here: the only copy of it. Ignored, so that `git clean` without -x leaves it alone.
+.claude/archive/
 .agents/hooks.json
 .agents/.hooks-*.tmp
 

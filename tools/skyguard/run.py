@@ -151,8 +151,9 @@ def _disk_note(project) -> str:
             line = daily.announcement(daily.housekeep.load_config(None))
             if line:
                 note = (line + "\n" + note).strip()
-        except Exception:
-            pass
+        except Exception as exc:                 # said, not swallowed: a typing error in the settings ended it for good
+            note = "HOUSEKEEP does nothing until this is fixed (.claude/housekeep.json, or its files in tools): {}: {}\n{}".format(
+                type(exc).__name__, " ".join(str(exc).split())[:300], note).strip()
         try:
             from skyguard import hidden                  # no console window, ever (hidden.py says why)
             hidden.spawn_background([sys.executable, "-B", str(tool), "session", str(state)], project)

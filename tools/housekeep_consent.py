@@ -14,10 +14,16 @@ import uuid
 from pathlib import Path
 
 FILE = Path(".claude") / "housekeep-consent.json"
+NAMED = 6                           # folders spelled out in the question; the rest are counted
 ANSWERS = ("clean", "report", "off")
 #: Everything housekeep can do to a file by itself: {kind: the plan classes it covers}. A new kind is a new question.
 KINDS = {"temp": (), "copies": ("derived", "recreatable", "link", "snapshot", "superseded", "build", "scratch"),
          "logs": ("gzip", "launch"), "archive": ("archive", "expire"), "builds": ()}
+
+
+def _here(root) -> list:
+    """Whose answer it is, and for which install: a copied or committed one is nobody's yes."""
+    return [os.path.normcase(os.path.realpath(path)) for path in (root, os.path.expanduser("~"))]
 
 
 def read(root) -> dict:
@@ -25,10 +31,10 @@ def read(root) -> dict:
     none = {"answer": "", "kinds": []}
     try:
         value = json.loads((Path(root) / FILE).read_text(encoding="utf-8"))
-        answer, kinds = value["answer"], value["kinds"]
+        answer, kinds, given_for = value["answer"], value["kinds"], value["for"]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return none
-    if answer not in ANSWERS or not isinstance(kinds, list):
+    if answer not in ANSWERS or not isinstance(kinds, list) or given_for != _here(root):
         return none
     return {"answer": answer, "kinds": [kind for kind in kinds if kind in KINDS]}
 
@@ -37,7 +43,7 @@ def record(root, answer) -> dict:
     """Write down what the user said, for everything this version can do."""
     if answer not in ANSWERS:
         raise ValueError("the answer is one of: {}".format(", ".join(ANSWERS)))
-    value = {"answer": answer, "kinds": sorted(KINDS), "at": datetime.datetime.now().isoformat(timespec="minutes")}
+    value = {"answer": answer, "kinds": sorted(KINDS), "for": _here(root), "at": datetime.datetime.now().isoformat(timespec="minutes")}
     path = Path(root) / FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(".{}-{}.tmp".format(path.name, uuid.uuid4().hex))
@@ -93,11 +99,16 @@ def _folders(cfg) -> list:
 def question(cfg) -> str:
     """What a session is given at its start until the user has answered: the question, and how to write the answer down."""
     folders = _folders(cfg)
+    builds = cfg["builds"] if isinstance(cfg["builds"], dict) else {}
+    named = ", ".join("`{}`".format(f) for f in folders[:NAMED]) + (
+        " and {} more".format(len(folders) - NAMED) if len(folders) > NAMED else "")
     again = read(cfg["root"])["answer"] == "clean"
     place = cfg.get("archive_root") if cfg.get("archive_named") else ""
     originals = "the original of finished work, after its archive was compared with it file by file"
-    gone = ["files a compiler makes again, from old builds (your newest two of each project stay whole)"]
-    binned = ["its own leftover temp folders", "exact copies of files you still have", "repeated snapshots",
+    newest = builds.get("keep_newest", 2)
+    gone = ["files a compiler makes again, from old builds (your newest {} of each project stay whole)".format(newest)]
+    binned = ["its own leftover temp folders", "copies of files that you still have", "snapshots that repeat another one",
+              "old versions its own backup store no longer needs", "mod staging folders that a newer version replaced",
               "logs it has compressed"]
     (gone if cfg["after_archive"] == "delete" else binned).append(originals)
     lines = [
@@ -111,12 +122,13 @@ def question(cfg) -> str:
         "**How it works**",
         "- **Deleted for good:** {}.".format("; ".join(gone)),
         "- **To the Recycle Bin:** {}.".format("; ".join(binned)),
+        "- **Stored once:** identical files in work folders share one copy on the disk.",
         "- **Never touched:** saves, your installed game and mods, files under version control, work written to in the last "
         "{:g} hours, and anything you mark to keep.".format(cfg["active_hours"]),
         "- **How sure it is:** it acts only on what it can prove, and when in doubt it leaves things alone. Everything is "
-        "checked again right before it goes, and what it did is logged. The daily cleanup waits while you play. The first run "
-        "only shows you its plan, and nothing is cleaned before you approve that.",
-        "- **Where it works:** " + (", ".join("`{}`".format(f) for f in folders) if folders else "no folder yet; you choose them")
+        "checked again right before it goes, and what it did is logged. The daily cleanup does not start while you play. The "
+        "first run only shows you its plan, and nothing is cleaned before you approve that.",
+        "- **Where it works:** " + (named if folders else "no folder yet; you choose them")
         + ", plus what the toolkit itself leaves in `{}` and `{}`. Nowhere else.".format(
             Path(cfg["root"]) / ".claude", tempfile.gettempdir()),
         "- **Moving things off this drive:** if you like, finished work goes to another hard drive or a NAS. {} You get it back "

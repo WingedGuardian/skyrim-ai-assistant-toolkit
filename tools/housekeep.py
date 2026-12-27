@@ -132,6 +132,7 @@ DEFAULTS = {
     "limit_gib": 0,                   # all of them together (agent_output, builds.roots, temp, watched): soft, 0 = none
     "budget_gib": 0,                  # agent output above this: done folders idle >= min_idle_days go, oldest first
     "pin_warn_gib": 1,                # a .housekeep-keep folder this big is named in the session note
+    "low_space_warn_gib": 25,         # the drive has less than this left: the user is told
     "loss_warn_gib": 30,              # the drive lost this much within three days: the user is told
     "growth_warn_gib": 5,             # agent output grew more than this since the previous daily run: session note
     # The daily run (tools/housekeep_daily.py) is started only by a Claude Code session, announced in it first.
@@ -458,6 +459,7 @@ class Guard:
                 continue
             if root.is_dir():
                 self.tracked.update(tracked_files(root))
+        self.nested = {}                      # folder -> why everything in it stays ("" = judged file by file)
         self.links = evidence_links(cfg)
         # A doc line naming the output root itself (`out/*.log`, `out/<task>/README.md`) protects no file under it: every
         # finished task would otherwise read as linked evidence, forever, with nothing said.
@@ -491,6 +493,9 @@ class Guard:
         elif any("backup" in part for part in low.split("/")[:-1]):
             return "backup folder"
         k = _key(p)
+        whole = self._nested_repository(os.path.dirname(k))
+        if whole:
+            return whole
         if k in self.tracked:
             return "git-tracked"
         if k in self.links or any(k.startswith(x + os.sep) for x in self.links if x not in self.output_roots):
@@ -498,6 +503,28 @@ class Guard:
         if any(fnmatch.fnmatch(low, g) for g in self.globs):
             return "protected_globs"
         return ""
+
+
+    def _nested_repository(self, folder) -> str:
+        """A repository inside a task folder tracks files the outer one knows nothing of: read its list on the first question
+        about it. Why the whole folder stays, when the list cannot be read."""
+        if folder in self.nested:
+            return self.nested[folder]
+        root, parent, why = _key(self.cfg["root"]), os.path.dirname(folder), ""
+        if folder != root and os.path.lexists(os.path.join(folder, ".git")):
+            why = "in a git repository that could not be read"
+            try:
+                out = subprocess.run(["git", "-C", folder, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                                     timeout=planning_timeout(30), encoding="utf-8", errors="replace", **NO_WINDOW)
+                if out.returncode == 0 and os.path.samefile(out.stdout.strip(), folder):
+                    self.tracked.update(tracked_files(Path(folder)))
+                    why = ""
+            except (OSError, subprocess.SubprocessError, ProtectionUnavailable):
+                planning_checkpoint()
+        elif folder != root and parent != folder:
+            why = self._nested_repository(parent)
+        self.nested[folder] = why
+        return why
 
 
 # --------------------------------------------------------------------------- task folders
@@ -659,13 +686,43 @@ def archive_facts(folder):
     return [n, size, round(wrote, 3)], wrote, read
 
 
+def _archive_named(cfg) -> bool:
+    return bool(cfg["archive_root"]) if cfg["archive_named"] is None else cfg["archive_named"]
+
+
 def archive_place(cfg, folder, size) -> dict:
     """Where FOLDER may be archived: housekeep_destination.choose for this install."""
     root = str(_abs(cfg, cfg["archive_root"] or ".claude/archive"))
-    named = bool(cfg["archive_root"]) if cfg["archive_named"] is None else cfg["archive_named"]
-    return destination.choose(folder, size, archive_root=root if named else "", local_root=root,
+    return destination.choose(folder, size, archive_root=root if _archive_named(cfg) else "", local_root=root,
                               floor=max(cfg["free_floor_gib"], 1) * GIB,
-                              saving=lambda work: destination.saving(work, _archive_module().open_unrecorded))
+                              saving=lambda work: destination.saving(work, _archive_module().open_unrecorded),
+                              record=_archive_places(cfg))
+
+
+def _archive_places(cfg) -> Path:
+    return Path(cfg["root"]) / ".claude" / "diag" / "housekeep" / "archive-places.json"
+
+
+def flush_to_disk(path) -> None:
+    """The file is on the disk, not only in memory: after a power cut a zip that was only written would be damaged, and the
+    original gone."""
+    with open(path, "r+b") as stream:
+        os.fsync(stream.fileno())
+
+
+def archive_and_delete(cfg, action, extra, ha) -> dict:
+    """Zip one finished folder, prove the zip, then delete the original -> what stayed, {path: why}. Folder by folder, so
+    that each one's space is free before the next is zipped."""
+    record = ha.archive_folder(Path(action["path"]), Path(action["nas"]), None, extra)
+    place = _abs(cfg, cfg["archive_root"] or ".claude/archive")
+    try:
+        if not (place / destination.MARK).is_file():
+            raise OSError("{} went away while it was used".format(place))
+        flush_to_disk(record["zip"])
+        ha.verify_source(Path(action["path"]), record)
+    except (OSError, ValueError, ha.ArchiveError) as exc:
+        return dict.fromkeys(map(str, record["victims"]), str(exc))
+    return {path: why for path, why in delete_archived(action["path"], record, ha._hash).items() if why}
 
 
 def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tuple:
@@ -1228,7 +1285,8 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
         for k, v in arch_rows.items():
             count(k, v)
         for a in arch:
-            act(a, "plan: done folder -> zip to NAS, verify, payload to Recycle Bin")
+            act(a, "plan: done folder -> zip to the archive, compare, then " + (
+                "delete the original" if cfg["after_archive"] == "delete" else "original to the Recycle Bin"))
             archived.add(_key(a["path"]))
     held_keys = [_key(item["path"]) for item in held]
     all_tasks = [(t, s) for t, s in all_tasks
@@ -1555,6 +1613,8 @@ def delete_archived(folder, record, file_hash) -> dict:
                 try:
                     os.unlink(path)
                 except PermissionError:
+                    if os.name != "nt":                 # there it is the folder that refuses, not the file
+                        raise
                     os.chmod(path, stat.S_IWRITE)       # a read-only file is no reason to keep half a folder
                     os.unlink(path)
             for member in sorted(record["directories"], key=len, reverse=True):
@@ -2173,6 +2233,9 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
             pause_reason = pause(force=force)
         return bool(pause_reason)
 
+    def did(action):
+        print("  DONE     {:<11} {}".format(action["class"], action["path"]))
+
     now = time.time() if now is None else now
     order = [c for c in CLASSES if not only or c in only]
     agreed = consent.classes(cfg["root"])
@@ -2230,6 +2293,7 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
                     ck = _key(a["canonical"])
                     link(a, 1 + memo.links.get(ck, 0))
                     memo.links[ck] = memo.links.get(ck, 0) + 1
+                    did(a)
                     done += a["bytes"]
                 elif cls == "gzip":
                     compress(a)
@@ -2241,7 +2305,22 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
                     if paused(force=True) or (deadline is not None and deadline < time.time()):
                         deferred += 1
                         continue
-                    archived.append((a, ha.archive_folder(Path(a["path"]), Path(a["nas"]), None, extra)))
+                    if goes_to_bin:
+                        archived.append((a, ha.archive_folder(Path(a["path"]), Path(a["nas"]), None, extra)))
+                        continue
+                    place = archive_place(cfg, Path(a["path"]), a["bytes"])      # the plan may be hours old
+                    if place["folder"] is None:
+                        raise OSError(place["why"])
+                    if not _archive_named(cfg):
+                        Path(place["folder"]).mkdir(parents=True, exist_ok=True)
+                    destination.settle(place["folder"], _archive_places(cfg))
+                    left = archive_and_delete(cfg, a, extra, ha)
+                    if left:
+                        report_archive_leftovers(ha, a, {"zip": a["nas"]}, left)
+                        failed += 1
+                    else:
+                        did(a)
+                        done += a["bytes"]
                 else:
                     to_recycle.append(a)
             except Exception as e:          # OSError, or the archive module's ArchiveError: local folder untouched
@@ -2275,14 +2354,10 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
             # stops NEW actions, gets a grace period here instead of stranding the second half of a finished one; the
             # grace still caps a stalled Shell (4.4.0 release review and its fix round).
             payload_deadline = None if recycle_deadline is None else recycle_deadline + ARCHIVE_PAYLOAD_GRACE_S
-            for i in range(0, len(victims) if goes_to_bin else 0, RECYCLE_BATCH):
+            for i in range(0, len(victims), RECYCLE_BATCH):
                 if paused(force=True):
                     break
                 res.update(_recycle_batch(recycler, victims[i:i + RECYCLE_BATCH], payload_deadline))
-            for a, rec in [] if goes_to_bin else archived:
-                if paused(force=True):
-                    break
-                res.update(delete_archived(a["path"], rec, ha._hash))
             for a, rec in archived:
                 left = {v: res.get(str(v), pause_reason or "no result reported") for v in rec["victims"]}
                 left = {str(v): e for v, e in left.items() if e}
@@ -2290,6 +2365,7 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
                     report_archive_leftovers(ha, a, rec, left)
                     failed += 1
                 else:
+                    did(a)
                     done += a["bytes"]
         if to_recycle:
             ready = []
@@ -2333,6 +2409,7 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
                     print("  FAILED   {:<11} {}  (Recycle Bin: {})".format(cls, a["path"], err))
                     failed += 1
                 else:
+                    did(a)
                     done += a["bytes"]
         totals[cls] = done
         print("  {:<11} {:>4} action(s), {:.2f} GiB done".format(cls, len(acts), done / GIB))
@@ -2524,10 +2601,21 @@ def worktree_count(root: Path) -> int | None:
 DISK_TAIL = " -- python tools/housekeep.py report\n"
 
 
+URGENT = "DISK SPACE, TELL THE USER NOW, before other work (it comes back until it is settled): "
+
+
+def _urgent_line(text) -> tuple:
+    """(the line that needs the user, with its line break, or "", the rest of the session note)"""
+    head, _, rest = text.partition("\n")
+    return (head + "\n", rest) if head.startswith(URGENT) else ("", text)
+
+
 def add_bin_note(cfg, state: Path) -> None:
     """The Recycle Bin warning, added to the session note AFTER the capped sweep has released the worker lock: Windows'
     total can take minutes with a large Bin (one query a day, cached; user ruling 2026-11-29), and a command the user
     asked for waits on that lock. Never raises: a failure is itself the note."""
+    if not consent.may_look(cfg["root"]):
+        return
     try:
         note = certainty.recycle_bin_note(cfg)
     except Exception as exc:                          # the note says it; session start must still get its line
@@ -2545,10 +2633,11 @@ def add_bin_note(cfg, state: Path) -> None:
         text = ""
     if note in text:
         return
+    first, text = _urgent_line(text)
     old = text[len("DISK: "):-len(DISK_TAIL)] if text.startswith("DISK: ") and text.endswith(DISK_TAIL) else ""
     try:
         state.parent.mkdir(parents=True, exist_ok=True)
-        state.write_text("DISK: " + "; ".join(n for n in (old, note) if n) + DISK_TAIL, encoding="utf-8")
+        state.write_text(first + "DISK: " + "; ".join(n for n in (old, note) if n) + DISK_TAIL, encoding="utf-8")
     except OSError:
         pass  # silent-ok: the note is a convenience; the cached answer is shown by the next session that can write it
 
@@ -2593,7 +2682,7 @@ def session(cfg, state: Path) -> int:
         notes.append('task archive review unavailable: {}'.format(exc))
     held_from = len(BIN_HELD)
     sweep_held = {}
-    if sweep_due and consent.may(cfg["root"], "temp") and cfg["approved_sha256"]:      # after the first plan was approved
+    if sweep_due and consent.may(cfg["root"], "temp") and daily.approved(cfg):      # its plan comes first
         try:
             res = sweep_temp(cfg)
         except Exception as e:                # the state file must still be written, or the throttle never engages
@@ -2617,7 +2706,11 @@ def session(cfg, state: Path) -> int:
             urgent.append(daily.failed(cfg, "build cleanup", e))
         try:
             notes.append(daily.run(cfg))
-            daily.worked(cfg, "daily run")
+            stuck = daily.never_finishes(cfg)
+            if stuck:
+                urgent.append(stuck)
+            else:
+                daily.worked(cfg, "daily run")
         except Exception as e:                    # never cost the next session its note; say what broke instead
             notes.append("housekeep: today's run FAILED ({}: {}) -- {}".format(
                 type(e).__name__, e, daily.f(cfg, "LOG")))
@@ -2673,8 +2766,11 @@ def session(cfg, state: Path) -> int:
     state.parent.mkdir(parents=True, exist_ok=True)
     # What needs a person goes first, as an instruction: for two weeks a "FAILED" inside the long line below reached nobody.
     urgent = " ".join(" ".join(text.split()) for text in urgent if text)
-    state.write_text(("DISK SPACE, TELL THE USER NOW, before other work (it comes back until it is settled): " + urgent + "\n"
-                      if urgent else "") +
+    try:                                          # only the daily run measures; a session between two of them repeats it
+        before = "" if daily_due else _urgent_line(state.read_text(encoding="utf-8"))[0]
+    except OSError:
+        before = ""
+    state.write_text((URGENT + urgent + "\n" if urgent else before) +
                      ("DISK: " + "; ".join(notes) + " -- python tools/housekeep.py report\n" if notes else ""),
                      encoding="utf-8")
     return 1 if r["failed"] or rr["failed"] else 0
@@ -2702,7 +2798,7 @@ def _review_note(cfg, review):
     """The session-start line about unapproved housekeep code, or None. The review file is kept after approval and
     names the code it planned with (review 2026-12-08: a review written for older code was offered as the current
     one, and approving the sha in it approved nothing new)."""
-    if not cfg.get("daily_enabled") or _code_approved(cfg):
+    if not cfg.get("daily_enabled") or _code_approved(cfg) or consent.read(cfg["root"])["answer"] != "clean":
         return None
     try:
         daily = _daily_module()
@@ -2875,6 +2971,12 @@ def _run(cmd, args, cfg) -> int:
     if cmd == "session" and len(args) == 1:
         return session(cfg, Path(args[0]))
     if cmd == "recycle" and args:                     # for shell callers (kb-guard's rotation): one line per path
+        by_itself = args[0] == "--by-itself"          # a tool's own idea, not a person's request: it needs the yes
+        args = args[by_itself:]
+        if by_itself and not consent.may(cfg["root"], "temp"):
+            for p in args:
+                print("FAILED\t{}\tthe user has not agreed to cleaning (housekeep.py consent)".format(p))
+            return 1
         refused = {p: recycle_refusal(cfg, p) for p in args}
         res = recycle([p for p in args if not refused[p]])
         for p in args:

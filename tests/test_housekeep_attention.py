@@ -14,10 +14,12 @@ DAY, NOW, GIB = 86400, 2_000_000_000.0, 1024 ** 3
 @pytest.fixture
 def install(tmp_path, monkeypatch):
     cfg = dict(h.DEFAULTS, root=tmp_path / "game", live_roots=["Data"], agent_output=["out"], limit_gib=10,
+               approved_sha256=hd.code_sha256(),
                builds={"roots": [str(tmp_path / "projects")]})
     (tmp_path / "game").mkdir()
     monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: 0))
     monkeypatch.setattr(h, "rb_job_cwds", lambda: [])
+    monkeypatch.setattr(h, "reads_recorded", lambda folder: True)
     monkeypatch.setattr(hd.tempfile, "gettempdir", lambda: str(tmp_path / "temp"))
     sizes = {}
 
@@ -127,6 +129,66 @@ def test_a_session_is_told_first_and_to_tell_the_user(install, monkeypatch, tmp_
     first, rest = session(install, monkeypatch, tmp_path, lambda cfg: "housekeep: fine").split("\n", 1)
     assert first.startswith("DISK SPACE, TELL THE USER NOW") and "repo (40.0 GiB" in first
     assert rest.startswith("DISK: ") and "repo (40.0 GiB" not in rest
+
+
+def test_it_stays_first_when_the_bin_has_something_to_say(install, monkeypatch, tmp_path):
+    install.folder("projects/repo", 40)
+    before = session(install, monkeypatch, tmp_path, lambda cfg: "housekeep: fine")
+    monkeypatch.setattr(h.certainty, "recycle_bin_note", lambda cfg: "the Recycle Bin holds 40 GiB")
+    monkeypatch.setattr(h.certainty, "storage_sense_note", lambda: "")
+    h.add_bin_note(install.cfg, tmp_path / "session.txt")
+    after = (tmp_path / "session.txt").read_text(encoding="utf-8")
+    assert after.splitlines()[0] == before.splitlines()[0] and "holds 40 GiB" in after and "housekeep: fine" in after
+
+
+def test_it_comes_back_with_a_session_between_two_daily_runs(install, monkeypatch, tmp_path):
+    install.folder("projects/repo", 40)
+    first = session(install, monkeypatch, tmp_path, lambda cfg: "housekeep: fine").splitlines()[0]
+    os.utime(tmp_path / "session.txt", (0, 0))
+    monkeypatch.setattr(hd, "due", lambda cfg: "ran 3 h ago")
+    h.session(install.cfg, tmp_path / "session.txt")
+    assert (tmp_path / "session.txt").read_text(encoding="utf-8").splitlines()[0] == first
+
+
+def test_a_plan_that_never_finishes_is_a_failure_after_three_days(install, monkeypatch, tmp_path):
+    for days, told in ((1, False), (4, True)):
+        monkeypatch.setattr(hd, "last_stamp", lambda cfg, days=days: {"incomplete_since": NOW - days * DAY})
+        monkeypatch.setattr(h.time, "time", lambda: NOW)
+        text = session(install, monkeypatch, tmp_path, lambda cfg: "housekeep: planning deferred")
+        assert ("has not finished a plan" in text.splitlines()[0]) == told
+
+
+def test_a_nearly_full_drive_is_said_without_any_setting(install, monkeypatch):
+    install.cfg.update(limit_gib=0)
+    monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=20 * GIB))
+    assert "only 20 GiB free" in hd.space_note(install.cfg)
+    monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=30 * GIB))
+    assert "GiB free" not in hd.space_note(install.cfg)
+
+
+@pytest.mark.parametrize("change, said", [({"archive_enabled": False}, "archiving is switched off"),
+                                          ({"approved_sha256": "older"}, "waits until you approve")])
+def test_finished_work_that_housekeep_will_not_handle_is_brought_up(install, change, said):
+    install.folder("game/out/done", 40, **{"notes.txt": "a line\n" * 50_000})
+    install.cfg.update(change)
+    assert said in hd.space_note(install.cfg)
+
+
+def test_a_drive_that_records_no_reads_is_said(install, monkeypatch):
+    install.folder("game/out/done", 40, **{"notes.txt": "a line\n" * 50_000})
+    monkeypatch.setattr(h, "reads_recorded", lambda folder: False)
+    assert h.CLOSED_MARK in hd.space_note(install.cfg)
+
+
+def test_what_is_left_of_an_archived_folder_is_brought_up(install):
+    install.folder("game/out/done", 40, **{"notes.txt": "a line\n" * 50_000, "ARCHIVED.md": "x"})
+    assert "archived, but the original could not be deleted" in hd.space_note(install.cfg)
+
+
+def test_only_tell_me_says_that_finished_work_stays_for_that_reason(install, monkeypatch):
+    install.folder("game/out/done", 40, **{"notes.txt": "a line\n" * 50_000})
+    monkeypatch.setattr(h.consent, "read", lambda root: {"answer": "report", "kinds": []})
+    assert "you chose \"only tell me\"" in hd.space_note(install.cfg)
 
 
 def test_failing_twice_in_a_row_is_told_to_the_user_and_a_good_run_ends_it(install, monkeypatch, tmp_path):

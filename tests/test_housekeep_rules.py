@@ -397,7 +397,7 @@ class StaleReviewNote(unittest.TestCase):
             module.return_value.code_sha256.return_value = "b" * 64
             review = Path(d) / "REVIEW-NEEDED.md"
             review.write_text("Code sha256: `{}`.".format("a" * 64), encoding="utf-8")
-            cfg = {"daily_enabled": True}
+            cfg = {"daily_enabled": True, "root": Path(d)}
             self.assertIn("next daily run will only plan", h._review_note(cfg, review))   # a stale review: not offered
             review.write_text("Code sha256: `{}`.".format("b" * 64), encoding="utf-8")
             self.assertIn("only PLANNED", h._review_note(cfg, review))

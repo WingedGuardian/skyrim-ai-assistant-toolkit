@@ -19,7 +19,7 @@ def install(tmp_path, monkeypatch):
     root = tmp_path / "game"
     (root / "out/task").mkdir(parents=True)
     cfg = dict(h.DEFAULTS, root=root, live_roots=[], agent_output=["out"], archive_named=False,
-               builds={"roots": ["C:/projects"]}, approved_sha256="an earlier version")
+               builds={"roots": ["C:/projects"]}, approved_sha256=hd.code_sha256())
     did = []
     monkeypatch.setattr(h, "sweep_switched_off", lambda: False)
     monkeypatch.setattr(h, "_daily_module", lambda: hd)
@@ -72,9 +72,54 @@ def test_clean_does_all_of_it(install):
     assert {"sweep", "retired", "run", "builds", "measure"} <= set(did)
 
 
-def test_nothing_is_swept_before_the_first_plan_was_approved(install):
+@pytest.mark.parametrize("answer", ["", "off"])
+def test_the_recycle_bin_is_not_even_looked_at_without_a_yes(install, monkeypatch, answer):
+    cfg, _, note = install
+    if answer:
+        consent.record(cfg["root"], answer)
+    monkeypatch.setattr(h.certainty, "recycle_bin_note", lambda cfg: pytest.fail("looked"))
+    monkeypatch.setattr(h.certainty, "storage_sense_note", lambda: pytest.fail("looked"))
+    h.add_bin_note(cfg, note)
+    assert not note.exists()
+
+
+@pytest.mark.parametrize("answer, goes", [("", False), ("off", False), ("report", False), ("clean", True)])
+def test_a_tool_that_cleans_by_itself_needs_the_yes_and_a_person_who_asks_does_not(install, monkeypatch, capsys, answer, goes):
+    cfg, _, _ = install
+    if answer:
+        consent.record(cfg["root"], answer)
+    old = cfg["root"] / "out/task/old"
+    old.mkdir()
+    binned = []
+    monkeypatch.setattr(h, "recycle_refusal", lambda cfg, path: "")
+    monkeypatch.setattr(h, "recycle", lambda paths: binned.extend(paths) or dict.fromkeys(paths))
+    code = h._run("recycle", ["--by-itself", str(old)], cfg)
+    assert (binned == [str(old)]) == goes and code == (0 if goes else 1)
+    assert goes or "FAILED\t{}\t{}".format(old, "the user has not agreed") in capsys.readouterr().out
+    binned.clear()
+    assert h._run("recycle", [str(old)], cfg) == 0 and binned
+
+
+def test_an_answer_given_for_another_folder_or_person_is_none(install, tmp_path, monkeypatch):
+    cfg, _, _ = install
+    consent.record(cfg["root"], "clean")
+    copy = tmp_path / "copied install"
+    (copy / ".claude").mkdir(parents=True)
+    (copy / consent.FILE).write_bytes((cfg["root"] / consent.FILE).read_bytes())
+    assert consent.read(copy)["answer"] == "" and consent.read(cfg["root"])["answer"] == "clean"
+    monkeypatch.setattr(consent.os.path, "expanduser", lambda path: str(tmp_path / "somebody else"))
+    assert consent.read(cfg["root"])["answer"] == ""
+
+
+def test_what_belongs_to_one_computer_is_not_committed():
+    ignored = (Path(h.__file__).parents[1] / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert ".claude/housekeep-consent.json" in ignored and ".claude/archive/" in ignored
+
+
+@pytest.mark.parametrize("approved", ["", "the version before"])
+def test_nothing_is_swept_before_the_plan_of_this_version_was_approved(install, approved):
     cfg, did, note = install
-    cfg["approved_sha256"] = ""
+    cfg["approved_sha256"] = approved
     consent.record(cfg["root"], "clean")
     h.session(cfg, note)
     assert "run" in did and not {"sweep", "retired"} & set(did)
@@ -152,7 +197,8 @@ def test_an_action_of_a_kind_not_agreed_to_is_refused_whatever_the_plan_says(ins
     cfg, _, _ = install
     path = cfg["root"] / consent.FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"answer": "clean", "kinds": ["temp", "logs"]}))
+    consent.record(cfg["root"], "clean")
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), kinds=["temp", "logs"])))
     doc = json.loads(plan_file(cfg, tmp_path).read_text())
     done = h.apply(doc, cfg, recycler=lambda paths: pytest.fail("recycled"), summary=True)
     assert done["failed"] == 1 and "not agreed" in capsys.readouterr().out
@@ -181,6 +227,9 @@ def test_the_question_says_what_the_user_wants_to_know(install):
     assert "original of finished work" in deleted and "original of finished work" not in binned
     text = consent.question(dict(cfg, after_archive="recycle"))
     assert text.index("original of finished work") > text.index("To the Recycle Bin")
+    assert "newest 3 " in consent.question(dict(cfg, builds={"roots": ["C:/p"], "keep_newest": 3}))
+    many = consent.question(dict(cfg, agent_output=["out%d" % n for n in range(30)]))
+    assert "and 25 more" in many and len(many.encode()) < 5000             # a host may cut a long session start
     assert "`D:/archive`" in consent.question(dict(cfg, archive_named=True, archive_root="D:/archive"))
 
 
@@ -198,3 +247,19 @@ def test_the_command_writes_the_answer_down(tmp_path):
     assert run("yes").returncode == 2 and not (root / consent.FILE).exists()
     assert run("clean").returncode == 0
     assert consent.read(root)["answer"] == "clean" and "clean" in run().stdout
+
+
+def test_who_only_wants_to_be_told_is_not_asked_to_approve_code(install, tmp_path):
+    cfg, _, _ = install
+    cfg["approved_sha256"] = "older"
+    for answer, asked in (("report", False), ("clean", True)):
+        consent.record(cfg["root"], answer)
+        assert bool(h._review_note(cfg, tmp_path / "REVIEW-NEEDED.md")) == asked
+
+
+def test_a_game_under_proton_is_seen_as_running(tmp_path):
+    for pid, words in (("12", ["Z:\\Games\\Skyrim\\SkyrimSE.exe", ""]), ("13", ["/usr/bin/bash", "-c", "SkyrimVR.exe.txt"])):
+        (tmp_path / pid).mkdir()
+        (tmp_path / pid / "cmdline").write_bytes("\0".join(words).encode())
+    (tmp_path / "self").mkdir()
+    assert hd._running_elsewhere(["SkyrimVR.exe", "SkyrimSE.exe"], tmp_path) == ["SkyrimSE.exe"]

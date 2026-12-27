@@ -272,9 +272,12 @@ recycle_dirs() {
             [ -n "$cand" ] || continue
             if [ -e "$cand" ]; then run=("$cand"); else IFS=' ' read -r -a run <<< "$cand"; fi
             "${run[@]}" -c 'import sys; sys.exit(0 if sys.version_info[0] == 3 else 1)' >/dev/null 2>&1 || continue
+            # Housekeep cleans only after the user said yes (housekeep_consent.py). Until then the snapshots stay, quietly:
+            # the question itself is asked at session start, not here.
+            "${run[@]}" -B "$hk" consent 2>/dev/null | grep -q "^housekeep: the user answered: clean" || return 0
             # Said BEFORE anything goes to the bin. An item too big for it stays in place and is reported.
             echo "Moving $total old knowledgebase snapshot(s) from $STORE to the Recycle Bin; anything too big for the bin stays where it is."
-            out=$("${run[@]}" -B "$hk" recycle "${native[@]}" 2>&1)
+            out=$("${run[@]}" -B "$hk" recycle --by-itself "${native[@]}" 2>&1)
             ok=$(printf '%s\n' "$out" | grep -c "^OK"$'	')
             why=$(printf '%s\n' "$out" | grep -m1 "^FAILED"$'	' | cut -f3)
             [ -z "$why" ] && [ "$ok" -lt "$total" ] && why=$(printf '%s' "$out" | tail -n1)

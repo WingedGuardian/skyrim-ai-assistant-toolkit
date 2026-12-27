@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -117,3 +118,34 @@ def test_the_switch_stops_the_session_sweep(monkeypatch):
     monkeypatch.setenv("SKYGUARD_HOUSEKEEP_SWEEP", "off")
     run._disk_note(str(REPO))
     assert launched == []
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    """A toolkit of its own, so that its settings and answer are not this checkout's."""
+    tools = tmp_path / "toolkit/tools"
+    shutil.copytree(REPO / "tools/modding_harness", tools / "modding_harness", ignore=shutil.ignore_patterns("__pycache__"))
+    for path in (REPO / "tools").glob("housekeep*.py"):
+        shutil.copy2(path, tools)
+    (tools.parent / ".claude").mkdir()
+    monkeypatch.setattr(run, "__file__", str(tools / "skyguard/run.py"))
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: None)
+    for name in ("housekeep", "housekeep_consent"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    _markers(monkeypatch, "HOUSEKEEP_REAL_BIN_IN_TESTS")
+    yield tools.parent
+    for name in ("housekeep", "housekeep_consent"):
+        sys.modules.pop(name, None)
+
+
+def test_a_new_install_is_asked_at_every_start_until_it_answers(installed):
+    for _ in range(2):
+        note = run._disk_note(str(installed))
+        assert note.startswith("HOUSEKEEP NEEDS AN ANSWER") and "Clean up for me (recommended)" in note
+
+
+@pytest.mark.parametrize("text, said", [('{"agent_outptu": []}', "agent_outptu"), ("{", "housekeep.json")])
+def test_settings_that_cannot_be_read_are_said_instead_of_silence(installed, text, said):
+    (installed / ".claude/housekeep.json").write_text(text)
+    note = run._disk_note(str(installed))
+    assert note.startswith("HOUSEKEEP does nothing") and said in note and note.count("\n") == 1

@@ -72,7 +72,7 @@ def test_session_preflight_failure_never_claims_a_recycle_attempt(tmp_path, monk
     monkeypatch.setattr(hk, "worktree_count", inventory_failed)
     monkeypatch.setattr(hk.certainty, "periodic_note", lambda cfg: "")
     if hasattr(hk, "_daily_module"):
-        monkeypatch.setattr(hk, "_daily_module", lambda: SimpleNamespace(due=lambda cfg: "disabled"))
+        monkeypatch.setattr(hk, "_daily_module", lambda: SimpleNamespace(approved=lambda cfg: True, due=lambda cfg: "disabled"))
     state = tmp_path / "startup-note.txt"
     assert hk.session(cfg, state) == 1
     note = state.read_text(encoding="utf-8")
@@ -180,7 +180,7 @@ def blob(seed, size=2 * MB):
 def cfg_for(root, **over):
     base = {"agent_output": ["_CLAUDE_OUTPUT"], "live_roots": ["Data"], "launch_logs": ["launches"],
             "legacy_snapshots": ["snaps"], "evidence_docs": ["CLAUDE.md"], "active_hours": 48,
-            "approved_sha256": "an earlier version"}               # its first plan was approved: the sweeps run
+            "approved_sha256": hk._daily_module().code_sha256()}   # its plan was approved: the sweeps run
     base.update(over)
     (root / "hk.json").write_text(json.dumps(base), encoding="utf-8")
     return hk.load_config(root / "hk.json") | {"root": root}
@@ -1057,7 +1057,7 @@ def bin_for(tmp_path):
 def sweep_cfg():
     cfg = hk.load_config(None)
     cfg["temp_prefixes"] = ["skyrim-harness-", "t11-nohome-"]
-    cfg["approved_sha256"] = "an earlier version"                  # its first plan was approved: the sweeps run
+    cfg["approved_sha256"] = hk._daily_module().code_sha256()      # its plan was approved: the sweeps run
     return cfg
 
 

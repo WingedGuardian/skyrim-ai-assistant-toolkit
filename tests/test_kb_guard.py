@@ -37,11 +37,14 @@ FAKE_HOUSEKEEP = r"""import os, sys
 from pathlib import Path
 here = Path(__file__).resolve().parent
 args = sys.argv[1:]
-assert args and args[0] == "recycle", args
+if args == ["consent"]:
+    print("housekeep: " + ("no answer yet" if (here / "NO-ANSWER").exists() else "the user answered: clean"))
+    sys.exit(0)
+assert args[:2] == ["recycle", "--by-itself"], args
 fake_bin = here.parent.parent / "fake-bin"
 fake_bin.mkdir(exist_ok=True)
 bad = 0
-for p in args[1:]:
+for p in args[2:]:
     if (here / "REFUSE").exists():
         print("FAILED\t" + p + "\tthe bin said no")
         bad += 1
@@ -498,6 +501,14 @@ def test_pruned_snapshots_go_to_the_recycle_bin(tmp_path):
     assert len(_stored_dirs(root)) + len(binned) == 8, "every snapshot is stored or in the bin -- none destroyed"
     assert len(_stored_dirs(root)) <= 3 + 2, "the rotation stopped rotating"
     assert all((p / KB).is_file() for p in binned)
+
+
+def test_without_the_users_yes_the_snapshots_stay_and_nothing_is_said(tmp_path):
+    root = make_install(tmp_path)
+    (root / "tools" / "NO-ANSWER").write_text("", encoding="utf-8")
+    r = _rotate(root)
+    assert len(_stored_dirs(root)) == 8 and not (tmp_path / "fake-bin").exists()
+    assert "Recycle Bin" not in r.stdout and "left in place" not in r.stdout, r.stdout
 
 
 def test_snapshots_the_bin_refuses_stay_and_the_report_says_so(tmp_path):

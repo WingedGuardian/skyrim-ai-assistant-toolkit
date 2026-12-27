@@ -22,6 +22,7 @@ import math
 import os
 import sqlite3
 import uuid
+import re
 import shutil
 import subprocess
 import sys
@@ -109,9 +110,23 @@ class GameProbeUnavailable(RuntimeError):
     pass
 
 
+def _running_elsewhere(names, proc=Path("/proc")) -> list:
+    """Windows programs under Proton or Wine: their .exe is in the command line of a Linux process."""
+    running = set()
+    for path in proc.glob("[0-9]*/cmdline"):
+        try:
+            words = path.read_bytes().decode("utf-8", "replace").lower().split("\0")
+        except OSError:
+            continue
+        running.update(re.split(r"[\\/]", word)[-1] for word in words)
+    return [name for name in names if name.lower() in running]
+
+
 def running_games(names, *, strict=False):
-    if sys.platform != "win32" or not names:
+    if not names:
         return []
+    if sys.platform != "win32":
+        return _running_elsewhere(names)
     # A failed process query never grants permission to start an action.
     try:
         got = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace",
@@ -371,10 +386,12 @@ def _starting(cfg) -> str:
         return ("HOUSEKEEP: housekeep's code changed since you approved it, so today's run only PLANS (nothing is "
                 "removed or archived). When it finishes, review {} and approve it.".format(f(cfg, "REVIEW")))
     return ("HOUSEKEEP: today's cleanup (toolkit housekeep, approved version {}) starts now in the background -- low "
-            "priority, no windows; no new step starts after {} min (one already running finishes). It archives finished work to {} and applies a plan made just now by the "
-            "code version you approved (you approved the code, not this list); "
+            "priority, no windows; no new step starts after {} min (one already running finishes). It archives finished work "
+            "to {} ({}) and applies a plan made just now by the code version you approved (you approved the code, not this list); "
             "nothing in use, no saves.{} Summary at the next session start; log: {}.".format(
                 cfg["approved_sha256"][:8], cfg["daily_minutes"], cfg["archive_root"],
+                "the original is deleted once the zip was compared" if cfg["after_archive"] == "delete" else
+                "the original goes to the Recycle Bin",
                 " It also deletes, permanently, what compilers make again from old builds (builds.mode is \"delete\")."
                 if build_mode(cfg) == "delete" and cfg["builds"] else "", f(cfg, "LOG")))
 
@@ -389,6 +406,7 @@ def write_review(cfg, doc, sha):
              "housekeep code ({}) changed since the last approved version, so the daily run planned "
              "only.".format(", ".join(CODE_FILES)),
              "Code sha256: `{}`. Approve by setting `approved_sha256` to it in `.claude/housekeep.json`.".format(sha),
+             "Old builds that could go are listed in `{}`.".format(f(cfg, "BUILDS")),
              "Plan: `{}` -- {} action(s), {:.2f} GiB.".format(f(cfg, "PLAN"), len(doc["actions"]),
                                                              sum(a["bytes"] for a in doc["actions"]) / GIB),
              "", "## By folder", ""]
@@ -659,12 +677,39 @@ PLAIN = {"pinned (.housekeep-keep)": "marked to be kept",
          "the rb ledger could not be read, so a running job may work here": housekeep_space.IN_USE}
 
 
+def never_finishes(cfg) -> str:
+    """A plan put off again and again ends every run without an error, and nothing is ever cleaned."""
+    since = _number(last_stamp(cfg).get("incomplete_since"))
+    days = (time.time() - since) / 86400 if since else 0
+    return "Housekeep has not finished a plan for {:.0f} days, so nothing is being cleaned; see {}.".format(
+        days, f(cfg, "ALERTS")) if days > 3 else ""
+
+
+def _finished(cfg, path, item) -> str:
+    """Why finished work is still here although nothing speaks against moving it; "" when housekeep will do it."""
+    if (path / "ARCHIVED.md").exists():
+        return "archived, but the original could not be deleted; ARCHIVED.md in it says why"
+    if not housekeep.consent.may(cfg["root"], "archive"):
+        return "finished, and it stays because you chose \"only tell me\""
+    if not cfg["archive_enabled"]:
+        return "finished, but archiving is switched off (archive_enabled)"
+    if not approved(cfg):
+        return "finished; it waits until you approve housekeep's plan, {}".format(f(cfg, "REVIEW"))
+    if not (path / housekeep.CLOSED_MARK).exists() and not housekeep.reads_recorded(path.parent):
+        return "looks finished, but this drive does not record when files are read; if it is, put an empty file {} in it".format(
+            housekeep.CLOSED_MARK)
+    place = housekeep.archive_place(cfg, path, item["bytes"])
+    return "" if place["folder"] else "finished; {}{}".format(place["why"], ": " + place["ask"] if place["ask"] else "")
+
+
 def space_note(cfg) -> str:
     """What the user has to hear about disk space, or "". Measures every folder our work writes to and remembers it."""
     given = cfg["builds"].get("roots", []) if isinstance(cfg["builds"], dict) else []
     roots = [housekeep._abs(cfg, p) for p in [*cfg["agent_output"], *cfg["nested_task_roots"], *given, *cfg["watched"]]]
     items, now = housekeep_space.measure([*roots, Path(tempfile.gettempdir())]), time.time()
-    housekeep_space.remember(_diag(cfg), {"at": now, "free": shutil.disk_usage(str(cfg["root"])).free,
+    free = shutil.disk_usage(str(cfg["root"])).free
+    low = "The drive has only {:.0f} GiB free.".format(free / GIB) if free < cfg["low_space_warn_gib"] * GIB else ""
+    housekeep_space.remember(_diag(cfg), {"at": now, "free": free,
                                           "items": {item["path"]: item["bytes"] for item in items}})
     tokens, cwds, guard = housekeep.live_state_tokens(cfg), housekeep.rb_job_cwds(), None
     archived = [housekeep._real(housekeep._abs(cfg, p)) for p in [*cfg["agent_output"], *cfg["nested_task_roots"], *cfg["archive_roots"]]]
@@ -678,14 +723,11 @@ def space_note(cfg) -> str:
             return "housekeep only cleans old builds there"
         guard = guard or housekeep.Guard(cfg)
         reason = housekeep.is_done(path, cfg["min_idle_days"], tokens, cwds, guard)
-        if reason:
-            return PLAIN.get(reason, reason)
-        place = housekeep.archive_place(cfg, path, item["bytes"])
-        return "" if place["folder"] else "finished; {}{}".format(place["why"], ": " + place["ask"] if place["ask"] else "")
+        return PLAIN.get(reason, reason) if reason else _finished(cfg, path, item)
     over = housekeep_space.over_limit(items, cfg["limit_gib"], why, housekeep_space.accepted(_diag(cfg)))
     if over:
         over += " If the user keeps one as it is: python tools/housekeep.py accept <folder>."
-    return " ".join(filter(None, (housekeep_space.fast_loss(housekeep_space.records(_diag(cfg)), cfg["loss_warn_gib"], now), over)))
+    return " ".join(filter(None, (low, housekeep_space.fast_loss(housekeep_space.records(_diag(cfg)), cfg["loss_warn_gib"], now), over)))
 
 
 def accept(cfg, folder) -> str:

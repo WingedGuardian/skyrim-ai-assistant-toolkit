@@ -145,6 +145,102 @@ def test_work_for_a_named_place_that_is_away_waits(install):
     assert not (nas / "unplugged").exists()
 
 
+def planned(cfg):
+    doc = h.plan(cfg, only={"archive"})
+    assert doc["actions"]
+    return doc
+
+
+def applied(cfg, doc):
+    return h.apply(doc, cfg, only={"archive"}, summary=True, recycler=forbidden)
+
+
+def test_a_place_that_went_away_after_the_plan_is_not_made_anew_on_this_drive(install):
+    cfg, task, nas = install
+    doc = planned(cfg)
+    nas.rmdir()
+    assert applied(cfg, doc)["failed"] == 1
+    assert (task / "deep/data.txt").exists() and not nas.exists() and not (task / "ARCHIVED.md").exists()
+
+
+def test_an_empty_folder_where_the_archive_was_is_not_taken_for_it(install):
+    """An unmounted share leaves its empty mount folder behind; a drive letter may belong to another disk today."""
+    cfg, task, nas = install
+    assert run(cfg)["failed"] == 0
+    again = cfg["root"] / "out/second-task"
+    again.mkdir()
+    (again / "data.txt").write_text("a line\n" * 50_000)
+    os.utime(again / "data.txt", (time.time() - 30 * DAY,) * 2)
+    doc = planned(cfg)
+    nas.rename(nas.with_name("unplugged"))
+    nas.mkdir()
+    assert applied(cfg, doc)["failed"] == 1 and (again / "data.txt").exists() and not list(nas.rglob("*.zip"))
+    waiting = h.plan(cfg, only={"archive"})
+    assert not waiting["actions"] and ".housekeep-archive" in json.dumps(waiting["coverage"])
+    (nas / ".housekeep-archive").write_text("")                          # the user says: this is the right folder
+    assert run(cfg)["failed"] == 0 and not (again / "data.txt").exists()
+
+
+def test_a_place_that_goes_away_while_zipping_keeps_the_original(install, monkeypatch):
+    cfg, task, nas = install
+    module = h._archive_module()
+    real = module.archive_folder
+
+    def then_unplugged(*args, **kwargs):
+        record = real(*args, **kwargs)
+        (nas / ".housekeep-archive").unlink()
+        return record
+    monkeypatch.setattr(module, "archive_folder", then_unplugged)
+    monkeypatch.setattr(h, "_archive_module", lambda: module)
+    assert run(cfg)["failed"] == 1 and (task / "deep/data.txt").exists()
+
+
+def test_the_zip_is_on_the_disk_before_the_original_goes(install, monkeypatch):
+    cfg, task, _ = install
+    order, sync, unlink = [], os.fsync, os.unlink
+    monkeypatch.setattr(h.os, "fsync", lambda fd: order.append("sync") or sync(fd))
+    monkeypatch.setattr(h.os, "unlink", lambda p, **kw: (str(p).endswith("data.txt") and order.append("delete")) or unlink(p, **kw))
+    assert run(cfg)["failed"] == 0
+    assert order.index("sync") < order.index("delete")
+    order.clear()
+
+
+def test_a_zip_that_cannot_be_flushed_keeps_the_original(install, monkeypatch):
+    cfg, task, _ = install
+    monkeypatch.setattr(h, "flush_to_disk", lambda path: (_ for _ in ()).throw(OSError("write error")))
+    assert run(cfg)["failed"] == 1 and (task / "deep/data.txt").exists()
+
+
+def test_room_is_judged_again_for_every_folder(install, monkeypatch):
+    cfg, task, _ = install
+    doc = planned(cfg)
+    monkeypatch.setattr(h, "archive_place", lambda *args: {"folder": None, "why": "no room in X", "ask": ""})
+    assert applied(cfg, doc)["failed"] == 1 and (task / "deep/data.txt").exists()
+
+
+def test_one_folder_is_finished_before_the_next_is_zipped(install, monkeypatch):
+    cfg, task, _ = install
+    second = cfg["root"] / "out/second-task"
+    second.mkdir()
+    (second / "data.txt").write_text("b line\n" * 50_000)
+    os.utime(second / "data.txt", (time.time() - 20 * DAY,) * 2)
+    module, seen = h._archive_module(), []
+    real = module.archive_folder
+
+    def watch(src, *args, **kwargs):
+        seen.append([(task / "deep/data.txt").exists(), (second / "data.txt").exists()])
+        return real(src, *args, **kwargs)
+    monkeypatch.setattr(module, "archive_folder", watch)
+    monkeypatch.setattr(h, "_archive_module", lambda: module)
+    assert run(cfg)["failed"] == 0 and len(seen) == 2 and seen[1].count(True) == 1
+
+
+def test_what_was_done_is_said_by_name(install, capsys):
+    cfg, task, _ = install
+    run(cfg)
+    assert "DONE     archive     {}".format(task) in capsys.readouterr().out
+
+
 def test_without_a_named_place_only_work_that_shrinks_is_zipped_here(install):
     cfg, task, _ = install
     cfg.update(archive_root=str(cfg["root"] / ".claude/archive"), archive_named=False)
