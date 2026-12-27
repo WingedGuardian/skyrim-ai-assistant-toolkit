@@ -41,6 +41,17 @@ class Measuring(unittest.TestCase):
         self.assertEqual(sum(i["bytes"] for i in items), 130)
         self.assertIn("x", {Path(i["path"]).name for i in items})            # and the inner root's folders by name
 
+    def test_a_folder_that_only_collects_repositories_is_looked_into(self):
+        for name in ("one", "two"):
+            self.put("work/many/%s/x" % name, 10)
+        self.put("work/many/one/.git", 1)
+        self.put("work/many/two/.git/HEAD", 1)
+        self.put("work/single/.git/HEAD", 1)
+        self.put("work/single/a/.git", 1)
+        self.put("work/single/b/.git", 1)
+        names = {Path(i["path"]).name for i in hs.measure([self.top / "work"])}
+        self.assertEqual(names, {"one", "two", "single"})
+
     def test_a_missing_root_and_an_unreadable_folder_do_not_stop_it(self):
         self.put("work/a/1", 100)
         self.assertEqual(sum(i["bytes"] for i in hs.measure([self.top / "gone", self.top / "work"])), 100)
@@ -51,23 +62,30 @@ class Telling(unittest.TestCase):
         self.items = [{"path": "W/big", "bytes": 60 * GIB, "written": NOW - 9 * DAY},
                       {"path": "W/mid", "bytes": 30 * GIB, "written": NOW - 9 * DAY},
                       {"path": "W/small", "bytes": GIB, "written": NOW - 9 * DAY}]
-        self.why = {"W/big": ("in use", "the session working there"), "W/mid": ("holds a save", "you")}
+        self.why = {"W/big": "pinned", "W/mid": "holds a save"}
 
     def limit(self, items=None, limit=25, accepted=None):
-        return hs.over_limit(self.items if items is None else items, limit, lambda i: self.why.get(i["path"], ("", "")),
+        return hs.over_limit(self.items if items is None else items, limit, lambda i: self.why.get(i["path"], ""),
                              accepted or {})
 
     def test_below_the_limit_nothing_is_said(self):
         self.assertEqual(self.limit(limit=100), "")
         self.assertEqual(self.limit(limit=0), "")                            # 0: no limit set
 
-    def test_over_it_the_biggest_are_named_with_why_they_stay_and_who_decides(self):
+    def test_over_it_the_biggest_are_named_with_why_they_stay(self):
         text = self.limit()
         self.assertIn("91.0 GiB", text)
         self.assertIn("25 GiB", text)
         self.assertLess(text.index("W/big"), text.index("W/mid"))
-        self.assertIn("W/mid 30.0 GiB, holds a save: you decide", text)
-        self.assertIn("W/big 60.0 GiB, in use: the session working there decides", text)
+        self.assertIn("W/mid (30.0 GiB, holds a save)", text)
+
+    def test_what_is_in_use_is_added_up_and_not_put_to_the_user(self):
+        self.why["W/big"] = hs.IN_USE
+        text = self.limit()
+        self.assertNotIn("W/big", text)
+        self.assertIn("60.0 GiB more is in use", text)
+        self.why = {"W/big": hs.IN_USE}
+        self.assertEqual(self.limit(), "")
 
     def test_what_housekeep_handles_itself_is_not_put_to_anybody(self):
         self.why.pop("W/mid")
@@ -83,9 +101,9 @@ class Telling(unittest.TestCase):
 
     def test_only_a_few_are_named(self):
         items = [{"path": "W/%02d" % n, "bytes": (50 - n) * GIB, "written": 0} for n in range(30)]
-        self.why = {i["path"]: ("in use", "you") for i in items}
+        self.why = {i["path"]: "pinned" for i in items}
         text = self.limit(items)
-        self.assertEqual(text.count("decide"), hs.NAMED)
+        self.assertEqual(text.count("pinned"), hs.NAMED)
         self.assertIn("25 more", text)
 
     def record(self, days, free, **sizes):

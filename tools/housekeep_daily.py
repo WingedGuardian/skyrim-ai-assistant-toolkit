@@ -649,14 +649,14 @@ def space_note(cfg) -> str:
         nonlocal guard
         path = Path(item["path"])
         if now - item["written"] < cfg["active_hours"] * 3600:
-            return "written to within {:g} hours".format(cfg["active_hours"]), "the session working there"
+            return housekeep_space.IN_USE
         if housekeep._real(path).parent not in archived:
-            return "housekeep only cleans old builds there", "you"
+            return "housekeep only cleans old builds there"
         guard = guard or housekeep.Guard(cfg)
-        return housekeep.is_done(path, cfg["min_idle_days"], tokens, cwds, guard), "you"
+        return housekeep.is_done(path, cfg["min_idle_days"], tokens, cwds, guard)
     over = housekeep_space.over_limit(items, cfg["budget_gib"], why, housekeep_space.accepted(_diag(cfg)))
     if over:
-        over += ". To keep one as it is: python tools/housekeep.py accept <folder>."
+        over += " To keep one as it is: python tools/housekeep.py accept <folder>."
     return " ".join(filter(None, (housekeep_space.fast_loss(housekeep_space.records(_diag(cfg)), cfg["loss_warn_gib"], now), over)))
 
 

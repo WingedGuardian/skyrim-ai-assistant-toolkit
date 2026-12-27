@@ -1,8 +1,9 @@
 """What the work folders hold, and saying so in a way that somebody acts on.
 
 A limit nobody hears of is a number in a file: on one machine the 25 GiB limit stood at 188 GiB, and housekeep's daily run
-had failed for two weeks behind a line of small print. So this writes few sentences, each with what stays, why, and WHO has
-to decide, and they come back with every session until it is settled. The limit is soft: nothing is refused or stopped.
+had failed for two weeks behind a line of small print. So this writes few sentences, only about what the user can decide,
+each with what stays and why, and they come back with every session until it is settled. The limit is soft: nothing is
+refused or stopped.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ GROWN = 1.25                        # an accepted folder is brought up again onc
 LOOK_BACK = 3 * 86400               # fast loss: compared with the best of these days
 RECORDS, RECORD_ITEMS = 60, 80
 RECORD_FILE, FAILURE_FILE, ACCEPTED_FILE = "space.json", "failures.json", "accepted.json"
+IN_USE = "in use"                   # a reason of its own: nobody has to decide about it, housekeep looks again later
 REPARSE_POINT = 0x400
 
 
@@ -50,8 +52,13 @@ def _entries(folder):
 
 def measure(roots) -> list:
     """[{path, bytes, written}]: every folder directly in a root, and a root itself for the files lying loose in it. A root
-    inside another one is a root of its own and not counted twice."""
+    inside another one is a root of its own and not counted twice; so is a folder that only collects repositories."""
     tops = {_key(root): str(Path(os.path.normpath(root))) for root in roots if os.path.isdir(root)}
+    for root in list(tops.values()):
+        for sub in _entries(root)[0]:
+            if not os.path.exists(os.path.join(sub, ".git")) and \
+                    sum(os.path.exists(os.path.join(inner, ".git")) for inner in _entries(sub)[0]) > 1:
+                tops.setdefault(_key(sub), sub)
     found, level = {}, [(path, None) for path in tops.values()]
 
     def look(item):
@@ -70,22 +77,25 @@ def measure(roots) -> list:
 
 
 def over_limit(items, limit_gib, why, accepted) -> str:
-    """One paragraph, or "" when the work folders are within the limit, or when all that is left is housekeep's own to do or was
-    accepted. WHY(item) -> (why it stays, who decides), or ("", "") when housekeep will take care of it."""
+    """One paragraph, or "" when the work folders are within the limit or nothing is left for the user to decide. WHY(item):
+    the reason it stays, IN_USE, or "" when housekeep will take care of it."""
     total = sum(item["bytes"] for item in items)
     if not limit_gib or total <= limit_gib * GIB:
         return ""
-    left = []
+    left, busy = [], 0
     for item in sorted(items, key=lambda i: -i["bytes"]):
-        reason, who = why(item) if item["bytes"] >= WORTH_NAMING else ("", "")
-        if reason and item["bytes"] > accepted.get(item["path"], 0) * GROWN:
-            left.append("{} {:.1f} GiB, {}: {} decide{}".format(item["path"], item["bytes"] / GIB, reason, who,
-                                                               "" if who == "you" else "s"))
+        reason = why(item) if item["bytes"] >= WORTH_NAMING else ""
+        if reason == IN_USE:
+            busy += item["bytes"]
+        elif reason and item["bytes"] > accepted.get(item["path"], 0) * GROWN:
+            left.append("{} ({:.1f} GiB, {})".format(item["path"], item["bytes"] / GIB, reason))
     if not left:
         return ""
-    return "The work folders hold {:.1f} GiB, over the {:g} GiB limit (soft: nothing is stopped). Housekeep did what it may; " \
-           "this is left. {}{}".format(total / GIB, limit_gib, "; ".join(left[:NAMED]),
-                                       "; and {} more".format(len(left) - NAMED) if len(left) > NAMED else "")
+    return "The work folders hold {:.1f} GiB, over the {:g} GiB limit (soft: nothing is stopped). Housekeep did what it may. For " \
+           "the user to decide, delete, move away or keep: {}{}.{}".format(
+               total / GIB, limit_gib, "; ".join(left[:NAMED]),
+               "; and {} more".format(len(left) - NAMED) if len(left) > NAMED else "",
+               " {:.1f} GiB more is in use, and housekeep looks at it again later.".format(busy / GIB) if busy else "")
 
 
 def fast_loss(records, warn_gib, now) -> str:

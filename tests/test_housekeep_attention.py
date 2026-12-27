@@ -32,16 +32,16 @@ def install(tmp_path, monkeypatch):
     return SimpleNamespace(cfg=cfg, folder=folder, sizes=sizes, tmp=tmp_path)
 
 
-def test_each_reason_names_who_decides(install):
+def test_the_user_is_told_what_only_the_user_can_decide_and_why_it_stays(install):
     install.folder("game/out/busy", 40, days=0.5)
     install.folder("game/out/pinned", 30, **{".housekeep-keep": "why"})
     install.folder("game/out/saves", 20, **{"a.ess": "s"})
     install.folder("projects/repo", 15)
     text = hd.space_note(install.cfg)
-    assert "busy 40.0 GiB, written to within 48 hours: the session working there decides" in text
-    assert "pinned 30.0 GiB, pinned (.housekeep-keep): you decide" in text
-    assert "saves 20.0 GiB, holds a save: you decide" in text
-    assert "repo 15.0 GiB, housekeep only cleans old builds there: you decide" in text
+    assert "busy" not in text and "40.0 GiB more is in use" in text
+    assert "pinned (30.0 GiB, pinned (.housekeep-keep))" in text
+    assert "saves (20.0 GiB, holds a save)" in text
+    assert "repo (15.0 GiB, housekeep only cleans old builds there)" in text
     assert "housekeep.py accept" in text
 
 
@@ -103,8 +103,8 @@ def session(install, monkeypatch, tmp_path, run, builds=lambda cfg: ""):
 def test_a_session_is_told_first_and_to_tell_the_user(install, monkeypatch, tmp_path):
     install.folder("projects/repo", 40)
     first, rest = session(install, monkeypatch, tmp_path, lambda cfg: "housekeep: fine").split("\n", 1)
-    assert first.startswith("DISK SPACE, TELL THE USER NOW") and "repo 40.0 GiB" in first
-    assert rest.startswith("DISK: ") and "repo 40.0 GiB" not in rest
+    assert first.startswith("DISK SPACE, TELL THE USER NOW") and "repo (40.0 GiB" in first
+    assert rest.startswith("DISK: ") and "repo (40.0 GiB" not in rest
 
 
 def test_failing_twice_in_a_row_is_told_to_the_user_and_a_good_run_ends_it(install, monkeypatch, tmp_path):
