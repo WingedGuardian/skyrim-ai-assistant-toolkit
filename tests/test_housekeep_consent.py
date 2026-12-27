@@ -125,13 +125,14 @@ def test_nothing_is_swept_before_the_plan_of_this_version_was_approved(install, 
     assert "run" in did and not {"sweep", "retired"} & set(did)
 
 
-@pytest.mark.parametrize("text", ["", "{", "[]", '"clean"', '{"answer": "clean"}', '{"answer": "Clean", "kinds": ["temp"]}',
-                                  '{"answer": true, "kinds": []}', '{"answer": "clean", "kinds": "temp"}'])
+@pytest.mark.parametrize("text", ["", "{", "[]", '"clean"', '{"answer": "clean", FOR}', '{"answer": "Clean", "kinds": ["temp"], FOR}',
+                                  '{"answer": true, "kinds": [], FOR}', '{"answer": "clean", "kinds": "temp", FOR}',
+                                  '{"answer": "clean", "kinds": ["temp"]}'])
 def test_what_is_not_plainly_an_answer_is_none(install, text):
     cfg, did, note = install
     path = cfg["root"] / consent.FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text.replace("FOR", '"for": ' + json.dumps(consent._here(cfg["root"]))))
     h.session(cfg, note)
     assert did == [] and consent.unanswered(cfg["root"])
 
