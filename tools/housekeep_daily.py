@@ -631,7 +631,13 @@ def clean_builds(cfg, dry=False) -> str:
         log(cfg, "old build {}: {} file(s) deleted\n{}".format(row["path"], len(deleted), "\n".join(deleted)))
     now = time.time()
     doc = housekeep_builds.plan(settings, protected, now)
-    act = settings["mode"] == "delete" and approved(cfg) and not dry
+    record_file = f(cfg, "BUILDS").with_suffix(".json")
+    try:
+        shown = json.loads(record_file.read_text(encoding="utf-8")).get("listed", [])
+    except (OSError, ValueError, AttributeError):
+        shown = []
+    allowed = settings["mode"] == "delete" and approved(cfg)
+    act = allowed and not dry and set(settings["roots"]) <= set(shown)      # a folder named since then is listed first
     f(cfg, "BUILDS").parent.mkdir(parents=True, exist_ok=True)
     lines = ["# Old builds", "", "Files that CMake and vcpkg make again, of builds that are not among the newest {} of their project, "
              "not used for {:g} hours, and not needed by anything (tools/housekeep_builds.py).".format(
@@ -642,15 +648,17 @@ def clean_builds(cfg, dry=False) -> str:
     lines += ["- {}  {}: {}".format(size([row]), row["path"], row["why"]) for row in sorted(doc["kept"], key=lambda r: -r["bytes"])]
     lines += ["", "What was deleted, file by file: {}".format(f(cfg, "LOG").name) if act else "Nothing was deleted."]
     atomic_text(f(cfg, "BUILDS"), "\n".join(lines) + "\n")
+    if not dry:
+        atomic_text(record_file, json.dumps(dict(doc, listed=settings["roots"])))     # and what a killed run had in hand
     if not doc["clean"]:
         return ""
     if not act:
         asked_for = settings["mode"] == "report" and housekeep.consent.may(cfg["root"], "builds")
         return "{} old build(s) would free {}: see {}{}".format(
             len(doc["clean"]), size(doc["clean"]), f(cfg, "BUILDS"),
-            ' (only listed, because builds.mode is "report" in .claude/housekeep.json)' if asked_for else "")
+            ' (only listed, because builds.mode is "report" in .claude/housekeep.json)' if asked_for else
+            " (a folder is new here: the next run deletes them)" if allowed and not dry else "")
     end = time.monotonic() + cfg["daily_minutes"] * 60      # for deleting: the plan above took its own time
-    atomic_text(f(cfg, "BUILDS").with_suffix(".json"), json.dumps(doc))      # what a run that is killed had in hand
     done = housekeep_builds.apply(doc, settings, protected, now, stop=busy, record=record)
     note = "deleted {:.1f} GiB that compilers make again, from old builds (list: {})".format(done["bytes"] / GIB, f(cfg, "LOG"))
     return note + ("; {} left, first: {}: {}".format(len(done["left"]), *done["left"][0]) if done["left"] else "")
@@ -708,7 +716,8 @@ def space_note(cfg) -> str:
     roots = [housekeep._abs(cfg, p) for p in [*cfg["agent_output"], *cfg["nested_task_roots"], *given, *cfg["watched"]]]
     items, now = housekeep_space.measure([*roots, Path(tempfile.gettempdir())]), time.time()
     free = shutil.disk_usage(str(cfg["root"])).free
-    low = "The drive has only {:.0f} GiB free.".format(free / GIB) if free < cfg["low_space_warn_gib"] * GIB else ""
+    low = "The drive has only {:.0f} GiB free (said below {:g}: low_space_warn_gib in .claude/housekeep.json).".format(
+        free / GIB, cfg["low_space_warn_gib"]) if free < cfg["low_space_warn_gib"] * GIB else ""
     housekeep_space.remember(_diag(cfg), {"at": now, "free": free,
                                           "items": {item["path"]: item["bytes"] for item in items}})
     tokens, cwds, guard = housekeep.live_state_tokens(cfg), housekeep.rb_job_cwds(), None
@@ -738,6 +747,13 @@ def accept(cfg, folder) -> str:
     if path is None:
         raise ValueError("not one of the measured folders: {}. They are: {}".format(folder, ", ".join(list(items)[:20]) or "none yet"))
     housekeep_space.accept(_diag(cfg), path, items[path])
+    note = Path(cfg["root"]) / ".claude" / "diag" / "housekeep-session.txt"     # what the next session would be told
+    try:
+        first, rest = housekeep._urgent_line(note.read_text(encoding="utf-8"))
+        if path in first:
+            note.write_text(rest, encoding="utf-8")       # the next daily run measures again and names what is still open
+    except OSError:
+        pass
     return "Kept as it is, and not brought up again until it has grown by a quarter: {} ({:.1f} GiB)".format(path, items[path] / GIB)
 
 

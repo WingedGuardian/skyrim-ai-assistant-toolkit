@@ -695,12 +695,7 @@ def archive_place(cfg, folder, size) -> dict:
     root = str(_abs(cfg, cfg["archive_root"] or ".claude/archive"))
     return destination.choose(folder, size, archive_root=root if _archive_named(cfg) else "", local_root=root,
                               floor=max(cfg["free_floor_gib"], 1) * GIB,
-                              saving=lambda work: destination.saving(work, _archive_module().open_unrecorded),
-                              record=_archive_places(cfg))
-
-
-def _archive_places(cfg) -> Path:
-    return Path(cfg["root"]) / ".claude" / "diag" / "housekeep" / "archive-places.json"
+                              saving=lambda work: destination.saving(work, _archive_module().open_unrecorded))
 
 
 def flush_to_disk(path) -> None:
@@ -712,16 +707,17 @@ def flush_to_disk(path) -> None:
 
 def archive_and_delete(cfg, action, extra, ha) -> dict:
     """Zip one finished folder, prove the zip, then delete the original -> what stayed, {path: why}. Folder by folder, so
-    that each one's space is free before the next is zipped."""
+    that each one's space is free before the next is zipped. A zip that cannot be proven leaves the folder as it was."""
     record = ha.archive_folder(Path(action["path"]), Path(action["nas"]), None, extra)
     place = _abs(cfg, cfg["archive_root"] or ".claude/archive")
     try:
-        if not (place / destination.MARK).is_file():
+        if _archive_named(cfg) and destination.stranger(place):
             raise OSError("{} went away while it was used".format(place))
         flush_to_disk(record["zip"])
         ha.verify_source(Path(action["path"]), record)
     except (OSError, ValueError, ha.ArchiveError) as exc:
-        return dict.fromkeys(map(str, record["victims"]), str(exc))
+        os.unlink(Path(action["path"]) / ha.STUB)       # written a moment ago; it would say that this folder is archived
+        raise OSError("the original stays, its zip is not proven: {} ({})".format(record["zip"], exc)) from exc
     return {path: why for path, why in delete_archived(action["path"], record, ha._hash).items() if why}
 
 
@@ -2311,9 +2307,6 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
                     place = archive_place(cfg, Path(a["path"]), a["bytes"])      # the plan may be hours old
                     if place["folder"] is None:
                         raise OSError(place["why"])
-                    if not _archive_named(cfg):
-                        Path(place["folder"]).mkdir(parents=True, exist_ok=True)
-                    destination.settle(place["folder"], _archive_places(cfg))
                     left = archive_and_delete(cfg, a, extra, ha)
                     if left:
                         report_archive_leftovers(ha, a, {"zip": a["nas"]}, left)
@@ -2767,7 +2760,7 @@ def session(cfg, state: Path) -> int:
     # What needs a person goes first, as an instruction: for two weeks a "FAILED" inside the long line below reached nobody.
     urgent = " ".join(" ".join(text.split()) for text in urgent if text)
     try:                                          # only the daily run measures; a session between two of them repeats it
-        before = "" if daily_due else _urgent_line(state.read_text(encoding="utf-8"))[0]
+        before = "" if daily_due or not cfg["daily_enabled"] else _urgent_line(state.read_text(encoding="utf-8"))[0]
     except OSError:
         before = ""
     state.write_text((URGENT + urgent + "\n" if urgent else before) +
@@ -2905,7 +2898,7 @@ def main(argv, *, cli=False) -> int:
             if len(args) == 1:
                 add_bin_note(cfg, Path(args[0]))
             return code
-        if cli and cmd not in ("announce", "version"):
+        if cli and cmd not in ("announce", "version", "consent", "accept", "archive-to"):     # these clean nothing
             # A command the user asked for (user, 2026-11-29): it waits for a running background job, saying so,
             # then runs at below-normal priority with no hard caps and no pacing.
             from modding_harness.housekeep_budget import run as run_budgeted
@@ -2955,6 +2948,14 @@ def _run(cmd, args, cfg) -> int:
         print("housekeep: {}".format("the user answered: " + told["answer"] if told["answer"] else "no answer yet"))
         if not args and consent.unanswered(cfg["root"]):
             print(consent.question(cfg))
+        return 0
+    if cmd == "archive-to" and len(args) == 1:
+        try:
+            destination.mark(args[0])
+        except (OSError, ValueError) as exc:
+            print(exc, file=sys.stderr)
+            return 2
+        print("Marked. Set archive_root to this folder in .claude/housekeep.json: {}".format(args[0]))
         return 0
     if cmd in ("sweep-temp", "apply") and consent.read(cfg["root"])["answer"] != "clean":
         print("housekeep: REFUSED. The user has not agreed to any cleaning: python tools/housekeep.py consent", file=sys.stderr)

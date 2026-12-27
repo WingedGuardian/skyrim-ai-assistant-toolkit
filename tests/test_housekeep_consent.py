@@ -250,6 +250,17 @@ def test_the_command_writes_the_answer_down(tmp_path):
     assert consent.read(root)["answer"] == "clean" and "clean" in run().stdout
 
 
+def test_answering_does_not_wait_for_a_running_cleanup(install, tmp_path, monkeypatch):
+    """The backup rotation asks for the answer inside the session-start hook, which is stopped after some seconds."""
+    from modding_harness import housekeep_budget
+    monkeypatch.setattr(housekeep_budget, "run", lambda *args, **kw: pytest.fail("waited for the worker lock"))
+    cfg, _, _ = install
+    config = tmp_path / "cfg.json"
+    config.write_text(json.dumps({"root": str(cfg["root"])}))
+    for args in (["consent"], ["consent", "report"], ["consent", "off"]):
+        assert h.main(["--config", str(config), *args], cli=True) == 0
+
+
 def test_who_only_wants_to_be_told_is_not_asked_to_approve_code(install, tmp_path):
     cfg, _, _ = install
     cfg["approved_sha256"] = "older"

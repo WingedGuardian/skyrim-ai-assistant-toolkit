@@ -117,16 +117,16 @@ def question(cfg) -> str:
         "---",
         "**This toolkit includes housekeep, which keeps agent work from filling your drive.** Agents leave a lot behind: old "
         "builds, test copies, logs. " + ("It has learned to do more since you said yes, and it will only do the new things if "
-                                         "you agree again." if again else "This version has not touched or looked at anything yet."),
+                                         "you agree again." if again else "It does nothing here until you answer."),
         "",
         "**How it works**",
         "- **Deleted for good:** {}.".format("; ".join(gone)),
         "- **To the Recycle Bin:** {}.".format("; ".join(binned)),
-        "- **Stored once:** identical files in work folders share one copy on the disk.",
+        "- **Stored once:** identical files in work folders share one copy on the disk, which is then read-only.",
         "- **Never touched:** saves, your installed game and mods, files under version control, work written to in the last "
         "{:g} hours, and anything you mark to keep.".format(cfg["active_hours"]),
         "- **How sure it is:** it acts only on what it can prove, and when in doubt it leaves things alone. Everything is "
-        "checked again right before it goes, and what it did is logged. The daily cleanup does not start while you play. The "
+        "checked again right before it goes, and the daily log says what it did. The daily cleanup does not start while you play. The "
         "first run only shows you its plan, and nothing is cleaned before you approve that.",
         "- **Where it works:** " + (named if folders else "no folder yet; you choose them")
         + ", plus what the toolkit itself leaves in `{}` and `{}`. Nowhere else.".format(
@@ -144,6 +144,7 @@ def question(cfg) -> str:
         "---",
         "Write their answer down with: python tools/housekeep.py consent clean (or: report, off). After \"clean\", ask two more "
         "things and put the answers in .claude/housekeep.json: which folders hold their projects (builds.roots), and whether "
-        "finished work should go to another drive or a NAS (archive_root; the folder has to exist).",
+        "finished work should go to another drive or a NAS (archive_root; the folder has to exist, and is marked with: python "
+        "tools/housekeep.py archive-to <folder>).",
     ]
     return "\n".join(lines)

@@ -30,6 +30,7 @@ def config(root, **over):
             "approved_sha256": hk.cleanup_code_sha256(), "daily_enabled": False, "after_archive": "recycle",
             "archive_root": str(root.parent / "archive")}
     (root.parent / "archive").mkdir(exist_ok=True)
+    (root.parent / "archive/.housekeep-archive").touch()
     base.update(over)
     (root.parent / "cfg.json").write_text(json.dumps(base), encoding="utf-8")
     return hk.load_config(root.parent / "cfg.json")

@@ -1,4 +1,5 @@
 """The build cleanup inside the daily run: when it only reports, when it deletes, and that no other failure stops it."""
+import json
 import os
 import subprocess
 from types import SimpleNamespace
@@ -27,7 +28,17 @@ def install(tmp_path, monkeypatch):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
             os.utime(path, (NOW - days * DAY,) * 2)
+    hd.f(cfg, "BUILDS").parent.mkdir(parents=True)
+    hd.f(cfg, "BUILDS").with_suffix(".json").write_text(json.dumps({"listed": [str(tmp_path / "projects")]}))
     return cfg, tmp_path / "projects/old/build/CMakeFiles/a.obj"
+
+
+def test_a_folder_named_since_is_listed_once_before_anything_goes(install):
+    cfg, old = install
+    hd.f(cfg, "BUILDS").with_suffix(".json").unlink()
+    note = hd.clean_builds(cfg)
+    assert old.exists() and "next run" in note and str(old.parents[1]) in hd.f(cfg, "BUILDS").read_text(encoding="utf-8")
+    assert "deleted" in hd.clean_builds(cfg) and not old.exists()
 
 
 def test_an_approved_run_deletes_and_says_how_much(install):

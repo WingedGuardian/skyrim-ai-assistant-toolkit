@@ -556,3 +556,12 @@ def the_user_agreed_to_housekeep(request, monkeypatch):
         module = sys.modules["housekeep_consent"] = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     monkeypatch.setattr(module, "read", lambda root: {"answer": "clean", "kinds": sorted(module.KINDS)})
+
+
+@pytest.fixture(autouse=True)
+def an_empty_system_temp_for_housekeep(request, tmp_path_factory, monkeypatch):
+    """A housekeep session measures and sweeps the system temp folder. No test may walk this machine's real one: it takes
+    minutes, and what lies there is other people's."""
+    if "housekeep" in request.module.__name__:
+        import tempfile
+        monkeypatch.setattr(tempfile, "gettempdir", lambda path=str(tmp_path_factory.mktemp("system-temp")): path)

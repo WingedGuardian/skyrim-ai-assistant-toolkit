@@ -150,6 +150,25 @@ def test_it_comes_back_with_a_session_between_two_daily_runs(install, monkeypatc
     assert (tmp_path / "session.txt").read_text(encoding="utf-8").splitlines()[0] == first
 
 
+def test_it_ends_once_the_user_has_settled_it(install, monkeypatch, tmp_path):
+    big = install.folder("projects/repo", 40)
+    session(install, monkeypatch, tmp_path, lambda cfg: "housekeep: fine")
+    note = install.cfg["root"] / ".claude/diag/housekeep-session.txt"
+    note.write_bytes((tmp_path / "session.txt").read_bytes())
+    hd.accept(install.cfg, str(big))
+    assert not note.read_text(encoding="utf-8").startswith("DISK SPACE") and "housekeep: fine" in note.read_text(encoding="utf-8")
+
+
+def test_it_ends_when_the_daily_run_is_switched_off(install, monkeypatch, tmp_path):
+    install.folder("projects/repo", 40)
+    session(install, monkeypatch, tmp_path, lambda cfg: "housekeep: fine")
+    os.utime(tmp_path / "session.txt", (0, 0))
+    install.cfg["daily_enabled"] = False
+    monkeypatch.setattr(hd, "due", lambda cfg: "daily run disabled")
+    h.session(install.cfg, tmp_path / "session.txt")
+    assert not (tmp_path / "session.txt").read_text(encoding="utf-8").startswith("DISK SPACE")
+
+
 def test_a_plan_that_never_finishes_is_a_failure_after_three_days(install, monkeypatch, tmp_path):
     for days, told in ((1, False), (4, True)):
         monkeypatch.setattr(hd, "last_stamp", lambda cfg, days=days: {"incomplete_since": NOW - days * DAY})
@@ -161,7 +180,7 @@ def test_a_plan_that_never_finishes_is_a_failure_after_three_days(install, monke
 def test_a_nearly_full_drive_is_said_without_any_setting(install, monkeypatch):
     install.cfg.update(limit_gib=0)
     monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=20 * GIB))
-    assert "only 20 GiB free" in hd.space_note(install.cfg)
+    assert "only 20 GiB free" in hd.space_note(install.cfg) and "low_space_warn_gib" in hd.space_note(install.cfg)
     monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=30 * GIB))
     assert "GiB free" not in hd.space_note(install.cfg)
 

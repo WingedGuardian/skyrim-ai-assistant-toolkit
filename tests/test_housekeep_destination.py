@@ -21,6 +21,7 @@ class Choosing(unittest.TestCase):
         self.work.mkdir()
         self.nas = self.base / "nas"
         self.nas.mkdir()
+        hd.mark(self.nas)
         self.free = {"nas": 5000 * GIB, "home": 100 * GIB}
         self.drives = []
 

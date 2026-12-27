@@ -1061,12 +1061,6 @@ def sweep_cfg():
     return cfg
 
 
-@pytest.fixture(autouse=True)
-def system_temp(tmp_path_factory, monkeypatch):
-    """A session measures the system temp folder; no test may walk this machine's real one (minutes, and other people's)."""
-    monkeypatch.setattr(hk.tempfile, "gettempdir", lambda path=str(tmp_path_factory.mktemp("system-temp")): path)
-
-
 def test_the_sweep_deletes_a_stale_toolkit_temp_dir_and_keeps_a_foreign_one(tmp_path):
     ours = tdir(tmp_path, "skyrim-harness-abc123")
     theirs = tdir(tmp_path, "someone-else-abc123")        # twin: same age, a name the toolkit never makes
@@ -1384,6 +1378,9 @@ def test_the_tool_deletes_permanently_only_what_was_archived_and_compared():
     src = TOOL.read_text(encoding="utf-8")
     start = src.index("def delete_archived(")
     src = src[:start] + src[src.index("\ndef ", start + 1):]
+    own_note = 'os.unlink(Path(action["path"]) / ha.STUB)'      # the ARCHIVED.md it wrote itself a moment before
+    assert src.count(own_note) == 1
+    src = src.replace(own_note, "")
     for call in ("os.unlink(", "os.remove(", "shutil.rmtree(", ".unlink(", "os.rmdir(", ".rmdir(",
                  "FileSystem]::Delete"):                    # the VB call: its 'OnlyErrorDialogs' skips the nuke prompt
         assert call not in src, call

@@ -15,6 +15,7 @@ DAY = 86400
 def install(tmp_path, monkeypatch):
     nas = tmp_path / "nas"
     nas.mkdir()
+    (nas / ".housekeep-archive").write_text("")
     cfg = dict(h.DEFAULTS, root=tmp_path / "game", live_roots=[], agent_output=["out"], archive_root=str(nas), archive_named=True,
                approved_sha256=h.cleanup_code_sha256(), read_veto_hours=0)
     task = tmp_path / "game/out/old-task"
@@ -158,27 +159,40 @@ def applied(cfg, doc):
 def test_a_place_that_went_away_after_the_plan_is_not_made_anew_on_this_drive(install):
     cfg, task, nas = install
     doc = planned(cfg)
-    nas.rmdir()
+    h.shutil.rmtree(nas)
     assert applied(cfg, doc)["failed"] == 1
     assert (task / "deep/data.txt").exists() and not nas.exists() and not (task / "ARCHIVED.md").exists()
 
 
-def test_an_empty_folder_where_the_archive_was_is_not_taken_for_it(install):
+def test_a_named_folder_without_the_mark_is_not_taken_for_the_archive(install):
     """An unmounted share leaves its empty mount folder behind; a drive letter may belong to another disk today."""
     cfg, task, nas = install
-    assert run(cfg)["failed"] == 0
-    again = cfg["root"] / "out/second-task"
-    again.mkdir()
-    (again / "data.txt").write_text("a line\n" * 50_000)
-    os.utime(again / "data.txt", (time.time() - 30 * DAY,) * 2)
     doc = planned(cfg)
     nas.rename(nas.with_name("unplugged"))
     nas.mkdir()
-    assert applied(cfg, doc)["failed"] == 1 and (again / "data.txt").exists() and not list(nas.rglob("*.zip"))
+    assert applied(cfg, doc)["failed"] == 1 and (task / "deep/data.txt").exists() and not list(nas.rglob("*.zip"))
     waiting = h.plan(cfg, only={"archive"})
-    assert not waiting["actions"] and ".housekeep-archive" in json.dumps(waiting["coverage"])
-    (nas / ".housekeep-archive").write_text("")                          # the user says: this is the right folder
-    assert run(cfg)["failed"] == 0 and not (again / "data.txt").exists()
+    assert not waiting["actions"] and "archive-to" in json.dumps(waiting["coverage"])
+
+
+def test_naming_the_folder_marks_it_and_only_an_existing_one(install, capsys):
+    cfg, task, nas = install
+    (nas / ".housekeep-archive").unlink()
+    assert h._run("archive-to", [str(nas / "typo")], cfg) == 2 and not (nas / "typo").exists()
+    assert h._run("archive-to", [str(nas)], cfg) == 0 and "archive_root" in capsys.readouterr().out
+    assert run(cfg)["failed"] == 0 and not (task / "deep").exists()
+
+
+def test_a_local_archive_that_was_removed_is_simply_started_again(install):
+    cfg, task, _ = install
+    cfg.update(archive_root=str(cfg["root"] / ".claude/archive"), archive_named=False)
+    assert run(cfg)["failed"] == 0 and list((cfg["root"] / ".claude/archive").rglob("*.zip"))
+    h.shutil.rmtree(cfg["root"] / ".claude/archive")
+    second = cfg["root"] / "out/second-task"
+    second.mkdir()
+    (second / "data.txt").write_text("b line\n" * 50_000)
+    os.utime(second / "data.txt", (time.time() - 20 * DAY,) * 2)
+    assert run(cfg)["failed"] == 0 and not (second / "data.txt").exists()
 
 
 def test_a_place_that_goes_away_while_zipping_keeps_the_original(install, monkeypatch):
@@ -207,8 +221,12 @@ def test_the_zip_is_on_the_disk_before_the_original_goes(install, monkeypatch):
 
 def test_a_zip_that_cannot_be_flushed_keeps_the_original(install, monkeypatch):
     cfg, task, _ = install
+    works = h.flush_to_disk
     monkeypatch.setattr(h, "flush_to_disk", lambda path: (_ for _ in ()).throw(OSError("write error")))
     assert run(cfg)["failed"] == 1 and (task / "deep/data.txt").exists()
+    assert not (task / "ARCHIVED.md").exists()                           # it is no archived folder: the next run tries again
+    monkeypatch.setattr(h, "flush_to_disk", works)
+    assert run(cfg)["failed"] == 0 and not (task / "deep").exists()
 
 
 def test_room_is_judged_again_for_every_folder(install, monkeypatch):
