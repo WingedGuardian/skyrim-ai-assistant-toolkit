@@ -105,7 +105,7 @@ class WhichBuilds(Base):
     def test_one_new_file_makes_the_whole_build_recent(self):
         for name, days in (("one", 3), ("two", 4), ("three", 5)):
             build = self.tree(name, days)
-        for name in ("build.log", "CMakeFiles/core.dir/a.obj", "vcpkg_installed/vcpkg/blds/zlib/z.obj"):
+        for name in ("build.log", "core.pdb", "_deps/fmt-src/fmt.h", "CMakeFiles/core.dir/a.obj", "vcpkg_installed/vcpkg/blds/zlib/z.obj"):
             os.utime(build / name, (NOW - 60,) * 2)
             self.assertNotIn("three", self.goes())
             self.age(build, 5)
@@ -418,10 +418,14 @@ class Deleting(Base):
         self.assertEqual(self.apply()["files"], 0)
 
     def test_a_workshop_another_build_names_since_the_plan_stays(self):
-        self.tree("user", 3, project="Other", vcpkg=self.old / "vcpkg_installed")
-        self.age(self.old, 9)
-        self.apply()
-        self.assertTrue((self.old / "vcpkg_installed/vcpkg/blds/zlib/z.obj").exists())
+        shared = self.top / "shared" / "vcpkg_installed"
+        self.tree("old", 9, vcpkg=shared)
+        doc = json.loads(json.dumps(self.plan()))
+        self.assertIn("z.obj", {Path(f[0]).name for f in doc["clean"][0]["files"]})
+        self.tree("user", 3, project="Other", vcpkg=shared)
+        self.age(shared, 9)
+        self.assertEqual(self.apply(doc)["files"], 2)
+        self.assertTrue((shared / "vcpkg/blds/zlib/z.obj").exists())
 
     def test_a_changed_file_stays(self):
         changed = self.old / "CMakeFiles/core.dir/a.obj"
