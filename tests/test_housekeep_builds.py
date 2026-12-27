@@ -23,7 +23,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self.top = Path(os.path.realpath(self._tmp.name)) / "projects"
+        self.top = Path(os.path.realpath(self._tmp.name)) / "my projects"
         self.top.mkdir()
         self.live = self.top.parent / "game" / "Plugins"
         self.live.mkdir(parents=True)
@@ -141,7 +141,7 @@ class WhichBuilds(Base):
     def test_a_build_another_build_uses_stays(self):
         old = self.old_one()
         user = self.tree("user", 3, project="Other")
-        for spelling in (str(old), str(old).replace("\\", "/"), str(old).replace("\\", "/").replace(":", "$:")):
+        for spelling in (str(old), old.as_posix(), old.as_posix().replace(":", "$:").replace(" ", "$ ")):
             (user / "build.ninja").write_text("build x: cc %s/core.lib\n" % spelling)
             self.age(user, 3)
             self.assertIn("used by", self.why(old))
@@ -298,6 +298,22 @@ class WhichFiles(Base):
             self.assertEqual({Path(f[0]).name for f in row["files"]}, {"a.obj", "pch.pch"})
         self.assertEqual(len(self.plan()["clean"]), 2)
 
+    def test_a_workshop_another_build_names_or_a_pin_holds_stays(self):
+        self.tree("one", 3)
+        newest = self.tree("two", 4)
+        self.tree("borrower", 9, vcpkg=newest / "vcpkg_installed")
+        self.assertEqual({Path(f[0]).name for f in self.plan()["clean"][0]["files"]}, {"a.obj", "pch.pch"})
+        held = self.top / "held"
+        held.mkdir()
+        (held / PIN).write_text("mine")
+        self.tree("borrower", 9, vcpkg=held / "vcpkg_installed")
+        self.assertEqual(self.plan()["clean"], [])
+
+    def test_a_checkout_in_the_workshop_stays(self):
+        names, _ = self.files(files={"vcpkg_installed/vcpkg/blds/port/src/.git/HEAD": "x",
+                                     "vcpkg_installed/vcpkg/blds/port/src/work.cpp": "mine"})
+        self.assertEqual(names, self.OWN)
+
     def test_a_build_named_as_its_own_package_folder_stays(self):
         self.tree("one", 3)
         self.tree("two", 4)
@@ -400,6 +416,12 @@ class Deleting(Base):
     def test_a_build_protected_since_the_plan_stays_whole(self):
         self.held[str(self.old)] = "named in Live state"
         self.assertEqual(self.apply()["files"], 0)
+
+    def test_a_workshop_another_build_names_since_the_plan_stays(self):
+        self.tree("user", 3, project="Other", vcpkg=self.old / "vcpkg_installed")
+        self.age(self.old, 9)
+        self.apply()
+        self.assertTrue((self.old / "vcpkg_installed/vcpkg/blds/zlib/z.obj").exists())
 
     def test_a_changed_file_stays(self):
         changed = self.old / "CMakeFiles/core.dir/a.obj"

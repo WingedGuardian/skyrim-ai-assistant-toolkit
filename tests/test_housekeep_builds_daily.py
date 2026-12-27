@@ -124,6 +124,21 @@ def test_the_time_limit_of_the_run_counts_for_it_too(install, monkeypatch):
     assert old.exists()
 
 
+def test_a_slow_plan_does_not_use_up_the_time_for_deleting(install, monkeypatch):
+    cfg, old = install
+    clock, plan = SimpleNamespace(now=0), hd.housekeep_builds.plan
+
+    def slow(*args):
+        clock.now += 10_000
+        return plan(*args)
+    monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: clock.now))
+    monkeypatch.setattr(hd.housekeep_builds, "plan", slow)
+    calls = iter([slow, plan])
+    monkeypatch.setattr(hd.housekeep_builds, "plan", lambda *args: next(calls)(*args))
+    hd.clean_builds(cfg)
+    assert not old.exists()
+
+
 def test_the_announcement_says_that_builds_are_deleted_for_good(install, monkeypatch):
     cfg, _ = install
     monkeypatch.setattr(hd, "due", lambda cfg, now=None: "")

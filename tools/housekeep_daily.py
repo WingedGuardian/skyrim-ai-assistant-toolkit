@@ -575,7 +575,6 @@ def clean_builds(cfg, dry=False) -> str:
     low_priority()
     guard, tokens = housekeep.Guard(cfg), housekeep.live_state_tokens(cfg)
     roots = sorted((Path(os.path.realpath(root)) for root in settings["roots"]), key=lambda root: len(root.parts))
-    end = time.monotonic() + cfg["daily_minutes"] * 60
 
     def protected(path):
         path = Path(path)
@@ -611,6 +610,7 @@ def clean_builds(cfg, dry=False) -> str:
     if not act:
         return "{} old build(s) would free {}: see {}{}".format(len(doc["clean"]), size(doc["clean"]), f(cfg, "BUILDS"), "" if
                 settings["mode"] == "delete" else ' (builds.mode "delete" in .claude/housekeep.json lets housekeep do it)')
+    end = time.monotonic() + cfg["daily_minutes"] * 60      # for deleting: the plan above took its own time
     atomic_text(f(cfg, "BUILDS").with_suffix(".json"), json.dumps(doc))      # what a run that is killed had in hand
     done = housekeep_builds.apply(doc, settings, protected, now, stop=busy, record=record)
     note = "deleted {:.1f} GiB that compilers make again, from old builds (list: {})".format(done["bytes"] / GIB, f(cfg, "LOG"))

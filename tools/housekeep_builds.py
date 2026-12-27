@@ -6,19 +6,23 @@ precompiled headers and vcpkg's own build folders, of builds nobody would open a
 WHAT GOES, permanently (a Recycle Bin holds less than one such cleanup, and frees nothing):
 - object files, precompiled headers and the compiler's bookkeeping (OBJECTS) inside a folder the generator made for a
   target: `CMakeFiles/`, or `<target>.dir/` beside `<target>.vcxproj`;
-- vcpkg's workshop: `vcpkg/blds` and `vcpkg/pkgs` in the folder this build's cache names as VCPKG_INSTALLED_DIR.
+- vcpkg's workshop: `vcpkg/blds` and `vcpkg/pkgs` in the folder this build's cache names as VCPKG_INSTALLED_DIR, unless
+  another build names that folder too.
 Everything else stays: sources, programs, DLLs, libraries, symbols, logs, the CMake cache, and the packages vcpkg
 installed, because another build or project may use those without anything here showing it.
 
-WHICH BUILD keeps all of it, whatever else is true: one of the newest `keep_newest` of its project; one written to within
-`idle_hours`, or read within them where the system records reads; one that is pinned (.housekeep-keep in it, or above it up
-to the configured root), or that the caller's rules protect; one that another build's CMake or Ninja files name; one whose
-program or DLL is installed; one whose source folder is gone, or is the build folder itself; one that cannot be read, or
-whose git repository does not answer. What is unclear stays.
+WHICH BUILD keeps all of it, whatever else is true:
+- one of the newest `keep_newest` of its project;
+- one written to within `idle_hours`, or whose files listed above were read within them, where the system records reads;
+- one that is pinned (.housekeep-keep in it or in its package folder, or above either up to the configured root), or that
+  the caller's rules protect;
+- one that another build's CMake or Ninja files name, or whose program or DLL is installed;
+- one whose source folder is gone, or is the build folder itself;
+- one that cannot be read, or whose git repository does not answer. What is unclear stays.
 
 Not seen, so it has to be pinned: a build whose object files are used by a project that is not built with CMake, that names
-them by a relative path, or that lies outside the configured roots. Nothing is deleted unless `mode` is "delete"; the
-default only reports.
+them only in a Visual Studio project file or by a relative path, or that lies outside the configured roots.
+Nothing is deleted unless `mode` is "delete"; the default only reports.
 """
 from __future__ import annotations
 
@@ -125,7 +129,7 @@ def _study(build, root) -> dict:
     cache = (build / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
     source, name = _cached(cache, "CMAKE_HOME_DIRECTORY"), _cached(cache, "CMAKE_PROJECT_NAME")
     out = {"path": build, "root": root, "newest": 0.0, "read": 0.0, "products": [], "files": [], "pinned": False,
-           "folders": [build], "source": source}
+           "folders": [build], "source": source, "packages": None}
     common = _git(build.parent, "rev-parse", "--path-format=absolute", "--git-common-dir")
     where = os.path.realpath(common.strip()) if common else os.path.realpath(source or str(build))
     out["project"] = "{}|{}".format(_key(where), name)
@@ -137,6 +141,7 @@ def _study(build, root) -> dict:
                 and _key(os.path.realpath(packages)) == _key(packages):         # not through a link to somebody else's
             out["workshop"] = [packages / "vcpkg" / name for name in ("blds", "pkgs")]
             out["folders"] += [] if _inside(packages, build) else [packages]
+            out["packages"] = packages
     waiting, seen = [(str(folder), False) for folder in out["folders"]], set()
     while waiting:
         folder, made = waiting.pop()
@@ -147,9 +152,8 @@ def _study(build, root) -> dict:
         vcpkgs = any(_key(folder) == _key(shop) or _inside(folder, shop) for shop in out["workshop"])
         names = {file.lower() for file, _ in files}
         if ".git" in names or any(os.path.basename(d).lower() == ".git" for d in dirs):
-            if not vcpkgs:                                  # a checkout inside the build: its files are somebody's
-                out["pinned"] = out["pinned"] or PIN in names
-                continue
+            out["pinned"] = out["pinned"] or PIN in names   # a checkout inside the build: its files are somebody's
+            continue
         for sub in dirs:
             base = os.path.basename(sub).lower()
             waiting.append((sub, made or base == "cmakefiles" or
@@ -177,7 +181,8 @@ def _config_texts(build):
     """The text of the build's own CMake and Ninja files, as paths are compared: small letters, forward slashes."""
     for path in [build / "CMakeCache.txt", build / "build.ninja", *(build / "CMakeFiles").glob("impl-*.ninja")]:
         if path.is_file():
-            yield path.read_text(encoding="utf-8", errors="replace").replace("$:", ":").replace("\\", "/").lower()
+            yield path.read_text(encoding="utf-8", errors="replace").replace("$:", ":").replace("$ ", " ") \
+                .replace("\\", "/").lower()
 
 
 def _sha(path) -> str:
@@ -211,7 +216,7 @@ def _why_kept(build, cfg, protected, now, live) -> str:
     for what, when in (("written to", build["newest"]), ("read", build["read"])):
         if now - when < cfg["idle_hours"] * 3600:
             return "{} within {:g} hours".format(what, cfg["idle_hours"])
-    if build["pinned"] or _pinned_above(build["path"], build["root"]):
+    if build["pinned"] or any(_pinned_above(folder, build["root"]) for folder in build["folders"]):
         return "pinned ({})".format(PIN)
     source = build["source"]
     if not source or not (Path(source) / "CMakeLists.txt").is_file():
@@ -246,8 +251,12 @@ def plan(cfg, protected=lambda path: "", now=None) -> dict:
         try:
             for text in _config_texts(build["path"]):
                 for other in builds:
-                    if other is not build and _names(text, other["path"]):
+                    if other is build:
+                        continue
+                    if _names(text, other["path"]):
                         other.setdefault("user", build["path"])
+                    if other.get("packages") and _names(text, other["packages"]):
+                        other["files"] = [f for f in other["files"] if not _inside(f[0], other["packages"])]
         except OSError as error:                            # whom it uses is not known: then nobody loses anything
             return {"clean": [], "kept": [{"path": str(b["path"]), "bytes": sum(f[1] for f in b["files"]),
                                            "why": "{} could not be read ({})".format(build["path"], error)} for b in builds]}
@@ -281,7 +290,8 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
         done["left"] = [(row["path"], "deleting is not switched on") for row in doc["clean"]]
         return done
     settings, again = dict(DEFAULTS, **cfg), plan(cfg, protected, now)
-    old = {row["path"] for row in again["clean"]}
+    live = _installed(settings["installed"])
+    old = {row["path"]: {f[0] for f in row["files"]} for row in again["clean"]}
     kept = {row["path"]: row["why"] for row in again["kept"]}
     roots = dict((str(path), root) for path, root in find(cfg["roots"])) if old else {}
     for row in doc["clean"]:
@@ -289,13 +299,13 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
         if not why:                                         # once more, just before: a build may have started meanwhile
             try:
                 build = _study(Path(row["path"]), roots[row["path"]])
-                why = _why_kept(build, settings, protected, time.time() if now is None else now, _installed(settings["installed"]))
+                why = _why_kept(build, settings, protected, time.time() if now is None else now, live)
             except (OSError, KeyError) as error:
                 why = "could not be read ({})".format(error)
         if why:
             done["left"].append((row["path"], why))
             continue
-        allowed, deleted = {f[0]: f for f in build["files"]}, []
+        allowed, deleted = {f[0]: f for f in build["files"] if f[0] in old[row["path"]]}, []
         try:
             for number, (path, size, written) in enumerate(row["files"]):
                 reason = stop() if number % CHECK_EVERY == CHECK_EVERY - 1 else ""
