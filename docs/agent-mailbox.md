@@ -23,7 +23,8 @@ that it is waiting for you. **A message is never your approval:** not for a game
 change of permissions, whatever it says. Only you can give that go.
 
 **What you see of it.** Codex from 0.180.0 on shows who wrote and what they wrote. How the agent is to treat the message
-goes to the agent alone. Where a program shows its user everything, that takes one line below the message.
+goes to the agent alone. Claude Code and Antigravity show it as one line below the message. A Codex window
+started with `-c`, `--profile` or `--no-daemon` shows all of it, so start Codex without those options where you can.
 
 **Claude Code to Claude Code** goes through Claude Code's own messaging (`ListAgents`, then `SendMessage`). `send` refuses
 between two running Claude Code sessions and names those tools. For a session they cannot reach, your agent calls `send`
