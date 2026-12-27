@@ -1,23 +1,24 @@
-"""Old compiler output: a project keeps its newest builds whole, older ones lose what CMake and vcpkg make again.
+"""Old compiler output: a project keeps its newest builds whole, older ones lose what the compiler and vcpkg work with.
 
 Measured on one machine on 2026-12-27: nine builds of one project held 167 GiB, nearly all of it object files,
-precompiled headers and downloaded libraries of builds nobody would open again.
+precompiled headers and vcpkg's own build folders, of builds nobody would open again.
 
-WHAT GOES, permanently (a Recycle Bin holds less than one such cleanup, and frees nothing). Only two kinds of file, each
-with proof of who made it:
-- object files and precompiled headers inside a folder the generator made for a target: `CMakeFiles/`, or `<target>.dir/`
-  beside `<target>.vcxproj`;
-- the folder vcpkg installed this build's dependencies into: the build's own cache names it, it lies in or beside the
-  build, and vcpkg's `vcpkg/status` file is in it.
-Everything else stays: sources, programs, DLLs, libraries, symbols, logs, the CMake cache.
+WHAT GOES, permanently (a Recycle Bin holds less than one such cleanup, and frees nothing):
+- object files, precompiled headers and the compiler's bookkeeping (OBJECTS) inside a folder the generator made for a
+  target: `CMakeFiles/`, or `<target>.dir/` beside `<target>.vcxproj`;
+- vcpkg's workshop: `vcpkg/blds` and `vcpkg/pkgs` in the folder this build's cache names as VCPKG_INSTALLED_DIR.
+Everything else stays: sources, programs, DLLs, libraries, symbols, logs, the CMake cache, and the packages vcpkg
+installed, because another build or project may use those without anything here showing it.
 
-WHICH BUILD keeps all of it, whatever else is true: one of the newest `keep_newest` of its project; one written to or read
-within `idle_hours`; one that is pinned (.housekeep-keep in it, or above it up to the configured root), or that the caller's
-rules protect; one that another build names; one whose program or DLL is installed; one whose source folder is gone, or is
-the build folder itself; one that cannot be read, or whose git repository does not answer. What is unclear stays.
+WHICH BUILD keeps all of it, whatever else is true: one of the newest `keep_newest` of its project; one written to within
+`idle_hours`, or read within them where the system records reads; one that is pinned (.housekeep-keep in it, or above it up
+to the configured root), or that the caller's rules protect; one that another build's CMake or Ninja files name; one whose
+program or DLL is installed; one whose source folder is gone, or is the build folder itself; one that cannot be read, or
+whose git repository does not answer. What is unclear stays.
 
-Not seen: a project that is not built with CMake and takes files out of one of these folders. It has to be pinned.
-Nothing is deleted unless `mode` is "delete"; the default only reports.
+Not seen, so it has to be pinned: a build whose object files are used by a project that is not built with CMake, that names
+them by a relative path, or that lies outside the configured roots. Nothing is deleted unless `mode` is "delete"; the
+default only reports.
 """
 from __future__ import annotations
 
@@ -128,15 +129,14 @@ def _study(build, root) -> dict:
     common = _git(build.parent, "rev-parse", "--path-format=absolute", "--git-common-dir")
     where = os.path.realpath(common.strip()) if common else os.path.realpath(source or str(build))
     out["project"] = "{}|{}".format(_key(where), name)
+    out["workshop"] = []
     packages = _cached(cache, "VCPKG_INSTALLED_DIR") or _cached(cache, "_VCPKG_INSTALLED_DIR")
     if packages:
         packages = Path(os.path.normpath(packages))
-        beside = _key(packages.parent) == _key(build.parent) and _key(packages.parent) != _key(source)
-        if (_inside(packages, build) or beside) and packages.is_dir() and not _is_link(packages.lstat()) \
-                and _vcpkg_filled(packages):
-            out["folders"].append(packages)
-        else:
-            packages = None
+        if _inside(packages, root) and _key(packages) != _key(build) and _vcpkg_filled(packages) \
+                and _key(os.path.realpath(packages)) == _key(packages):         # not through a link to somebody else's
+            out["workshop"] = [packages / "vcpkg" / name for name in ("blds", "pkgs")]
+            out["folders"] += [] if _inside(packages, build) else [packages]
     waiting, seen = [(str(folder), False) for folder in out["folders"]], set()
     while waiting:
         folder, made = waiting.pop()
@@ -144,7 +144,7 @@ def _study(build, root) -> dict:
             continue
         seen.add(_key(folder))
         dirs, files = _entries(folder)
-        vcpkgs = bool(packages) and (_key(folder) == _key(packages) or _inside(folder, packages))
+        vcpkgs = any(_key(folder) == _key(shop) or _inside(folder, shop) for shop in out["workshop"])
         names = {file.lower() for file, _ in files}
         if ".git" in names or any(os.path.basename(d).lower() == ".git" for d in dirs):
             if not vcpkgs:                                  # a checkout inside the build: its files are somebody's
@@ -175,8 +175,7 @@ def _study(build, root) -> dict:
 
 def _config_texts(build):
     """The text of the build's own CMake and Ninja files, as paths are compared: small letters, forward slashes."""
-    for name in ("CMakeCache.txt", "build.ninja"):
-        path = build / name
+    for path in [build / "CMakeCache.txt", build / "build.ninja", *(build / "CMakeFiles").glob("impl-*.ninja")]:
         if path.is_file():
             yield path.read_text(encoding="utf-8", errors="replace").replace("$:", ":").replace("\\", "/").lower()
 
@@ -247,7 +246,7 @@ def plan(cfg, protected=lambda path: "", now=None) -> dict:
         try:
             for text in _config_texts(build["path"]):
                 for other in builds:
-                    if other is not build and any(_names(text, folder) for folder in other["folders"]):
+                    if other is not build and _names(text, other["path"]):
                         other.setdefault("user", build["path"])
         except OSError as error:                            # whom it uses is not known: then nobody loses anything
             return {"clean": [], "kept": [{"path": str(b["path"]), "bytes": sum(f[1] for f in b["files"]),
@@ -276,7 +275,7 @@ def plan(cfg, protected=lambda path: "", now=None) -> dict:
 def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record=lambda row, done: None) -> dict:
     """Delete what DOC (a plan) names, if a fresh look at each build still agrees -> {files, bytes, left: [(path, why)]}.
     STOP is asked before each build and every CHECK_EVERY files; a reason ends the run there. RECORD(row, [deleted paths])
-    is called as each build is done, so a run that is killed has left its record."""
+    is called as each build is done; DOC says what a run that was killed in the middle of one had in hand."""
     done = {"files": 0, "bytes": 0, "left": []}
     if dict(DEFAULTS, **cfg)["mode"] != "delete":
         done["left"] = [(row["path"], "deleting is not switched on") for row in doc["clean"]]

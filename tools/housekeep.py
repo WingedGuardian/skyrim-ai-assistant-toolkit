@@ -580,18 +580,19 @@ def rb_job_cwds() -> list:
 
 
 def names_build(tokens: set, build: Path, root: Path) -> bool:
-    """A Live state token names this build folder, something in it, or a folder above it below ROOT. A token for something
-    beside it (another worktree, another task) does not."""
+    """A Live state token names this build folder, something in it, or a folder above it up to ROOT itself. A token for
+    something beside it (another worktree, another task) does not."""
     inside = "/{}/{}/".format(build.parent.name, build.name).lower()
     if any(inside in "/" + t for t in tokens):
         return True
     folder = build
-    while folder != root and folder != folder.parent:
+    while True:
         name, path = folder.name.lower(), str(folder).replace("\\", "/").lower()
         if any(t == name and folder != build or path.endswith("/" + t) and "/" in t or path == t for t in tokens):
             return True
+        if folder == root or folder == folder.parent:
+            return False
         folder = folder.parent
-    return False
 
 
 def is_done(task: Path, idle_days: float, tokens: set, cwds: list, guard) -> str:
@@ -2531,7 +2532,7 @@ def session(cfg, state: Path) -> int:
         r = res["rows"]
         sweep_held = held_by_drive(BIN_HELD[held_from:])   # read before the daily run clears the list
     if daily_due:
-        try:                                      # first, and on its own: what follows can fail for its own reasons
+        try:                                      # first, so that a plan that fails below does not stop it as well
             note = daily.clean_builds(cfg)
             if note:
                 notes.append(note)

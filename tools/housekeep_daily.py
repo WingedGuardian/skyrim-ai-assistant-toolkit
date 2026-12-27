@@ -552,7 +552,8 @@ def build_settings(cfg) -> dict:
     for root in out["roots"]:
         real = Path(os.path.realpath(root))
         too_wide = {Path(real.anchor), Path(os.path.realpath(Path.home())), Path(os.path.realpath(cfg["root"]))}
-        if any(real == wide or real in wide.parents for wide in too_wide) or str(root).startswith(("\\\\", "//")):
+        if any(real == wide or real in wide.parents for wide in too_wide) or any(
+                str(path).replace("/", "\\").startswith("\\\\") for path in (root, real)):     # typed, or behind a drive letter
             raise ValueError("builds.roots takes folders where builds are made, not {}: a drive, a home folder, the install "
                              "itself and a network share are too wide or too far".format(root))
     out["installed"] = [str(housekeep._abs(cfg, p)) for p in out["installed"]] or \
@@ -573,17 +574,19 @@ def clean_builds(cfg, dry=False) -> str:
         return ""
     low_priority()
     guard, tokens = housekeep.Guard(cfg), housekeep.live_state_tokens(cfg)
-    roots = [Path(os.path.realpath(root)) for root in settings["roots"]]
+    roots = sorted((Path(os.path.realpath(root)) for root in settings["roots"]), key=lambda root: len(root.parts))
+    end = time.monotonic() + cfg["daily_minutes"] * 60
 
     def protected(path):
         path = Path(path)
-        if path.is_dir() and housekeep.names_build(tokens, path, next((r for r in roots if r in path.parents), path.parent)):
+        if path.is_dir() and housekeep.names_build(tokens, path, next((r for r in roots if r == path or r in path.parents), path)):
             return "named in the Live state block"
         return guard.why_protected(path)
 
     def busy():
         running = running_games([*cfg["pause_while_running"], *COMPILERS])
-        return "{} is running".format(", ".join(running)) if running else ""
+        return "{} is running".format(", ".join(running)) if running else \
+            "the time for today is up" if time.monotonic() > end else ""
 
     def size(rows):
         return "{:.1f} GiB".format(sum(row["bytes"] for row in rows) / GIB)
@@ -608,6 +611,7 @@ def clean_builds(cfg, dry=False) -> str:
     if not act:
         return "{} old build(s) would free {}: see {}{}".format(len(doc["clean"]), size(doc["clean"]), f(cfg, "BUILDS"), "" if
                 settings["mode"] == "delete" else ' (builds.mode "delete" in .claude/housekeep.json lets housekeep do it)')
+    atomic_text(f(cfg, "BUILDS").with_suffix(".json"), json.dumps(doc))      # what a run that is killed had in hand
     done = housekeep_builds.apply(doc, settings, protected, now, stop=busy, record=record)
     note = "deleted {:.1f} GiB that compilers make again, from old builds (list: {})".format(done["bytes"] / GIB, f(cfg, "LOG"))
     return note + ("; {} left, first: {}: {}".format(len(done["left"]), *done["left"][0]) if done["left"] else "")

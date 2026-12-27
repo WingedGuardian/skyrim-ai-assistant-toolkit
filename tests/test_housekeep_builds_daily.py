@@ -71,7 +71,7 @@ def test_nothing_is_deleted_while_a_game_runs(install, monkeypatch):
 
 
 @pytest.mark.parametrize("named, held", [("old", True), ("projects/old/build", True), ("projects/old/other", False),
-                                         ("projects/old/build/release", True), ("old/build/p.dll", True),
+                                         ("projects/old/build/release", True), ("projects", True), ("old/build/p.dll", True),
                                          ("projects/one", False)])
 def test_a_build_named_in_live_state_stays(install, named, held):
     cfg, old = install
@@ -106,6 +106,22 @@ def test_a_folder_too_wide_to_search_is_refused(install):
         cfg["builds"] = {"mode": "delete", "roots": [root]}
         with pytest.raises(ValueError, match="builds.roots"):
             hd.clean_builds(cfg)
+
+
+def test_a_network_folder_behind_a_drive_letter_is_refused(install, monkeypatch):
+    cfg, _ = install
+    real = os.path.realpath
+    monkeypatch.setattr(hd.os.path, "realpath", lambda p, **kw: r"\\nas\share\projects" if str(p).endswith("projects") else real(p, **kw))
+    with pytest.raises(ValueError, match="builds.roots"):
+        hd.clean_builds(cfg)
+
+
+def test_the_time_limit_of_the_run_counts_for_it_too(install, monkeypatch):
+    cfg, old = install
+    ticks = iter([0, 10_000, 10_000, 10_000, 10_000])
+    monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: next(ticks)))
+    assert "time for today is up" in hd.clean_builds(cfg)
+    assert old.exists()
 
 
 def test_the_announcement_says_that_builds_are_deleted_for_good(install, monkeypatch):
