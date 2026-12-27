@@ -2,26 +2,23 @@
 
 ## v4.7.0 — unreleased
 
-- **Claude Code and Codex sessions can message each other.** Setup adds an `agent-mailbox` MCP server for the agents
-  it configures. A session can list the others, send one a message and read its own. A session with unread mail is
-  told: Claude Code with its next prompt, Codex with its next allowed tool call. No new Codex hook needs approving.
-  A message is shown as coming from another agent and never counts as your approval. `python tools/agent-mailbox.py
-  remove` takes the server out, and later setup runs leave it out. See `docs/agent-mailbox.md`.
-- **Mail wakes an idle session.** A session that is doing nothing starts a turn when mail arrives for it, reads it and
-  tells you who sent what. Claude Code is woken by a new turn-end hook (`tools/mailbox-wake.sh`); Codex by its own
-  mailbox server, from the start in a window opened with `codex resume <id>`, else once that conversation has used
-  the mailbox. At most 5 wakes per session in 10 minutes and 20 a
-  day; `python tools/agent-mailbox.py wake off` switches waking off for every session on the PC. The update adds
-  one hook entry to `.claude/settings.json`, so the guarded update asks before applying it, as for any hook change.
-- **Claude Code's own messaging comes before the mailbox.** `send` from one running Claude Code session to another
-  is refused and names `ListAgents` and `SendMessage`, which reach an idle session at once; nothing is stored. A
-  session those tools cannot reach is sent to with `native_unavailable` set to true.
-- **A sender is told what will happen to its message.** `send` and `sessions` say whether an idle session should be
-  woken, cannot be woken and why, or is closed, and how many of your messages it has not read. A delivered message is
-  reported as sent, not as read.
+- **Agent sessions can message each other, across programs.** Setup adds an `agent-mailbox` MCP server for Claude Code,
+  Codex and Antigravity. A message reaches the other session by itself, idle or working. That session treats it as a
+  teammate's request: it acts on it, answers the sender, and asks you when only you can decide. A message never counts
+  as your approval. See `docs/agent-mailbox.md`.
+- **Sessions are addressed by name or by the title you see**, and listed with what each is doing: idle, busy,
+  interrupted or closed. The sender is told what happened to its message. A closed session is never opened; its messages
+  wait for it.
+- **Limits and an off switch for messages.** One session gets at most 20 deliveries an hour and 100 a day, so two agents
+  cannot answer each other without end. `python tools/agent-mailbox.py wake off` stops messages from starting sessions
+  on the whole PC; `python tools/agent-mailbox.py remove` takes the server out, and later setup runs leave it out.
+- **The update adds one hook entry** to `.claude/settings.json` (a turn-end hook that waits for messages,
+  `tools/mailbox-wake.sh`), so the guarded update asks before applying it, as for any hook change. Codex needs no new
+  hook. For Codex, use version 0.180.0 or newer: older ones work on a message without showing it.
+- **Claude Code's own messaging comes first.** `send` from one running Claude Code session to another is refused and names
+  `ListAgents` and `SendMessage`. A session those cannot reach is sent to with `native_unavailable` set to true.
 - **Sessions keep their mailbox names.** A resumed session gets its own name, mail and description back, and a name is
-  never handed to a different session while its record is kept. `send` to a session that is not running says so and
-  lists the ones that are. A session is not woken for mail it can already read in the turn it is working on.
+  never handed to a different session while its record is kept. A message to a name its session has left follows it.
 - **A test runner can keep its queue turn and start the launcher as a child (#95).** A runner that takes a queue
   turn with its own process and then starts `vr-headless.py run --owner NAME` (or `skyrim-launch.py run`) was
   refused at start, because the turn was held by a running process, with two warnings about files and slots that
@@ -39,7 +36,7 @@
   turn, are told it is not a queue wait, and are refused after five minutes with the file, its note and its age,
   instead of waiting out their timeout. Other games' launchers and a user's play session in the same queue do not
   get this check. Nothing in the toolkit clears a declared hold. Without the declaration file nothing changes.
-- Shared preservation core pinned to 2aa6842 (adds the agent mailbox, its MCP server, its registration and waking).
+- Shared preservation core pinned to ed8a818 (adds the agent mailbox, its MCP server, its registration and waking).
 
 ## v4.6.0 — 2026-12-23
 

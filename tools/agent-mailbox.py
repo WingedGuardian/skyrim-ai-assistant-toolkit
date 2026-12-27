@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Messages between agent sessions: add the shared core's agent-mailbox MCP server to this install.
 
-    python tools/agent-mailbox.py setup  [--hosts claude,codex]   add it (setup.sh runs this with --unless-removed)
-    python tools/agent-mailbox.py status [--hosts claude,codex]   is it registered, and who has joined
-    python tools/agent-mailbox.py remove [--hosts claude,codex]   take it out again; setup.sh then leaves it out
-    python tools/agent-mailbox.py wake on|off|status              waking idle sessions, for every session on this PC
+    python tools/agent-mailbox.py setup  [--hosts claude,codex,antigravity]   add it (setup.sh: --unless-removed)
+    python tools/agent-mailbox.py status [--hosts ...]                        is it registered, and who has joined
+    python tools/agent-mailbox.py remove [--hosts ...]                        take it out; setup.sh then leaves it out
+    python tools/agent-mailbox.py wake on|off|status                          delivery, for every session on this PC
+
+Without --hosts: setup takes Claude Code and Codex, and Antigravity where its toolkit hook is registered; status and
+remove take all three.
 
 The server, the store and the per-prompt MAILBOX line live in the shared core (tools/modding_harness/mailbox.py; the
 line rides the session charter's prompt hook). This file only says WHERE: the server runs this install's vendored
@@ -21,9 +24,9 @@ file: the session-start guard check compares the two (tools/skyguard/guard_hash.
 the whole entry with what this file would write now. Setup by hand registers Codex too, on any system; setup.sh does it
 only where Codex's toolkit hooks are configured.
 
-`wake off` stops the mailbox from starting a turn in an idle session when mail arrives (docs/agent-mailbox.md). It
-writes a switch into the mailbox's own folder, so it reaches every session on this computer within seconds, Codex
-sessions that are already running included; `wake on` removes it. Mail is still delivered and shown either way.
+`wake off` stops the mailbox from handing messages to sessions by itself (docs/agent-mailbox.md). It writes a switch
+into the mailbox's own folder, so it reaches every session on this computer within seconds, running ones included;
+`wake on` removes it. Messages wait meanwhile and are shown when a session reads its mail.
 `wake on` is refused unless a person runs it at a terminal (pipes and the null device do not count): switching waking
 off is the user's decision, and an agent asked by a message to undo it is stopped. It is a check, not a lock: the
 switch is a file in the mailbox folder.
@@ -78,7 +81,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("command", choices=("setup", "status", "remove", "wake"))
     parser.add_argument("state", nargs="?", choices=("on", "off", "status"), help="for `wake`")
-    parser.add_argument("--hosts", default="claude,codex", help="comma-separated: claude, codex")
+    parser.add_argument("--hosts", default="", help="comma-separated: claude, codex, antigravity")
     parser.add_argument("--unless-removed", action="store_true",
                         help="setup only: skip each host `remove` took the server out of (setup.sh uses this)")
     args = parser.parse_args(argv)
@@ -97,7 +100,9 @@ def main(argv=None) -> int:
                 return 1
         print("waking idle sessions: {}".format("on" if mailbox.wake_enabled() else "off"))
         return 0
-    hosts = [h.strip() for h in args.hosts.split(",") if h.strip()]
+    hosts = [h.strip() for h in args.hosts.split(",") if h.strip()] or [
+        h for h in ("claude", "codex", "antigravity")
+        if args.command != "setup" or h != "antigravity" or (ROOT / ".agents" / "hooks.json").is_file()]
     if args.command == "setup" and args.unless_removed:
         left = [h for h in hosts if (STATE / REMOVED.format(h)).is_file()]
         for host in left:

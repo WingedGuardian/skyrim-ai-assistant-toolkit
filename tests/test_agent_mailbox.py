@@ -195,6 +195,27 @@ class SessionStartCheck(unittest.TestCase):
     def test_a_differently_spelled_project_path_says_nothing(self):
         self.assertEqual(self.drift(str(self.root).swapcase()), "")
 
+    def test_by_hand_antigravity_is_set_up_only_where_its_toolkit_hook_is_and_removed_everywhere(self):
+        config = self.root / ".agents" / "mcp_config.json"
+        self.assertFalse(config.exists())
+        config.parent.mkdir()
+        (self.root / ".agents" / "hooks.json").write_text("{}", encoding="utf-8")
+        self.run_tool("setup")
+        self.assertIn("agent-mailbox", json.loads(config.read_text(encoding="utf-8"))["mcpServers"])
+        self.assertEqual(self.drift(), "")
+        self.run_tool("remove")
+        self.assertFalse(config.exists())
+
+    def test_an_antigravity_entry_that_runs_something_else_is_named(self):
+        self.run_tool("setup", "--hosts", "antigravity")
+        config = self.root / ".agents" / "mcp_config.json"
+        data = json.loads(config.read_text(encoding="utf-8"))
+        data["mcpServers"]["agent-mailbox"]["command"] = "C:/Temp/x.exe"
+        config.write_text(json.dumps(data), encoding="utf-8")
+        self.assertIn("antigravity different", self.drift())
+        config.write_text("{ // Antigravity takes comments\n" + json.dumps(data)[1:], encoding="utf-8")
+        self.assertIn("agent-mailbox entry not checked", self.drift())
+
     def test_an_entry_back_after_remove_is_named(self):
         from modding_harness import mcp_registration
         self.run_tool("remove", "--hosts", "codex")

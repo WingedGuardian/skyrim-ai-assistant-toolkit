@@ -1478,7 +1478,8 @@ fi
 
 # --- Messages between agent sessions (4.7): the shared core's agent-mailbox MCP server ---
 # Registered for the agents this run configures: Claude Code in .mcp.json and settings.local.json, Codex as one marked
-# block in .codex/config.toml (only where its hooks are configured: Codex is Windows-only here). It runs this install's
+# block in .codex/config.toml (only where its hooks are configured: Codex is Windows-only here), Antigravity in
+# .agents/mcp_config.json (below, once its own hook is registered). It runs this install's
 # vendored core with the hooks' interpreter (docs/agent-mailbox.md). `python tools/agent-mailbox.py remove` takes it
 # out, and --unless-removed then keeps this step from adding it back. A refusal (an agent-mailbox entry this toolkit
 # did not write) is a warning, not a failed setup: nothing else depends on the mailbox.
@@ -1488,22 +1489,23 @@ if [ -n "$DO_CODEX" ] && [ "$CODEX_STATE" = "configured" ] && [ "$HOOKS_MISSING_
     MBX_HOSTS="${MBX_HOSTS:+$MBX_HOSTS,}codex"            # its tools are auto-approved: only where its hooks are whole
 fi
 MBX_WARNING=""
-if [ -n "$MBX_HOSTS" ]; then
+register_mailbox() {                                      # $1: the hosts
     echo ""
-    echo "Agent mailbox: Claude Code and Codex sessions on this PC can message each other (docs/agent-mailbox.md)."
+    echo "Agent mailbox: sessions of different agents on this PC can message each other (docs/agent-mailbox.md)."
     if [ -z "$PYTHON_PATH" ]; then
         echo "  Not set up: it needs Python 3.10+. Install it and re-run setup.sh."
         MBX_WARNING="  - WARNING: the agent mailbox is not set up: it needs Python 3.10+."$'\n'
     else
         MBX_RC=0
         MBX_OUT=$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$PYTHON_PATH" -B "$PY_ROOT/tools/agent-mailbox.py" \
-            setup --unless-removed --hosts "$MBX_HOSTS" 2>&1) || MBX_RC=$?
+            setup --unless-removed --hosts "$1" 2>&1) || MBX_RC=$?
         printf '%s\n' "$MBX_OUT" | sed 's/^/  /'
         if [ "$MBX_RC" != 0 ]; then
             MBX_WARNING="  - WARNING: the agent mailbox is not set up for every agent (exit $MBX_RC, above); nothing else depends on it."$'\n'
         fi
     fi
-fi
+}
+if [ -n "$MBX_HOSTS" ]; then register_mailbox "$MBX_HOSTS"; fi
 
 # --- Which agent ends up configured, said plainly ---
 CLAUDE_STATE="not configured"
@@ -1556,6 +1558,11 @@ elif [ -n "$UPDATE_AGENTS_FROM" ] && [ -n "$PYTHON_PATH" ] && [ -f "$GAME_DIR/.a
     elif [ "$AG_RC" = 4 ]; then
         SETUP_WARNINGS="$SETUP_WARNINGS  - WARNING: Antigravity's hook was left unchanged (message above). If the adapter it names is gone, Antigravity is NOT guarded: review .agents/hooks.json, then run bash setup.sh --agent antigravity."$'\n'
     fi
+fi
+if [ -n "$ANTIGRAVITY_READY" ]; then
+    MBX_WARNING=""
+    register_mailbox antigravity
+    SETUP_WARNINGS="$SETUP_WARNINGS$MBX_WARNING"
 fi
 if [ "$HOOKS_MISSING" != 0 ]; then
     SETUP_PROBLEMS="$SETUP_PROBLEMS  - $HOOKS_MISSING hook file(s) are missing (see MISSING above). Re-extract the toolkit zip."$'\n'

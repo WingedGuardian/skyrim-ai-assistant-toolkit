@@ -1,10 +1,10 @@
 #!/bin/bash
-# Stop (registered with asyncRewake): wake this Claude Code session when another agent session's mail arrives while
-# it is idle. See docs/agent-mailbox.md.
+# Stop (registered with asyncRewake): give this Claude Code session the messages other agent sessions send it. See
+# docs/agent-mailbox.md.
 #
 # The host runs this in the background each time a turn ends. It waits in the shared core
-# (tools/modding_harness/mailbox.py wait) until this session has mail to be woken for. The core says "wake" with
-# exit 10 and one line on stdout; this script then puts that line on stderr and exits 10 too. The registered command
+# (tools/modding_harness/mailbox.py wait --deliver) until this session has mail. The core then answers with exit 10 and
+# the messages on stdout, which are read from then on: this script puts ALL of it on stderr and exits 10 too. The registered command
 # (.claude/settings.json) turns exactly exit 10 into the host's wake signal, exit 2, and every other code into 0.
 #
 # WHY TWO STEPS: the host wakes the session on exit 2, and exit 2 is also what Python gives when it cannot open the
@@ -15,7 +15,7 @@
 # any of it: a waiter that lasts for hours never reads the rest of a file that was edited meanwhile.
 #
 # NOT a guard, and outside skyguard and .claude/hooks/ like tools/session-charter.sh: it decides nothing. A crash
-# wakes nobody, and the mail still shows with the next prompt.
+# while it waits starts nobody, and the mail still shows with the next prompt.
 #
 # Every turn end runs this, so the common cases cost one bash start and no Python (builtins only; a fork costs
 # 10-70 ms on Git Bash): the session is not an attended one, the mailbox was never used here, or waking is off.
@@ -91,10 +91,9 @@ esac
 
 # Python is started directly by this shell: the waiter finds its session through its own parent processes.
 CODE=0
-LINE="$("$PY" -B "$WS/tools/modding_harness/mailbox.py" wait 2>/dev/null <<<"$INPUT")" || CODE=$?
-LINE="${LINE%%$'\n'*}"                                # the core writes one line; never more than one goes on
+TEXT="$("$PY" -B "$WS/tools/modding_harness/mailbox.py" wait --deliver 2>/dev/null <<<"$INPUT")" || CODE=$?
 if [ "$CODE" -eq 10 ]; then
-    case "$LINE" in MAILBOX:*) printf '%s\n' "$LINE" >&2; return 10 ;; esac
+    case "$TEXT" in "MAILBOX. "*) printf '%s\n' "$TEXT" >&2; return 10 ;; esac      # all of it: these are the messages
 fi
 return 0
 }

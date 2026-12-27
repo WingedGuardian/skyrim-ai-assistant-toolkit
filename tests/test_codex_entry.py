@@ -278,11 +278,11 @@ def test_plugin_write_is_denied(tmp_path, entry):
 def test_unread_agent_mail_rides_an_allowed_call_and_never_a_denied_one(tmp_path, entry):
     """Codex gets no prompt hook from the toolkit, so the agent-mailbox line rides the answer to an allowed tool call
     (user decision 2026-12-24); a refusal's text stays the rule's alone."""
-    from modding_harness import mailbox
+    from modding_harness import mailbox, processes
     root = _install(tmp_path)
     box = mailbox.Mailbox(tmp_path / "mailbox")
     # This test process is an ancestor of the engine, as codex.exe is in real use: the notice's host-process match.
-    me = box.join("codex-skyrim", "codex", str(root), host_process=mailbox.process_identity(os.getpid()))
+    me = box.join("codex-skyrim", "codex", str(root), host_process=processes.process_identity(os.getpid()))
     other = box.join("claude-skyrim", "claude", str(root))
     try:
         other.send("codex-skyrim", "the build passed")

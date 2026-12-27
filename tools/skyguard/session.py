@@ -113,8 +113,8 @@ def _mailbox_drift(project):
     """"" or one banner: an agent-mailbox MCP entry in this install is not what tools/agent-mailbox.py writes now, or is
     back after `remove`. Claude Code pre-approves the server by NAME (settings.local.json) and Codex auto-approves its
     tools, so whatever program an entry names runs with those approvals; neither .mcp.json nor the Codex block's `args`
-    is in GUARD-FILES.sha256. Each host with an entry in THIS project's .mcp.json or .codex/config.toml is checked,
-    whoever wrote it. .mcp.json is PARSED (a JSON escape such as `agent\u002dmailbox` names the same server; one that
+    is in GUARD-FILES.sha256. Each host with an entry in THIS project's .mcp.json, .codex/config.toml or
+    .agents/mcp_config.json (Antigravity) is checked, whoever wrote it. The JSON files are PARSED (a JSON escape such as `agent\u002dmailbox` names the same server; one that
     does not parse starts no server in Claude Code either, unless it names the server: then it is "not checked"). config.toml is matched as text: any edit outside the trailing block is
     already a guard-file difference. Not checked: Claude Code's ~/.claude.json (user and local scope; a local entry
     for this project overrides .mcp.json) and Codex's ~/.codex/config.toml, which can also define a server of that
@@ -123,21 +123,21 @@ def _mailbox_drift(project):
     import json
     root = Path(project)
     mentions = []
-    try:
-        raw = (root / ".mcp.json").read_bytes()
-    except OSError:
-        raw = None
-    if raw is not None:
+    for host, rel in (("claude", ".mcp.json"), ("antigravity", ".agents/mcp_config.json")):
+        try:
+            raw = (root / rel).read_bytes()
+        except OSError:
+            continue
         try:
             servers = json.loads(raw.decode("utf-8-sig")).get("mcpServers")
             if isinstance(servers, dict) and "agent-mailbox" in servers:
-                mentions.append("claude")
+                mentions.append(host)
         except (ValueError, AttributeError, RecursionError):
             # Strict JSON in Claude Code rejects most of what Python rejects, but Node reads invalid UTF-8 with
-            # replacement characters and may still load the entry: if the server is named at all, check it (the check
-            # then reports it could not read the file).
+            # replacement characters and may still load the entry, and Antigravity takes comments and trailing commas:
+            # if the server is named at all, check it (the check then reports it could not read the file).
             if b"agent-mailbox" in raw or b"\\u" in raw:
-                mentions.append("claude")
+                mentions.append(host)
     try:
         if b"agent-mailbox" in (root / ".codex" / "config.toml").read_bytes():
             mentions.append("codex")

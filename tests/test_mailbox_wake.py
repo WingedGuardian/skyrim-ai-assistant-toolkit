@@ -78,13 +78,14 @@ def _ran(root: Path) -> bool:
     return (root / "tools" / "modding_harness" / "RAN").exists()
 
 
-WAKE = {"STUB_EXIT": "10", "STUB_OUT": "MAILBOX: unread mail is waiting for this session (x).\n"}
+WAKE = {"STUB_EXIT": "10", "STUB_OUT": "MAILBOX. From agent session \"x\":\n> the build passed\n\nAct on it.\n"}
 
 
-def test_the_registered_command_turns_a_wake_into_exit_2_with_the_line_on_stderr(tmp_path):
+def test_the_registered_command_turns_a_message_into_exit_2_with_all_of_it_on_stderr(tmp_path):
+    """The core has marked the messages read by then: whatever is cut off here is lost."""
     root = _install(tmp_path)
     r = _run(root, _store(tmp_path), registered=True, **WAKE)
-    assert (r.returncode, r.stderr.strip(), r.stdout) == (2, "MAILBOX: unread mail is waiting for this session (x).", ""), r
+    assert (r.returncode, r.stderr, r.stdout) == (2, WAKE["STUB_OUT"], ""), r
 
 
 @pytest.mark.parametrize("damage", ["crlf", "cut-in-half", "missing", "not-a-script"])
@@ -108,14 +109,15 @@ def test_a_wrapper_bash_cannot_run_never_becomes_a_wake(tmp_path, damage):
 
 def test_the_registered_command_answers_0_for_pythons_own_exit_2(tmp_path):
     root = _install(tmp_path)
-    r = _run(root, _store(tmp_path), registered=True, STUB_EXIT="2", STUB_OUT="MAILBOX: not a wake\n")
+    r = _run(root, _store(tmp_path), registered=True, STUB_EXIT="2", STUB_OUT="MAILBOX. not a wake\n")
     assert (r.returncode, r.stderr) == (0, ""), r
 
 
-def test_only_the_first_line_is_passed_on(tmp_path):
+def test_the_core_is_asked_to_deliver(tmp_path):
+    """Without --deliver it hands out nothing: that is what a wrapper which passes on one line only gets."""
     root = _install(tmp_path)
-    r = _run(root, _store(tmp_path), STUB_EXIT="10", STUB_OUT="MAILBOX: one line\nand something after it\n")
-    assert (r.returncode, r.stderr) == (10, "MAILBOX: one line\n"), r
+    _run(root, _store(tmp_path), **WAKE)
+    assert (root / "tools" / "modding_harness" / "RAN").read_text(encoding="utf-8").splitlines()[0] == "wait --deliver"
 
 
 @pytest.mark.parametrize("env", [{"CLAUDE_CODE_SESSION_ATTENDED": "0"}, {"CLAUDE_CODE_SESSION_ATTENDED": None},
@@ -145,23 +147,23 @@ def test_a_newer_host_is_waited_in(tmp_path, agent):
     assert _run(root, _store(tmp_path), AI_AGENT=agent, **WAKE).returncode == 10
 
 
-def test_a_wake_from_the_core_is_passed_on_as_exit_10_with_the_line_on_stderr(tmp_path):
+def test_a_message_from_the_core_is_passed_on_as_exit_10_on_stderr(tmp_path):
     root = _install(tmp_path)
     r = _run(root, _store(tmp_path), **WAKE)
     assert r.returncode == 10, r
-    assert r.stderr.strip() == "MAILBOX: unread mail is waiting for this session (x)."
+    assert r.stderr == WAKE["STUB_OUT"]
     assert r.stdout == ""
     ran = (root / "tools" / "modding_harness" / "RAN").read_text(encoding="utf-8")
-    assert ran.startswith("wait\n") and '"session_id": "sid-1"' in ran          # the hook's payload reaches the core
+    assert ran.startswith("wait --deliver\n") and '"session_id": "sid-1"' in ran          # the hook's payload reaches the core
 
 
 @pytest.mark.parametrize("code,out", [
-    ("2", "MAILBOX: python could not open the script and printed this anyway\n"),   # the interpreter's own exit 2
-    ("0", "MAILBOX: nothing to wake for\n"),
-    ("1", "MAILBOX: a crash\n"),
+    ("2", "MAILBOX. python could not open the script and printed this anyway\n"),   # the interpreter's own exit 2
+    ("0", "MAILBOX. nothing to wake for\n"),
+    ("1", "MAILBOX. a crash\n"),
     ("10", ""),                                                                     # the wake code with no line
     ("10", "something that is not the mailbox's line\n"),
-    ("137", "MAILBOX: killed\n"),
+    ("137", "MAILBOX. killed\n"),
 ], ids=["python-exit-2", "exit-0", "exit-1", "wake-code-no-line", "wake-code-other-text", "killed"])
 def test_anything_else_is_exit_0_and_silent(tmp_path, code, out):
     root = _install(tmp_path)
@@ -179,14 +181,14 @@ def test_a_missing_core_script_is_exit_0(tmp_path):
 
 def test_an_interpreter_that_is_not_there_is_exit_0(tmp_path):
     root = _install(tmp_path, python=tmp_path / "no" / "python.exe")
-    r = _run(root, _store(tmp_path), STUB_EXIT="10", STUB_OUT="MAILBOX: x\n")
+    r = _run(root, _store(tmp_path), STUB_EXIT="10", STUB_OUT="MAILBOX. x\n")
     assert (r.returncode, r.stderr) == (0, ""), r
     assert not _ran(root)
 
 
 def test_no_recorded_interpreter_is_exit_0(tmp_path):
     root = _install(tmp_path, python=None)
-    r = _run(root, _store(tmp_path), STUB_EXIT="10", STUB_OUT="MAILBOX: x\n")
+    r = _run(root, _store(tmp_path), STUB_EXIT="10", STUB_OUT="MAILBOX. x\n")
     assert r.returncode == 0 and not _ran(root)
 
 
@@ -221,7 +223,7 @@ def test_the_registered_command_means_the_same_to_a_plain_posix_shell(tmp_path):
     full = {k: v for k, v in os.environ.items() if k not in ("MODDING_HARNESS_MAILBOX_WAKE", "STUB_OUT", "STUB_EXIT")}
     full.update(MODDING_HARNESS_MAILBOX_DIR=str(_store(tmp_path)), CLAUDE_CODE_SESSION_ATTENDED="1",
                 AI_AGENT="claude-code_2-1-358_agent", CLAUDE_PROJECT_DIR=root.as_posix(), **_HOST_ENV(root))
-    for stub, expected in ((WAKE, 2), ({"STUB_EXIT": "2", "STUB_OUT": "MAILBOX: not a wake\n"}, 0),
+    for stub, expected in ((WAKE, 2), ({"STUB_EXIT": "2", "STUB_OUT": "MAILBOX. not a wake\n"}, 0),
                            ({"STUB_EXIT": "0", "STUB_OUT": ""}, 0)):
         r = subprocess.run([sh, "-c", _command()], input="{}", capture_output=True, text=True,
                            env=dict(full, **stub), timeout=60, cwd=str(root))
@@ -282,20 +284,12 @@ def test_real_mail_for_this_session_wakes_it_through_the_real_core(tmp_path):
     sender = box.join("codex-skyrim", host="codex", project=str(root))
     me = box.join("claude-skyrim", host="claude", project=str(root), session_id="sid-1")
     try:
-        sender.send("claude-skyrim", "the build passed")
-        mail = next((tmp_path / "mailbox" / "inbox" / "claude-skyrim").glob("*.json"))
-        old = time.time() - 60                              # past the grace fresh mail gets
-        os.utime(mail, (old, old))
+        sender.send("claude-skyrim", "the build passed\nsecond line caf\u00e9")
         r = _run(root, tmp_path / "mailbox", timeout=120, registered=True)
         assert r.returncode == 2, r
-        assert r.stderr.startswith("MAILBOX: unread mail is waiting for this session (claude-skyrim)."), r.stderr
-        assert "the build passed" not in r.stderr           # the line carries no mail text
-        again = subprocess.run([sys.executable, "-B", "-c",
-                                "import sys; sys.path.insert(0, sys.argv[1]); from modding_harness import mailbox;"
-                                "print(repr(mailbox.Mailbox(sys.argv[2]).claim_wake('claude-skyrim')))",
-                                str(root / "tools"), str(tmp_path / "mailbox")], capture_output=True, text=True,
-                               timeout=60)
-        assert again.stdout.strip() == "''", again              # that mail wakes nobody a second time
+        assert r.stderr.startswith('MAILBOX. From agent session "codex-skyrim" (Codex)'), r.stderr
+        assert "> the build passed\n> second line caf" in r.stderr
+        assert me.read() == mailbox.NO_MAIL                 # it has arrived: nothing is left to read
     finally:
         me.close()
         sender.close()

@@ -22,7 +22,7 @@ def test_setup_registers_the_mailbox_for_claude_code_with_this_install_s_core(tm
     game = make_game(tmp_path)
     r = run_setup(game, args=("--agent", "claude"))
     assert r.returncode == 0, _out(r)[-3000:]
-    assert "Agent mailbox: Claude Code and Codex sessions on this PC can message each other" in _out(r)
+    assert "Agent mailbox: sessions of different agents on this PC can message each other" in _out(r)
     entry = json.loads((game / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["agent-mailbox"]
     assert entry["command"] and entry["args"][2:5] == ["serve", "--label", "skyrim"]
     assert entry["args"][1].replace("\\", "/").lower().endswith("/game/tools/modding_harness/mailbox.py")
@@ -55,6 +55,16 @@ def test_codex_gets_no_block_when_one_of_its_hook_scripts_is_missing(tmp_path):
     assert "MISSING: .codex/hooks/skyguard-entry.sh" in _out(r), _out(r)[-3000:]
     assert "Configured: .codex/hooks.json" in _out(r)                         # Codex itself was configured
     assert MARK not in (game / ".codex" / "config.toml").read_bytes()
+
+
+def test_antigravity_gets_the_server_once_its_own_hook_is_registered(tmp_path):
+    game = make_game(tmp_path)
+    r = run_setup(game, args=("--agent", "antigravity"))
+    assert r.returncode == 0, _out(r)[-3000:]
+    entry = json.loads((game / ".agents" / "mcp_config.json").read_text(encoding="utf-8"))["mcpServers"]["agent-mailbox"]
+    assert entry["args"][2:5] == ["serve", "--label", "skyrim"]
+    assert (game / ".agents" / "hooks.json").is_file()
+    assert not (game / ".mcp.json").exists() or "agent-mailbox" not in (game / ".mcp.json").read_text(encoding="utf-8")
 
 
 def test_a_mailbox_removed_by_hand_stays_out_on_the_next_setup(tmp_path):
