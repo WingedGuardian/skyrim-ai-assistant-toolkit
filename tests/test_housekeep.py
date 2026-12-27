@@ -179,7 +179,8 @@ def blob(seed, size=2 * MB):
 
 def cfg_for(root, **over):
     base = {"agent_output": ["_CLAUDE_OUTPUT"], "live_roots": ["Data"], "launch_logs": ["launches"],
-            "legacy_snapshots": ["snaps"], "evidence_docs": ["CLAUDE.md"], "active_hours": 48}
+            "legacy_snapshots": ["snaps"], "evidence_docs": ["CLAUDE.md"], "active_hours": 48,
+            "approved_sha256": "an earlier version"}               # its first plan was approved: the sweeps run
     base.update(over)
     (root / "hk.json").write_text(json.dumps(base), encoding="utf-8")
     return hk.load_config(root / "hk.json") | {"root": root}
@@ -676,7 +677,7 @@ def test_a_log_the_recycle_bin_has_room_for_is_compressed_and_recycled(tree, mon
 
 def test_a_folder_the_recycle_bin_has_no_room_for_is_never_archived(tree, monkeypatch):
     folder = write(tree / "_CLAUDE_OUTPUT" / "done-task" / "notes.md", b"x").parent
-    cfg = dict(cfg_for(tree), approved_sha256=hk.cleanup_code_sha256())
+    cfg = dict(cfg_for(tree), approved_sha256=hk.cleanup_code_sha256(), after_archive="recycle")
     archived = []
 
     class Archive:
@@ -1056,7 +1057,14 @@ def bin_for(tmp_path):
 def sweep_cfg():
     cfg = hk.load_config(None)
     cfg["temp_prefixes"] = ["skyrim-harness-", "t11-nohome-"]
+    cfg["approved_sha256"] = "an earlier version"                  # its first plan was approved: the sweeps run
     return cfg
+
+
+@pytest.fixture(autouse=True)
+def system_temp(tmp_path_factory, monkeypatch):
+    """A session measures the system temp folder; no test may walk this machine's real one (minutes, and other people's)."""
+    monkeypatch.setattr(hk.tempfile, "gettempdir", lambda path=str(tmp_path_factory.mktemp("system-temp")): path)
 
 
 def test_the_sweep_deletes_a_stale_toolkit_temp_dir_and_keeps_a_foreign_one(tmp_path):
@@ -1369,9 +1377,13 @@ def test_no_test_can_reach_the_real_recycle_bin(tmp_path):
     assert f.exists()
 
 
-def test_the_tool_never_deletes_permanently():
-    """User ruling 2026-10-18: the Recycle Bin, always -- the tool's own files included."""
+def test_the_tool_deletes_permanently_only_what_was_archived_and_compared():
+    """User ruling 2026-10-18: the Recycle Bin. Since 2026-12-21 an item whose full copy was just proven is deleted instead
+    (a recycled one frees nothing and pushes the user's own items out). delete_archived is the one place for that, and
+    tests/test_housekeep_retire.py holds it to the proof."""
     src = TOOL.read_text(encoding="utf-8")
+    start = src.index("def delete_archived(")
+    src = src[:start] + src[src.index("\ndef ", start + 1):]
     for call in ("os.unlink(", "os.remove(", "shutil.rmtree(", ".unlink(", "os.rmdir(", ".rmdir(",
                  "FileSystem]::Delete"):                    # the VB call: its 'OnlyErrorDialogs' skips the nuke prompt
         assert call not in src, call

@@ -42,6 +42,15 @@
   "archive_after_days": 14,
   "min_idle_days": 7,
   "read_veto_hours": 48,
+  "builds": {
+    "roots": [],
+    "keep_newest": 2,
+    "idle_hours": 48,
+    "installed": []
+  },
+  "watched": [],
+  "limit_gib": 0,
+  "loss_warn_gib": 30,
   "budget_gib": 25,
   "pin_warn_gib": 1,
   "growth_warn_gib": 5,

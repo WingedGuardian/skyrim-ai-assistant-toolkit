@@ -64,6 +64,15 @@ import importlib.util
 _BACKUP_SPEC = importlib.util.spec_from_file_location('housekeep_cold_helper', Path(__file__).with_name('housekeep_backups.py'))
 certainty = importlib.util.module_from_spec(_BACKUP_SPEC)
 _BACKUP_SPEC.loader.exec_module(certainty)
+_DESTINATION_SPEC = importlib.util.spec_from_file_location('housekeep_destination', Path(__file__).with_name('housekeep_destination.py'))
+destination = importlib.util.module_from_spec(_DESTINATION_SPEC)
+_DESTINATION_SPEC.loader.exec_module(destination)
+_CONSENT_FILE = Path(__file__).with_name('housekeep_consent.py')
+consent = sys.modules.get('housekeep_consent')       # one copy for housekeep and its daily run, but never another toolkit's
+if consent is None or Path(consent.__file__) != _CONSENT_FILE:
+    _CONSENT_SPEC = importlib.util.spec_from_file_location('housekeep_consent', _CONSENT_FILE)
+    consent = sys.modules['housekeep_consent'] = importlib.util.module_from_spec(_CONSENT_SPEC)
+    _CONSENT_SPEC.loader.exec_module(consent)
 
 TOOLKIT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = TOOLKIT_ROOT / ".claude" / "housekeep.json"
@@ -108,6 +117,9 @@ DEFAULTS = {
     # compresses ~5-10x), and archive review never treats age as obsolescence. A NAS is optional.
     "archive_enabled": True,
     "archive_root": "",               # empty = <root>/.claude/archive (local); or another drive / NAS share
+    "after_archive": "delete",        # the original, once its zip was compared: "delete" as the user is told before agreeing
+    #                                   (housekeep_consent.py), or "recycle", which frees nothing until the Bin is emptied
+    "archive_named": None,            # set by load_config: did the user name archive_root, or is it the default place?
     "archive_retention_days": 90,     # legacy setting; age never authorizes archive removal
     "archive_review_days": 30,       # read-only session review, including retention=0; 0 disables reminders
     "archive_review_seconds": 15,    # bounded archive inventory/content proof; incomplete means held
@@ -117,6 +129,7 @@ DEFAULTS = {
     "read_veto_hours": 48,            # any READ this recent blocks archiving (a build linking, a session reading)
     "builds": {},                     # old compiler output: housekeep_builds.py and docs/RETENTION.md
     "watched": [],                    # more folders our work writes to, for the size limit below
+    "limit_gib": 0,                   # all of them together (agent_output, builds.roots, temp, watched): soft, 0 = none
     "budget_gib": 0,                  # agent output above this: done folders idle >= min_idle_days go, oldest first
     "pin_warn_gib": 1,                # a .housekeep-keep folder this big is named in the session note
     "loss_warn_gib": 30,              # the drive lost this much within three days: the user is told
@@ -180,6 +193,7 @@ def load_config(path: Path | None) -> dict:
     if any(a == b or _strictly_inside(a, b) or _strictly_inside(b, a)
            for i, a in enumerate(stage_roots) for b in stage_roots[i + 1:]):
         raise ValueError("staging_roots must not overlap")
+    cfg["archive_named"] = bool(cfg["archive_root"])
     if not cfg["archive_root"]:
         cfg["archive_root"] = str(cfg["root"] / ".claude" / "archive")
     cfg["archive_root"] = str(_abs(cfg,cfg["archive_root"]))
@@ -645,6 +659,15 @@ def archive_facts(folder):
     return [n, size, round(wrote, 3)], wrote, read
 
 
+def archive_place(cfg, folder, size) -> dict:
+    """Where FOLDER may be archived: housekeep_destination.choose for this install."""
+    root = str(_abs(cfg, cfg["archive_root"] or ".claude/archive"))
+    named = bool(cfg["archive_root"]) if cfg["archive_named"] is None else cfg["archive_named"]
+    return destination.choose(folder, size, archive_root=root if named else "", local_root=root,
+                              floor=max(cfg["free_floor_gib"], 1) * GIB,
+                              saving=lambda work: destination.saving(work, _archive_module().open_unrecorded))
+
+
 def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tuple:
     """([action], rows) for every done folder due: closed first, then by age; over budget, down to min_idle_days."""
     tokens, cwds = live_state_tokens(cfg), rb_job_cwds()
@@ -670,6 +693,7 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
     inventory["candidates_requested"] = len(cands)
     info, total = [], 0
     actions, rows, pins = [], {}, []
+    held_back = inventory.setdefault("done_but_nowhere_to_go", {})       # {why: bytes}: these stay counted by the caller
 
     def keep(row, n, from_root):
         if from_root:
@@ -712,6 +736,11 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
         why = is_done(t, idle, tokens, cwds, guard)
         if why:
             keep("kept: archive folder not done ({})".format(why), fp[1], from_root)
+            continue
+        place = archive_place(cfg, t, fp[1])
+        if place["folder"] is None:
+            keep("kept: archive folder done, but {}".format(place["why"]), fp[1], from_root)
+            held_back[place["why"]] = held_back.get(place["why"], 0) + (0 if from_root else fp[1])
             continue
         label = re.sub(r"[^\w.-]+", "_", t.parent.name) or "root"
         action = {"class": "archive", "path": str(t), "bytes": fp[1], "fingerprint": list(fp),
@@ -1509,6 +1538,34 @@ def under_test_harness() -> bool:
 ARCHIVE_PAYLOAD_GRACE_S = 15 * 60
 
 
+def delete_archived(folder, record, file_hash) -> dict:
+    """Delete what the archive RECORD of FOLDER holds and nothing else -> {path: None or why it stayed}, per victim. Each file
+    is compared with its archived hash right before it goes, and a folder goes only once it is empty: a file written since
+    the comparison of the whole stays, and so does its folder."""
+    folder, done = Path(folder), {}
+    for victim in map(Path, record["victims"]):
+        name = victim.relative_to(folder).as_posix()
+        try:
+            for member in sorted(record["source_hashes"]):
+                if member != name and not member.startswith(name + "/"):
+                    continue
+                path = folder / member
+                if file_hash(path) != record["source_hashes"][member]:
+                    raise OSError("changed since it was archived: {}".format(path))
+                try:
+                    os.unlink(path)
+                except PermissionError:
+                    os.chmod(path, stat.S_IWRITE)       # a read-only file is no reason to keep half a folder
+                    os.unlink(path)
+            for member in sorted(record["directories"], key=len, reverse=True):
+                if member.startswith(name + "/"):
+                    os.rmdir(folder / member)
+            done[str(victim)] = None
+        except OSError as exc:
+            done[str(victim)] = "{}: {}".format(type(exc).__name__, exc)
+    return done
+
+
 def _recycle_batch(recycler, batch, deadline=None) -> dict:
     """A shell call that outlives its timeout is every item's failure to report, never a traceback."""
     if deadline is not None and time.monotonic() >= deadline:
@@ -2100,6 +2157,8 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
     Archive payloads go to the bin in batches at the end of the class, not one shell call per folder.
     `room(paths) -> {path: why}` names the gzip and archive sources a Recycle Bin has no room for; their work is
     skipped, since it pays off only once the source is recycled. Default: the real check with the real recycler."""
+    if cfg["after_archive"] not in ("recycle", "delete"):
+        raise ValueError('after_archive is "recycle" or "delete"')
     if room is None and recycler is recycle:
         room = bin_room_refusals
     if any(a['class'] in {'archive','expire'} and (not only or a['class'] in only) for a in plan_doc['actions']):
@@ -2116,6 +2175,7 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
 
     now = time.time() if now is None else now
     order = [c for c in CLASSES if not only or c in only]
+    agreed = consent.classes(cfg["root"])
     if paused():
         deferred = sum(a["class"] in order for a in plan_doc["actions"])
         return {"gib": 0, "failed": 0, "deferred": deferred, "paused": pause_reason} if summary else 1
@@ -2133,8 +2193,13 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
         # A .gz beside its source, or a zip on the NAS plus a stub, only frees space once the source goes to the Bin.
         # A held source would keep both copies, and an archived folder's stub stops it from ever being retried, so
         # the whole class's sources are checked first: if they all fit, every later recycle batch (a subset) fits.
-        held = room([a["path"] for a in acts]) if room is not None and cls in ("gzip", "archive") else {}
+        goes_to_bin = cls == "gzip" or cls == "archive" and cfg["after_archive"] == "recycle"
+        held = room([a["path"] for a in acts]) if room is not None and goes_to_bin and cls in agreed else {}
         for a in acts:
+            if cls not in agreed:
+                print("  REFUSED  {:<11} {}  (the user has not agreed to this: housekeep.py consent)".format(cls, a["path"]))
+                failed += 1
+                continue
             if deadline is not None and time.time() > deadline:
                 deferred += 1
                 continue
@@ -2210,10 +2275,14 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
             # stops NEW actions, gets a grace period here instead of stranding the second half of a finished one; the
             # grace still caps a stalled Shell (4.4.0 release review and its fix round).
             payload_deadline = None if recycle_deadline is None else recycle_deadline + ARCHIVE_PAYLOAD_GRACE_S
-            for i in range(0, len(victims), RECYCLE_BATCH):
+            for i in range(0, len(victims) if goes_to_bin else 0, RECYCLE_BATCH):
                 if paused(force=True):
                     break
                 res.update(_recycle_batch(recycler, victims[i:i + RECYCLE_BATCH], payload_deadline))
+            for a, rec in [] if goes_to_bin else archived:
+                if paused(force=True):
+                    break
+                res.update(delete_archived(a["path"], rec, ha._hash))
             for a, rec in archived:
                 left = {v: res.get(str(v), pause_reason or "no result reported") for v in rec["victims"]}
                 left = {str(v): e for v, e in left.items() if e}
@@ -2492,6 +2561,10 @@ def session(cfg, state: Path) -> int:
     becomes the next session's note. SKYGUARD_HOUSEKEEP_SWEEP=off: nothing."""
     if sweep_switched_off():
         return 0
+    if not consent.may_look(cfg["root"]):                 # no answer yet, or "off": it does not even look
+        if state.is_file():
+            state.write_text("", encoding="utf-8")        # what an earlier run had to say is not repeated either
+        return 0
     try:
         # A negative age (clock set back, or Windows' coarse time.time() a tick behind the file's mtime) is due.
         sweep_due = not (0 <= time.time() - state.stat().st_mtime < cfg["sweep_every_hours"] * 3600)
@@ -2520,7 +2593,7 @@ def session(cfg, state: Path) -> int:
         notes.append('task archive review unavailable: {}'.format(exc))
     held_from = len(BIN_HELD)
     sweep_held = {}
-    if sweep_due:
+    if sweep_due and consent.may(cfg["root"], "temp") and cfg["approved_sha256"]:      # after the first plan was approved
         try:
             res = sweep_temp(cfg)
         except Exception as e:                # the state file must still be written, or the throttle never engages
@@ -2775,6 +2848,21 @@ def _run(cmd, args, cfg) -> int:
         return 0
     if cmd == "report" and not args:
         return report(cfg)
+    if cmd == "consent" and len(args) <= 1:
+        if args:
+            try:
+                consent.record(cfg["root"], args[0])
+            except ValueError as exc:
+                print(exc, file=sys.stderr)
+                return 2
+        told = consent.read(cfg["root"])
+        print("housekeep: {}".format("the user answered: " + told["answer"] if told["answer"] else "no answer yet"))
+        if not args and consent.unanswered(cfg["root"]):
+            print(consent.question(cfg))
+        return 0
+    if cmd in ("sweep-temp", "apply") and consent.read(cfg["root"])["answer"] != "clean":
+        print("housekeep: REFUSED. The user has not agreed to any cleaning: python tools/housekeep.py consent", file=sys.stderr)
+        return 1
     if cmd == "sweep-temp" and not args:
         res = sweep_temp(cfg)
         rows = res["rows"]

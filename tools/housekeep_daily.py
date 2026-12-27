@@ -53,7 +53,7 @@ def f(cfg, name) -> Path:
     return Path(cfg["root"]) / ".claude" / "diag" / "housekeep" / NAMES[name]
 GIB = 1024 ** 3
 CODE_FILES = ("housekeep.py", "housekeep_archive.py", "housekeep_archive_policy.py", "housekeep_daily.py",
-              "housekeep_backups.py", "housekeep_builds.py", "housekeep_destination.py", "housekeep_space.py",
+              "housekeep_backups.py", "housekeep_builds.py", "housekeep_destination.py", "housekeep_space.py", "housekeep_consent.py",
               "modding_harness/housekeep_budget.py", "modding_harness/windows_recycle.py")
 
 
@@ -356,9 +356,17 @@ def due(cfg, now=None) -> str:
 
 
 def announcement(cfg, now=None) -> str:
-    """The line the session-start hook prints BEFORE the run starts, so nobody is blindsided. Empty = nothing runs."""
-    if due(cfg, now):
-        return ""
+    """The line the session-start hook prints BEFORE the run starts, so nobody is blindsided. Empty = nothing runs. Until the
+    user has answered, it is the question, at every session start and also while a game runs."""
+    ask = housekeep.consent.question(cfg) + "\n" if housekeep.consent.unanswered(cfg["root"]) else ""
+    if not housekeep.consent.may_look(cfg["root"]) or due(cfg, now):
+        return ask
+    if housekeep.consent.read(cfg["root"])["answer"] == "report":
+        return "HOUSEKEEP: measuring now, in the background. It changes nothing (the user chose \"only tell me\")."
+    return ask + _starting(cfg)
+
+
+def _starting(cfg) -> str:
     if not approved(cfg):
         return ("HOUSEKEEP: housekeep's code changed since you approved it, so today's run only PLANS (nothing is "
                 "removed or archived). When it finishes, review {} and approve it.".format(f(cfg, "REVIEW")))
@@ -368,7 +376,7 @@ def announcement(cfg, now=None) -> str:
             "nothing in use, no saves.{} Summary at the next session start; log: {}.".format(
                 cfg["approved_sha256"][:8], cfg["daily_minutes"], cfg["archive_root"],
                 " It also deletes, permanently, what compilers make again from old builds (builds.mode is \"delete\")."
-                if isinstance(cfg["builds"], dict) and cfg["builds"].get("mode") == "delete" else "", f(cfg, "LOG")))
+                if build_mode(cfg) == "delete" and cfg["builds"] else "", f(cfg, "LOG")))
 
 
 def write_review(cfg, doc, sha):
@@ -439,7 +447,8 @@ def run(cfg, dry=False, now=None) -> str:
     f(cfg, "STAMP").parent.mkdir(parents=True, exist_ok=True)
     low_priority()
     sha = code_sha256()
-    ok = approved(cfg)
+    clean = housekeep.consent.read(cfg["root"])["answer"] == "clean"       # else: only tell me
+    ok = approved(cfg) or not clean
     buf = io.StringIO()
     previous = last_stamp(cfg)
     minutes = plan_budget(cfg, previous)
@@ -477,7 +486,7 @@ def run(cfg, dry=False, now=None) -> str:
                 housekeep.daily_planning.reset(token)
             if not ok:
                 write_review(cfg, doc, sha)
-            elif not dry and doc["actions"]:
+            elif clean and not dry and doc["actions"]:
                 reason = control.pause(force=True)
                 if reason:
                     raise DailyDeferred(reason)
@@ -571,11 +580,15 @@ def build_settings(cfg) -> dict:
 COMPILERS = ["cl.exe", "clang-cl.exe", "link.exe", "lld-link.exe", "ninja.exe", "MSBuild.exe", "cmake.exe", "vcpkg.exe"]
 
 
+def build_mode(cfg) -> str:
+    return housekeep.consent.build_mode(cfg)
+
+
 def clean_builds(cfg, dry=False) -> str:
     """Old builds lose what CMake and vcpkg make again (housekeep_builds.py) -> one line for the session, or "". It deletes
     only with this code approved AND builds.mode "delete"; otherwise it only writes the list, OLD-BUILDS.md. Housekeep's own
     Forever rules (Guard) are asked about every file."""
-    settings = build_settings(cfg)
+    settings = dict(build_settings(cfg), mode=build_mode(cfg))
     if settings["mode"] == "off" or not settings["roots"]:
         return ""
     low_priority()
@@ -614,8 +627,10 @@ def clean_builds(cfg, dry=False) -> str:
     if not doc["clean"]:
         return ""
     if not act:
-        return "{} old build(s) would free {}: see {}{}".format(len(doc["clean"]), size(doc["clean"]), f(cfg, "BUILDS"), "" if
-                settings["mode"] == "delete" else ' (builds.mode "delete" in .claude/housekeep.json lets housekeep do it)')
+        asked_for = settings["mode"] == "report" and housekeep.consent.may(cfg["root"], "builds")
+        return "{} old build(s) would free {}: see {}{}".format(
+            len(doc["clean"]), size(doc["clean"]), f(cfg, "BUILDS"),
+            ' (only listed, because builds.mode is "report" in .claude/housekeep.json)' if asked_for else "")
     end = time.monotonic() + cfg["daily_minutes"] * 60      # for deleting: the plan above took its own time
     atomic_text(f(cfg, "BUILDS").with_suffix(".json"), json.dumps(doc))      # what a run that is killed had in hand
     done = housekeep_builds.apply(doc, settings, protected, now, stop=busy, record=record)
@@ -653,8 +668,12 @@ def space_note(cfg) -> str:
         if housekeep._real(path).parent not in archived:
             return "housekeep only cleans old builds there"
         guard = guard or housekeep.Guard(cfg)
-        return housekeep.is_done(path, cfg["min_idle_days"], tokens, cwds, guard)
-    over = housekeep_space.over_limit(items, cfg["budget_gib"], why, housekeep_space.accepted(_diag(cfg)))
+        reason = housekeep.is_done(path, cfg["min_idle_days"], tokens, cwds, guard)
+        if reason:
+            return reason
+        place = housekeep.archive_place(cfg, path, item["bytes"])
+        return "" if place["folder"] else "finished; {}{}".format(place["why"], ": " + place["ask"] if place["ask"] else "")
+    over = housekeep_space.over_limit(items, cfg["limit_gib"], why, housekeep_space.accepted(_diag(cfg)))
     if over:
         over += " To keep one as it is: python tools/housekeep.py accept <folder>."
     return " ".join(filter(None, (housekeep_space.fast_loss(housekeep_space.records(_diag(cfg)), cfg["loss_warn_gib"], now), over)))

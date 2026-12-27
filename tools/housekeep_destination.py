@@ -20,8 +20,9 @@ SAMPLE_FILES, SAMPLE_BYTES = 12, 256 * 1024
 GIB = 1024 ** 3
 
 
-def saving(folder) -> float:
-    """The part a zip of FOLDER would save, judged by pieces of its largest files. 0.0 when it cannot be read."""
+def saving(folder, read=lambda path: open(path, "rb")) -> float:
+    """The part a zip of FOLDER would save, judged by pieces of its largest files. 0.0 when it cannot be read. READ opens a
+    file; housekeep passes one that leaves no trace, because it leaves alone what somebody read lately."""
     sizes = []
     for where, _, names in os.walk(folder):
         for name in names:
@@ -33,7 +34,7 @@ def saving(folder) -> float:
     plain = packed = 0
     for size, path in sorted(sizes, reverse=True)[:SAMPLE_FILES]:
         try:
-            with open(path, "rb") as stream:
+            with read(path) as stream:
                 stream.seek(max(0, size // 2 - SAMPLE_BYTES // 2))      # the middle: a header compresses unlike the rest
                 piece = stream.read(SAMPLE_BYTES)
         except OSError:
@@ -80,7 +81,8 @@ def _answers(folder) -> bool:
         return False
 
 
-def choose(work, size, archive_root="", local_root="", *, floor, free=free_bytes, other_drives=other_drives) -> dict:
+def choose(work, size, archive_root="", local_root="", *, floor, free=free_bytes, other_drives=other_drives,
+           saving=saving) -> dict:
     """{"folder": where to zip WORK (SIZE bytes) or None, "saves": part saved on this drive, "why", "ask"}. FLOOR: bytes
     that must stay free. `ask`: what only the user can decide, or ""."""
     if size <= 0:

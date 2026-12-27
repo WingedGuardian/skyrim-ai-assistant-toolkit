@@ -12,7 +12,7 @@ DAY, NOW, GIB = 86400, 2_000_000_000.0, 1024 ** 3
 
 @pytest.fixture
 def install(tmp_path, monkeypatch):
-    cfg = dict(h.DEFAULTS, root=tmp_path / "game", live_roots=["Data"], agent_output=["out"], budget_gib=10,
+    cfg = dict(h.DEFAULTS, root=tmp_path / "game", live_roots=["Data"], agent_output=["out"], limit_gib=10,
                builds={"roots": [str(tmp_path / "projects")]})
     (tmp_path / "game").mkdir()
     monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: 0))
@@ -46,7 +46,7 @@ def test_the_user_is_told_what_only_the_user_can_decide_and_why_it_stays(install
 
 
 def test_finished_work_housekeep_will_archive_is_not_brought_up(install):
-    install.folder("game/out/done", 40)
+    install.folder("game/out/done", 40, **{"notes.txt": "a line\n" * 50_000})
     assert hd.space_note(install.cfg) == ""
 
 
@@ -114,6 +114,7 @@ def test_failing_twice_in_a_row_is_told_to_the_user_and_a_good_run_ends_it(insta
     second = session(install, monkeypatch, tmp_path, broken).splitlines()[0]
     assert "TELL THE USER" in second and "daily run has failed 2 times" in second and "log too long" in second
     assert "TELL THE USER" not in session(install, monkeypatch, tmp_path, lambda cfg: "housekeep: fine")
+    assert "TELL THE USER" not in session(install, monkeypatch, tmp_path, broken)              # counted from one again
     assert "TELL THE USER" not in session(install, monkeypatch, tmp_path, lambda cfg: "housekeep: fine", broken)
     assert "build cleanup has failed 2 times" in session(install, monkeypatch, tmp_path, lambda cfg: "housekeep: fine", broken)
 

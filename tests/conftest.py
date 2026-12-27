@@ -14,6 +14,7 @@ fresh under each test's tmp_path.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -541,3 +542,17 @@ def _no_real_machine_launch_pin(tmp_path_factory):
         yield
     finally:
         shared_claims.machine_pin_path = original
+
+
+@pytest.fixture(autouse=True)
+def the_user_agreed_to_housekeep(request, monkeypatch):
+    """Housekeep does nothing before the user said yes (tools/housekeep_consent.py). The tests of what it does start after
+    that yes; tests/test_housekeep_consent.py, which is about the question, opts out with REAL_CONSENT = True."""
+    if getattr(request.module, "REAL_CONSENT", False):
+        return
+    module, path = sys.modules.get("housekeep_consent"), REPO / "tools" / "housekeep_consent.py"
+    if module is None or Path(module.__file__) != path:              # the copy tools/housekeep.py will share once it loads
+        spec = importlib.util.spec_from_file_location("housekeep_consent", path)
+        module = sys.modules["housekeep_consent"] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "read", lambda root: {"answer": "clean", "kinds": sorted(module.KINDS)})

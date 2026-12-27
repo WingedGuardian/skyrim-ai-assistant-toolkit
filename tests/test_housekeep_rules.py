@@ -293,7 +293,7 @@ class DailyRunGovernance(Fixture):
 
         act = {"class": "archive", "path": str(victim.parent), "nas": str(self.d / "nas"), "bytes": 1, "hash": "",
                "task": "slow-task"}
-        cfg = dict(self.cfg, approved_sha256=h.cleanup_code_sha256())
+        cfg = dict(self.cfg, approved_sha256=h.cleanup_code_sha256(), after_archive="recycle")
         with patch.object(h, "_archive_module", lambda: FakeArchive), patch.object(h, "check", lambda *a, **k: ""), \
                 patch.object(h, "archive_keeps", lambda *a, **k: []):
             res = h.apply({"actions": [act]}, cfg, recycler=lambda ps: (recycled.extend(ps), {p: None for p in ps})[1],

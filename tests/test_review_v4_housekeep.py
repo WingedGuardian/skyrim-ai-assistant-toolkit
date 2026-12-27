@@ -27,7 +27,9 @@ def age(root):
 
 def config(root, **over):
     base = {"root": str(root), "agent_output": ["out"], "live_roots": ["Data"], "evidence_docs": ["CLAUDE.md"],
-            "approved_sha256": hk.cleanup_code_sha256(), "daily_enabled": False}
+            "approved_sha256": hk.cleanup_code_sha256(), "daily_enabled": False, "after_archive": "recycle",
+            "archive_root": str(root.parent / "archive")}
+    (root.parent / "archive").mkdir(exist_ok=True)
     base.update(over)
     (root.parent / "cfg.json").write_text(json.dumps(base), encoding="utf-8")
     return hk.load_config(root.parent / "cfg.json")

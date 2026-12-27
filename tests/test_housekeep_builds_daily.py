@@ -39,8 +39,7 @@ def test_an_approved_run_deletes_and_says_how_much(install):
 
 
 @pytest.mark.parametrize("change", [{"approved_sha256": ""}, {"approved_sha256": "0" * 64},
-                                    {"builds": {"mode": "report", "roots": ["projects"]}},
-                                    {"builds": {"roots": ["projects"]}}])
+                                    {"builds": {"mode": "report", "roots": ["projects"]}}])
 def test_without_your_approval_or_switch_it_only_lists_what_it_would_do(install, change):
     cfg, old = install
     cfg.update(change)

@@ -441,6 +441,7 @@ class Selection(DoneTest):
     reads = True          # the probe's answer, pinned: CI runners may not record last-access times
 
     def plan_paths(self):
+        self.nas.mkdir(exist_ok=True)               # a named archive folder that is away makes the work wait
         with patch.object(h, "rb_job_cwds", lambda: []), patch.object(h, "live_state_tokens", lambda c: set()), \
                 patch.object(h, "reads_recorded", lambda folder: self.reads):
             doc = h.plan(self.cfg, only={"archive"})

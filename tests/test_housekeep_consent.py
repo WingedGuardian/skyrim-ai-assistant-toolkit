@@ -1,0 +1,200 @@
+"""Nothing happens before the user was told what housekeep is and said yes; and only what they said yes to."""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from test_housekeep_rules import h, hd
+
+consent = h.consent
+REAL_CONSENT = True                     # tests/conftest.py: these tests are about the answer itself
+
+
+@pytest.fixture
+def install(tmp_path, monkeypatch):
+    root = tmp_path / "game"
+    (root / "out/task").mkdir(parents=True)
+    cfg = dict(h.DEFAULTS, root=root, live_roots=[], agent_output=["out"], archive_named=False,
+               builds={"roots": ["C:/projects"]}, approved_sha256="an earlier version")
+    did = []
+    monkeypatch.setattr(h, "sweep_switched_off", lambda: False)
+    monkeypatch.setattr(h, "_daily_module", lambda: hd)
+    monkeypatch.setattr(hd, "due", lambda cfg, now=None: "")
+    quiet = {"rows": {"recycled": 0, "failed": 0, "waiting: no Recycle Bin here": 0}, "waiting_bytes": 0, "failed": []}
+    monkeypatch.setattr(h, "sweep_temp", lambda cfg: did.append("sweep") or quiet)
+    monkeypatch.setattr(h, "sweep_retired", lambda roots: did.append("retired") or quiet)
+    monkeypatch.setattr(hd, "run", lambda cfg: did.append("run") or "housekeep: ran")
+    monkeypatch.setattr(hd, "clean_builds", lambda cfg: did.append("builds") or "")
+    monkeypatch.setattr(hd, "space_note", lambda cfg: did.append("measure") or "")
+    monkeypatch.setattr(h, "dir_size", lambda path: did.append("look") or 0)
+    return cfg, did, tmp_path / "note.txt"
+
+
+def test_without_an_answer_it_does_not_even_look(install):
+    cfg, did, note = install
+    h.session(cfg, note)
+    assert did == [] and not (cfg["root"] / ".claude/diag").exists()
+
+
+def test_it_asks_at_every_session_start_until_there_is_an_answer(install):
+    cfg, _, _ = install
+    for _ in range(3):
+        assert "NEEDS AN ANSWER" in hd.announcement(cfg)
+    for answer in ("report", "off", "clean"):
+        consent.record(cfg["root"], answer)
+        assert "NEEDS AN ANSWER" not in hd.announcement(cfg)
+
+
+def test_off_does_nothing_and_says_nothing(install):
+    cfg, did, note = install
+    consent.record(cfg["root"], "off")
+    note.write_text("DISK: what an earlier run had to say")
+    os.utime(note, (0, 0))
+    h.session(cfg, note)
+    assert did == [] and hd.announcement(cfg) == "" and note.read_text() == ""
+
+
+def test_only_tell_me_measures_and_never_sweeps(install):
+    cfg, did, note = install
+    consent.record(cfg["root"], "report")
+    h.session(cfg, note)
+    assert {"run", "builds", "measure"} <= set(did) and not {"sweep", "retired"} & set(did)
+
+
+def test_clean_does_all_of_it(install):
+    cfg, did, note = install
+    consent.record(cfg["root"], "clean")
+    h.session(cfg, note)
+    assert {"sweep", "retired", "run", "builds", "measure"} <= set(did)
+
+
+def test_nothing_is_swept_before_the_first_plan_was_approved(install):
+    cfg, did, note = install
+    cfg["approved_sha256"] = ""
+    consent.record(cfg["root"], "clean")
+    h.session(cfg, note)
+    assert "run" in did and not {"sweep", "retired"} & set(did)
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", '"clean"', '{"answer": "clean"}', '{"answer": "Clean", "kinds": ["temp"]}',
+                                  '{"answer": true, "kinds": []}', '{"answer": "clean", "kinds": "temp"}'])
+def test_what_is_not_plainly_an_answer_is_none(install, text):
+    cfg, did, note = install
+    path = cfg["root"] / consent.FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    h.session(cfg, note)
+    assert did == [] and consent.unanswered(cfg["root"])
+
+
+def test_a_version_that_can_do_more_asks_again_and_until_then_does_what_was_agreed(install, monkeypatch):
+    cfg, did, note = install
+    consent.record(cfg["root"], "clean")
+    monkeypatch.setitem(consent.KINDS, "shred", ("shredding",))
+    assert consent.unanswered(cfg["root"]) and "learned to do more" in hd.announcement(cfg)
+    assert not consent.may(cfg["root"], "shred") and consent.may(cfg["root"], "archive")
+    h.session(cfg, note)
+    assert "sweep" in did
+
+
+@pytest.mark.parametrize("answer", ["off", "report"])
+def test_a_no_is_not_asked_again_by_a_version_that_can_do_more(install, monkeypatch, answer):
+    cfg, _, _ = install
+    consent.record(cfg["root"], answer)
+    monkeypatch.setitem(consent.KINDS, "shred", ("shredding",))
+    assert not consent.unanswered(cfg["root"])
+
+
+@pytest.mark.parametrize("answer, applied", [("report", 0), ("clean", 1)])
+def test_the_daily_run_acts_only_on_a_yes_and_otherwise_says_what_it_found(tmp_path, monkeypatch, answer, applied):
+    root, calls = tmp_path / "game", []
+    root.mkdir()
+    cfg = dict(h.DEFAULTS, root=root, approved_sha256=hd.code_sha256(), pause_while_running=[])
+    consent.record(root, answer)
+    action = {"class": "recreatable", "path": str(root / "x"), "bytes": 3 * 1024 ** 3}
+    monkeypatch.setattr(hd.housekeep, "plan", lambda cfg: {"rows": {}, "actions": [action], "coverage": {}})
+    monkeypatch.setattr(hd.housekeep, "print_coverage", lambda doc: None)
+    monkeypatch.setattr(hd.housekeep, "print_rows", lambda *args: None)
+    monkeypatch.setattr(hd.housekeep, "apply", lambda *args, **kw: calls.append(1) or {"gib": 3, "failed": 0, "deferred": 0})
+    said = hd.run(cfg)
+    assert len(calls) == applied and ("planned 1 action(s), 3.0 GiB" in said) == (not applied)
+
+
+def test_every_plan_class_belongs_to_a_kind_the_user_is_asked_about():
+    assert set(h.CLASSES) == {name for names in consent.KINDS.values() for name in names}
+
+
+def plan_file(cfg, tmp_path):
+    victim = cfg["root"] / "out/task/copy.bin"
+    victim.write_bytes(b"x")
+    path = tmp_path / "plan.json"
+    path.write_text(json.dumps({"rows": {}, "actions": [{"class": "recreatable", "path": str(victim), "bytes": 1, "hash": ""}]}))
+    return path
+
+
+@pytest.mark.parametrize("answer", ["", "report", "off"])
+def test_applying_a_plan_by_hand_needs_the_yes_as_well(install, tmp_path, capsys, monkeypatch, answer):
+    cfg, _, _ = install
+    if answer:
+        consent.record(cfg["root"], answer)
+    monkeypatch.setattr(h, "apply", lambda *a, **kw: pytest.fail("applied"))
+    monkeypatch.setattr(h, "sweep_temp", lambda *a, **kw: pytest.fail("swept"))
+    assert h._run("apply", [str(plan_file(cfg, tmp_path))], cfg) == 1
+    assert h._run("sweep-temp", [], cfg) == 1
+    assert "consent" in capsys.readouterr().err
+
+
+def test_an_action_of_a_kind_not_agreed_to_is_refused_whatever_the_plan_says(install, tmp_path, monkeypatch, capsys):
+    cfg, _, _ = install
+    path = cfg["root"] / consent.FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"answer": "clean", "kinds": ["temp", "logs"]}))
+    doc = json.loads(plan_file(cfg, tmp_path).read_text())
+    done = h.apply(doc, cfg, recycler=lambda paths: pytest.fail("recycled"), summary=True)
+    assert done["failed"] == 1 and "not agreed" in capsys.readouterr().out
+
+
+def test_builds_are_only_deleted_with_the_yes(install, monkeypatch):
+    cfg, _, _ = install
+    cfg["approved_sha256"] = hd.code_sha256()
+    monkeypatch.undo()
+    for answer, mode in (("report", "report"), ("clean", "delete")):
+        consent.record(cfg["root"], answer)
+        assert hd.build_mode(cfg) == mode
+    assert hd.build_mode(dict(cfg, builds={"mode": "report"})) == "report"  # the user's own setting wins
+    consent.record(cfg["root"], "report")
+    assert hd.build_mode(dict(cfg, builds={"mode": "delete"})) == "report"  # but never beyond the answer
+
+
+def test_the_question_says_what_the_user_wants_to_know(install):
+    cfg, _, _ = install
+    text = consent.question(cfg)
+    for part in ("Deleted for good", "Recycle Bin", "Never touched", "saves", "How sure it is", "recommended", "NAS", "hard drive",
+                 "Only tell me", "Off", str(cfg["root"] / "out"), "projects"):
+        assert part in text, part
+    assert text.index("recommended") < text.index("Only tell me")
+    deleted, binned = text.split("- **To the Recycle Bin:**")[0], text.split("- **To the Recycle Bin:**")[1]
+    assert "original of finished work" in deleted and "original of finished work" not in binned
+    text = consent.question(dict(cfg, after_archive="recycle"))
+    assert text.index("original of finished work") > text.index("To the Recycle Bin")
+    assert "`D:/archive`" in consent.question(dict(cfg, archive_named=True, archive_root="D:/archive"))
+
+
+def test_the_command_writes_the_answer_down(tmp_path):
+    root = tmp_path / "game"
+    (root / ".claude").mkdir(parents=True)
+    config = tmp_path / "cfg.json"
+    config.write_text(json.dumps({"root": str(root)}))
+    tool = Path(h.__file__)
+
+    def run(*args):
+        return subprocess.run([sys.executable, "-B", str(tool), "--config", str(config), "consent", *args], capture_output=True,
+                              text=True, timeout=60, **h.NO_WINDOW)
+    assert "no answer yet" in run().stdout
+    assert run("yes").returncode == 2 and not (root / consent.FILE).exists()
+    assert run("clean").returncode == 0
+    assert consent.read(root)["answer"] == "clean" and "clean" in run().stdout
