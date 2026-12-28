@@ -842,6 +842,7 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
                 fp, wrote, read = archive_facts(t)
             except OSError as exc:
                 inventory["candidates_held"] += 1
+                inventory["candidates_inspected"] -= 1
                 held.append({"path": str(t), "reason": str(exc), "bytes": None, "scope": "archive"})
                 continue
             total, idle = total + fp[1] - size, (now - wrote) / DAY
@@ -863,9 +864,8 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
             keep("kept: archive scope ("+why+")",fp[1],from_root)
             continue
         actions.append(action)
-        if over:
-            total -= fp[1]
-            over = total > cfg["budget_gib"] * GIB
+        total -= fp[1]
+        over = cfg["budget_gib"] and total > cfg["budget_gib"] * GIB
     return actions, rows, pins, measured
 
 

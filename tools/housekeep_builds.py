@@ -152,6 +152,11 @@ def _names(text, folder) -> bool:
     return re.search(path + r"(?![\w.-])", text) is not None
 
 
+def _linked_on_purpose(path, info) -> bool:
+    """Read-only and with a second name: housekeep linked it to another copy. Deleting one name frees nothing."""
+    return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY) and os.lstat(path).st_nlink > 1
+
+
 def _study(build, root, check=lambda: None) -> dict:
     """What the rules ask of one build. Raises OSError when any of it cannot be read."""
     cache = (build / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
@@ -193,7 +198,7 @@ def _study(build, root, check=lambda: None) -> dict:
             if file.lower() == PIN:
                 out["pinned"] = True
             elif vcpkgs or made:
-                if ext not in NEVER and (vcpkgs or ext in OBJECTS):
+                if ext not in NEVER and (vcpkgs or ext in OBJECTS) and not _linked_on_purpose(path, info):
                     out["files"].append([path, info.st_size, info.st_mtime_ns])
                     out["read"] = max(out["read"], info.st_atime)
             elif ext in (".dll", ".exe"):

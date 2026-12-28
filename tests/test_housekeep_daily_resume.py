@@ -722,6 +722,36 @@ def test_a_size_that_turns_out_smaller_no_longer_counts_against_the_budget(folde
     assert sorted(planned(cfg)) == ["a", "b", "c"], "by the time it gets to the last one, the rest is within the budget"
 
 
+def test_what_is_planned_already_does_not_count_when_a_later_folder_turns_out_larger(folders, monkeypatch):
+    cfg, _ = folders
+    ages, sizes = {"a": 30, "b": 20, "c": 9, "d": 8}, {"a": 50, "b": 3, "c": 30, "d": 16}         # GiB; 99 with the old size of b
+    real, exact = h._scan_task, h.archive_facts
+    now = time.time()
+    for name, days in ages.items():
+        path = cfg["root"] / "out" / name / "deep/data.txt"
+        os.utime(path, (path.stat().st_atime, now - days * 86400))
+    gib = 1024 ** 3
+    monkeypatch.setattr(h, "_scan_task", lambda folder: dict(real(folder), bytes=(1 if folder.name == "b" else sizes[folder.name]) * gib))
+
+    def exact_sizes(folder):
+        fingerprint, wrote, read = exact(folder)
+        return [fingerprint[0], sizes[folder.name] * gib, fingerprint[2]], wrote, now if folder.name == "b" else read       # b is in use
+    monkeypatch.setattr(h, "archive_facts", exact_sizes)
+    cfg["budget_gib"] = 98
+    hd.run(cfg)
+    assert sorted(planned(cfg)) == ["a"], "by its age; what stays is 49 of 98 GiB, so c and d may stay their full time"
+
+
+def test_a_folder_that_cannot_be_read_again_is_counted_once(folders, monkeypatch):
+    cfg, _ = folders
+    real = h.archive_facts
+    monkeypatch.setattr(h, "archive_facts", lambda folder: (_ for _ in ()).throw(OSError("closed")) if folder.name == "b" else real(folder))
+    hd.run(cfg)
+    text = hd.f(cfg, "PLAN").read_text(encoding="utf-8")
+    found = json.loads(text)["coverage"]["archive_inventory"]
+    assert (found["candidates_requested"], found["candidates_inspected"], found["candidates_held"]) == (4, 3, 1)
+
+
 def test_facts_older_than_three_days_are_collected_again(folders, monkeypatch):
     cfg, walked = folders
     let_go = stop_after(monkeypatch, walked, 4)

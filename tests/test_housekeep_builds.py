@@ -461,6 +461,7 @@ class Deleting(Base):
         path, other = self.old / "vcpkg_installed/vcpkg/blds/zlib/z.obj", self.top / "kept-copy.obj"
         os.link(path, other)
         os.chmod(path, 0o444)
+        self.assertNotIn(str(path), [f[0] for t in self.plan()["clean"] for f in t["files"]], "deleting this name frees nothing")
         done = self.apply()
         self.assertEqual((done["files"], len(done["left"])), (3, 1))
         self.assertTrue(path.exists() and not os.access(other, os.W_OK))
