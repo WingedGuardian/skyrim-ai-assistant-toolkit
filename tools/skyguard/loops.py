@@ -152,10 +152,11 @@ def written_out(command: str) -> Iterator[str]:
             if loop.start < past or loop.end > stop:
                 continue
             head, tail, any_use = text[:loop.start], text[loop.end:], False
-            # In braces only where it matters: the parser follows assignments in the command's own list alone.
+            # In brackets only where it matters: the parser follows assignments in the command's own list alone. Not in
+            # braces: a `||` in the body would then speak for a `cd x &&` before the loop, as if that could have failed.
             alone = head.rstrip(" \t")[-1:] in ("", ";", "\n") and tail.lstrip(" \t")[:1] in ("", ";", "\n")
             after = tail.lstrip(" \t")
-            rest = "\n}" + tail if not alone else "\n" + (after[1:] if after[:1] == ";" and after[:2] != ";;" else after)
+            rest = "\n)" + tail if not alone else "\n" + (after[1:] if after[:1] == ";" and after[:2] != ";;" else after)
             for value in _values(loop).values:
                 if left[0] < 1 or left[1] < len(text):
                     return
@@ -163,7 +164,7 @@ def written_out(command: str) -> Iterator[str]:
                 if body is None:
                     break
                 any_use = True
-                reading = head + ("" if alone else "{ ") + body.strip().strip(";") + rest
+                reading = head + ("" if alone else "( ") + body.strip().strip(";") + rest
                 left[0], left[1] = left[0] - 1, left[1] - len(reading)
                 yield reading
                 yield from within(reading, loop.start, len(reading) - len(rest))
