@@ -297,6 +297,19 @@ def test_a_plan_with_an_impossible_last_read_is_refused(work, value):
     assert "makes no sense" in h.check(action, cfg, h.Guard(cfg), time.time())
 
 
+@windows_only
+@pytest.mark.parametrize("name, stays", [("OpenRouter.yaml", True), (".env", True), (".env.local", True), (".nexus_api_key", True),
+                                         ("server.pem", True), ("environment.yaml", False), ("keyboard.txt", False)])
+def test_a_folder_with_a_file_of_keys_is_not_archived(work, name, stays):
+    """The archive may be a share that others can open."""
+    folder = work[0]["root"] / "out/c"
+    (folder / name).write_text("x")
+    old = time.time() - 40 * 86400
+    for path in (folder / name, folder):
+        os.utime(path, (old, old))
+    assert ("c" not in archived(work[0])) is stays
+
+
 def test_the_archive_helper_can_be_loaded_from_several_threads_at_once(monkeypatch):
     """The search for old builds reads through it from four threads; one got the module before it had any functions."""
     monkeypatch.setattr(h, "_ARCHIVE_MODULE", None)

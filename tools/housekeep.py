@@ -685,6 +685,11 @@ def names_build(tokens: set, build: Path, root: Path) -> bool:
         folder = folder.parent
 
 
+# By name only, nothing opens them. The archive may be a share that others can open. The YAML files are SkyrimNet's.
+KEY_FILES = (".env", ".env.*", "*.pem", "*.pfx", "*.key", "id_rsa*", "id_ed25519*", "*api_key*", "credentials*", "auth.json",
+             "openrouter.yaml", "providers.yaml", "auth.yaml")
+
+
 def is_done(task: Path, idle_days: float, tokens: set, cwds: list, guard) -> str:
     """'' when `task` is finished work; otherwise why it is still in use or must stay. idle_days is measured by the
     caller. Written-recently is the weakest signal (a read leaves no mtime), so every other gate is independent."""
@@ -716,6 +721,8 @@ def is_done(task: Path, idle_days: float, tokens: set, cwds: list, guard) -> str
                 return "holds an ownership receipt without qualified release proof"
             if f.lower().endswith(SAVE_EXTS):
                 return "holds a save"
+            if any(fnmatch.fnmatch(f.lower(), name) for name in KEY_FILES):
+                return "holds a file of keys or passwords"
             if guard.globs and guard.why_protected(os.path.join(dp, f)) == "protected_globs":
                 return "holds a protected_globs file"
     return ""
