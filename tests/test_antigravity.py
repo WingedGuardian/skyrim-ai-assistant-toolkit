@@ -1,6 +1,7 @@
 """Google Antigravity support: what its docs say it reads, kept true by tests (docs/antigravity.md)."""
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -472,6 +473,25 @@ def test_a_workflow_script_too_long_once_quoted_is_refused_not_passed_unread():
     sys.path.insert(0, str(REPO / "tools"))
     from skyguard import shellparse
     assert _load("adapter")._WF_MAX <= shellparse.MAX_INPUT_CHARS
+
+
+def test_a_long_script_file_is_refused_instead_of_judged_by_its_beginning(tmp_path):
+    """Bytes and letters differ: the part that was read stayed under a limit counted in letters."""
+    (tmp_path / "wf.py").write_text("# " + "\u00e9" * 150_000 + "\nopen('Data/Canary.esp', 'w')\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="too long"):
+        map_call("run_workflow", {"ScriptPath": str(tmp_path / "wf.py")}, cwd="/work/cli")
+
+
+def test_a_relative_script_path_is_looked_up_in_the_folder_of_the_call(tmp_path):
+    (tmp_path / "wf.py").write_text("log('found')", encoding="utf-8")
+    assert "found" in map_call("run_workflow", {"ScriptPath": "wf.py"}, cwd=str(tmp_path))["command"]
+
+
+def test_a_script_path_that_is_no_file_is_refused_before_it_is_opened(tmp_path):
+    """Opening a pipe waits for a writer; the host runs the call when the hook takes too long."""
+    getattr(os, "mkfifo", os.mkdir)(tmp_path / "wf.py")                  # Windows has no pipes in folders
+    with pytest.raises(ValueError, match="no file"):
+        map_call("run_workflow", {"ScriptPath": str(tmp_path / "wf.py")}, cwd="/work/cli")
 
 
 @pytest.mark.parametrize("args", [{}, {"Script": "log(1)", "ScriptPath": "wf.py"}, {"Script": " "}, {"ScriptPath": "missing.py"},

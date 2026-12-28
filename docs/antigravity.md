@@ -43,8 +43,9 @@ install. The IDE/2.0 write tools pass the offline cases only. A hook that fails 
   live: a plugin install on a test server was refused and never reached the server, while an echo on the same server
   ran.
 - **Workflow scripts are read, with limits.** The guard reads the Python of a `run_workflow` call, given as `Script` or
-  as the file at `ScriptPath`, by the same rules as `python -c`: a write or delete of a protected file under a name the
-  script spells out is refused, and a protected folder in `Args` counts. Not seen: a name the script puts together
+  as the file at `ScriptPath`, by the same rules as `python -c`: a write to a plugin or archive, or a delete inside the
+  install, under a name the script spells out is refused. A protected folder in `Args` counts for deletes, not for
+  writes. Not seen: a name the script puts together
   itself, what it imports, a program it starts in the usual way, and a change to the file between the check and the run.
   A call where it is not clear which script runs, or a script longer than 256 KiB once quoted, is refused. As with
   `python -c`, text that names a protected folder beside a delete command can be refused too, a prompt for `agent()`

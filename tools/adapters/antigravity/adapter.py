@@ -63,8 +63,14 @@ def _workflow_command(args, cwd):
     if path:
         if not os.path.isabs(path) and not cwd:
             raise ValueError("a relative ScriptPath without a folder")
-        with open(os.path.join(cwd, path), "rb") as stream:        # not seen: a change between this and the run
-            script = stream.read(_WF_MAX + 1).decode("utf-8-sig")
+        path = os.path.join(cwd, path)
+        if not os.path.isfile(path):                    # a pipe would keep the hook waiting until the host gives up on it
+            raise ValueError("there is no file at ScriptPath")
+        with open(path, "rb") as stream:                # not seen: a change between this and the run
+            script = stream.read(_WF_MAX + 1)
+        if len(script) > _WF_MAX:
+            raise ValueError("a run_workflow script too long for the guard to read")
+        script = script.decode("utf-8-sig")
     if not script.strip() or "\x00" in script:
         raise ValueError("an empty run_workflow script, or one with a NUL byte")
     if args.get("Args"):
