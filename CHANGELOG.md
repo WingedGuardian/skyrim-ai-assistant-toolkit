@@ -5,6 +5,8 @@
 - **The guard reads shell loops.** `for f in Data; do rm -rf "$f"; done` was allowed, although `rm -rf Data` is refused.
   A loop is now judged for each name it spells out, and an unknown name under a protected folder that the command names
   (`rm "Data/$f"`) is refused. Names that only the run knows (`ls | while read f; do rm "$f"; done`) are still not seen.
+- **The docs say which modding MCP servers the guard does not judge, and why** (#92). Mod Organizer 2's and House Carl's
+  tools stay allowed: the first go through the mod manager, the second share their names with the toolkit's own gateway.
 - **The hook check no longer reports false gaps** (#85). `hook-canary.sh` and `skydoctor` counted sessions whose logs were
   copied over from an old install, and calls made before a session's log existed. Both read as "hooks missed calls". Now
   they are left out and named, and a real gap says which tool it was and where the session's transcript is.

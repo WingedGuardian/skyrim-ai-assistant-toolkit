@@ -233,6 +233,22 @@ def test_reads_builders_and_other_names_are_not_judged_as_writes(tool):
     assert not mcp_rules.judged_server(tool)
 
 
+def test_the_toolkits_own_house_carl_gateway_is_never_refused_by_name():
+    """A user may ask for more names on the list (#92); one that the gateway offers would block the safe way."""
+    from housecarl_integration import runtime
+    for tool in sorted(runtime.READS | runtime.WRITES):
+        got, fired = mcp("mcp__housecarl__" + tool, {"in_place": "Mine.esp"})
+        assert got[0] == "allow" and not fired, tool
+
+
+@pytest.mark.parametrize("tool", ["set_mods_enabled", "move_mod", "set_mods_order", "set_plugins_enabled", "move_plugin",
+                                  "set_plugins_order", "install_mod", "run_loot"])
+def test_mod_organizers_own_tools_are_not_judged(tool):
+    """They go through the mod manager, which owns the load order (docs/guard-coverage.md, C10d)."""
+    got, fired = mcp("mcp__mo2__" + tool, {"names": ["Mine.esp"]})
+    assert got[0] == "allow" and not fired and not mcp_rules.judged_server("mcp__mo2__" + tool)
+
+
 @pytest.mark.parametrize("tool", ["mcp__skyrim__execute_console_command", "mcp__skylink_vr__execute_console_command",
                                   "mcp__skyrim__ExecuteConsoleCommand", "mcp__skyrim__call_papyrus_function"])
 def test_a_skylink_console_line_gets_the_devbench_crash_check(tool):

@@ -162,7 +162,8 @@ result. It backs up that result before restoring the original. All backups and t
 are retained. A later user edit requires explicit conflict resolution, not a forced restore.
 
 The gateway is an application boundary, not an OS sandbox. Directly launching a different server or
-writing files through another tool does not acquire gateway protection. `skydoctor` reports the optional
+writing files through another tool does not acquire gateway protection. House Carl's own server overwrites a plugin
+without a backup when a call says `in_place`, and the guard cannot tell it from the gateway: connect only the gateway. `skydoctor` reports the optional
 installation separately from the agent-hook coverage.
 
 On Windows, gateway venv re-execution, bounded Node validation and the House Carl reader use the existing `CREATE_NO_WINDOW` subprocess flag. This prevents those helper console windows in either desktop mode. Venv re-execution explicitly forwards the current stdin/stdout/stderr handles so hidden callers retain CLI output and bidirectional MCP streaming without buffering or relaying it. Backend and setup child launches need their own visibility qualification; this flag does not change gateway policy or provide a process sandbox.
