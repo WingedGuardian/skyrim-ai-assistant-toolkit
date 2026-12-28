@@ -8,9 +8,9 @@ WHAT GOES, permanently (a Recycle Bin holds less than one such cleanup, and free
   target: `CMakeFiles/`, or `<target>.dir/` beside `<target>.vcxproj`;
 - vcpkg's workshop: `vcpkg/blds` and `vcpkg/pkgs` in the folder this build's cache names as VCPKG_INSTALLED_DIR, unless
   another build names that folder too.
-One of the newest `keep_newest` of its project loses the workshop only: vcpkg does not look at it again once a library is
-installed (tried on 2026-12-27: configuring and compiling again took 3.3 s without it and 3.2 s with it, and nothing was built
-anew), and in one new build it was 12 of 29 GiB.
+One of the newest `keep_newest` of its project loses only the workshop, without the libraries' sources and .pdb files in it,
+which a debugger shows. vcpkg does not look at the rest again once a library is installed (tried on 2026-12-27: configuring and
+compiling again took 3.3 s without it and 3.2 s with it, and nothing was built anew), and in one new build it was 10 of 29 GiB.
 Everything else stays: sources, programs, DLLs, libraries, symbols, logs, the CMake cache, and the packages vcpkg
 installed, because another build or project may use those without anything here showing it.
 
@@ -241,6 +241,15 @@ def _pinned_above(build, root) -> bool:
         folder = folder.parent
 
 
+def _built_with(path, build) -> bool:
+    """PATH is in vcpkg's workshop and nothing a debugger shows: not a .pdb, nor a library's sources (blds/<port>/src)."""
+    shop = next((shop for shop in build["workshop"] if _inside(path, shop)), None)
+    if shop is None or path.lower().endswith(".pdb"):
+        return False
+    parts = _key(path)[len(_key(shop)) + 1:].split(os.sep)
+    return not (shop.name == "blds" and len(parts) > 2 and parts[1] == "src")
+
+
 def _why_kept(build, cfg, protected, now, live) -> str:
     for what, when in (("written to", build["newest"]), ("read", build["read"])):
         if now - when < cfg["idle_hours"] * 3600:
@@ -292,24 +301,26 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
                                            "why": "{} could not be read ({})".format(build["path"], error)} for b in builds]}
     live, rank, out = _installed(cfg["installed"]), {}, {"clean": [], "kept": []}
     for build in sorted(builds, key=lambda b: -b["newest"]):
+        whole = 0
         if "unread" in build:
             why = "could not be read ({})".format(build["unread"])
         else:
             rank[build["project"]] = place = rank.get(build["project"], 0) + 1
+            whole = sum(f[1] for f in build["files"])
             why, newest = "used by {}".format(build["user"]) if "user" in build else "", place <= cfg["keep_newest"]
             if newest:
-                build["files"] = [f for f in build["files"] if any(_inside(f[0], shop) for shop in build["workshop"])]
+                build["files"] = [f for f in build["files"] if _built_with(f[0], build)]
                 if not build["files"]:
                     why = "one of the newest {} of its project".format(cfg["keep_newest"])
             try:
                 why = why or _why_kept(build, cfg, protected, now, live)
             except OSError as error:
                 why = "could not be read ({})".format(error)
-        row = {"path": str(build["path"]), "root": str(build.get("root", "")), "bytes": sum(f[1] for f in build["files"])}
+        row = {"path": str(build["path"]), "root": str(build.get("root", ""))}
         if why:
-            out["kept"].append(dict(row, why=why))
+            out["kept"].append(dict(row, bytes=whole, why=why))
         elif build["files"]:
-            out["clean"].append(dict(row, files=build["files"], newest=newest))
+            out["clean"].append(dict(row, bytes=sum(f[1] for f in build["files"]), files=build["files"], newest=newest))
     return out
 
 
@@ -355,7 +366,13 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
                             (info.st_size, info.st_mtime_ns) != (size, written):
                         done["left"].append((path, "not what was planned"))
                         continue
-                    os.unlink(path)
+                    try:
+                        os.unlink(path)
+                    except PermissionError:
+                        if os.name != "nt" or not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+                            raise
+                        os.chmod(path, stat.S_IWRITE)
+                        os.unlink(path)
                 except OSError as error:
                     done["left"].append((path, str(error)))
                     continue

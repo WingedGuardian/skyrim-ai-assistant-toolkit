@@ -267,6 +267,23 @@ class NewestBuilds(Base):
             for rel in ("CMakeFiles/core.dir/a.obj", "CMakeFiles/core.dir/pch.pch", "core.lib", "vcpkg_installed/x64/lib/z.lib", "vcpkg_installed/vcpkg/status"):
                 self.assertTrue((build / rel).exists(), rel)
 
+    def test_what_a_debugger_shows_of_the_libraries_stays(self):
+        """Their objects point at the sources in blds, and some at a .pdb there: without them a crash shows no source."""
+        kept = ("blds/zlib/src/v1-abc/z.c", "blds/zlib/x64-rel/z.pdb", "pkgs/zlib_x64/lib/z.PDB")
+        goes = ("blds/zlib/x64-rel/src/z.obj", "blds/zlib/install.log", "pkgs/zlib_x64/src/z.c", "blds/src/x64-rel/z.obj")
+        files = {"vcpkg_installed/vcpkg/" + rel: "x" for rel in kept + goes}
+        one = self.tree("one", 3, shop=True, files=files)
+        self.assertEqual(self.shop(one), self.SHOP | {"vcpkg_installed/vcpkg/" + rel for rel in goes})
+        self.tree("two", 4)
+        old = self.tree("old", 9, files=files)
+        self.assertEqual(self.shop(old) & set(files), set(files), "an older build is not debugged any more")
+
+    def test_the_size_of_a_build_that_stays_is_all_a_compiler_would_make_again(self):
+        self.tree("fresh", 1, shop=True)
+        build = self.tree("one", 3)
+        self.assertEqual({Path(t["path"]).parent.name: t["bytes"] for t in self.plan()["kept"]}, {"fresh": 2000, "one": 1500})
+        self.assertIn("newest 2", self.why(build))
+
     def test_every_other_reason_to_stay_holds_for_the_workshop_too(self):
         self.assertEqual(self.shop(self.tree("fresh", 1, shop=True)), set())
         pinned = self.tree("pinned", 3, shop=True, project="P")
@@ -421,6 +438,13 @@ class Deleting(Base):
         self.assertEqual(self.left(), {"CMakeCache.txt", "build.ninja", "compile_commands.json", "core.pdb", "core.dll",
                                        "core.lib", "build.log", "_deps/fmt-src/fmt.h", "_deps/fmt-src/lib/prebuilt.lib",
                                        "vcpkg_installed/vcpkg/status", "vcpkg_installed/x64/lib/z.lib"})
+
+    def test_a_file_marked_read_only_goes_too(self):
+        path = self.old / "vcpkg_installed/vcpkg/blds/zlib/z.obj"
+        os.chmod(path, 0o444)
+        done = self.apply()
+        self.assertEqual((done["files"], done["left"]), (4, []))
+        self.assertFalse(path.exists())
 
     def test_each_build_is_recorded_as_it_is_done_also_when_the_run_breaks_off(self):
         seen = []

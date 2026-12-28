@@ -1984,7 +1984,7 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
           ("save-not-protected", '            return "save"', "            pass",
            "test_saves_and_backup_folders_are_never_planned"),
           # The doc-linked evidence file becomes fair game.
-          ("links-not-protected", '        if k in self.links or any(k.startswith(x + os.sep) for x in self.links if x not in self.output_roots):', "        if False:",
+          ("links-not-protected", '        if self._linked(k):', "        if False:",
            "test_a_file_a_project_doc_links_to_is_never_planned"),
           # A git-tracked file becomes fair game.
           ("tracked-not-protected", "        if k in self.tracked:", "        if False:",

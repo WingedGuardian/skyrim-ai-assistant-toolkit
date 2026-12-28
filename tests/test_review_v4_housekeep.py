@@ -2,6 +2,7 @@
 in an archived folder stays where it is and the rest of the folder is archived. Real plan/apply, fake recycler."""
 import json
 import os
+import random
 import time
 from pathlib import Path
 
@@ -80,6 +81,31 @@ def test_a_file_linked_from_a_doc_inside_an_archive_root_is_protected(root):
     cfg = config(root, archive_roots={"ext": 1})
     assert hk.Guard(cfg).why_protected(root / "ext/done/cited.txt") == "linked evidence"
     assert "ext/done/cited.txt" not in archive(cfg)[1]
+
+
+def test_links_are_found_from_the_file_upwards_with_the_same_answer_as_comparing_with_each(root):
+    guard, sep, pick = hk.Guard(config(root)), os.sep, random.Random(7)
+    names = ["a", "ab", "a b", "out", "c:", ""]
+    paths = [sep.join(pick.choice(names) for _ in range(pick.randint(1, 6))) for _ in range(4000)]
+    answers = set()
+    for start in range(0, 4000, 200):
+        links = {path for path in paths[start:start + 200] if pick.random() < 0.1}
+        guard.links, guard.output_roots = links, {path for path in links if pick.random() < 0.3}
+        for key in paths[start:start + 200]:
+            each = key in links or any(key.startswith(x + sep) for x in links if x not in guard.output_roots)
+            assert guard._linked(key) == each, (key, links, guard.output_roots)
+            answers.add((each, key in links))
+    assert len(answers) == 3, "linked itself, linked through a folder above it, and not at all"
+
+
+def test_a_file_is_not_compared_with_every_link(root):
+    class Links(set):
+        def __iter__(self):
+            raise AssertionError("went through all links")
+    guard = hk.Guard(config(root))
+    guard.links = Links([hk._key(root / "out/task")])
+    assert guard.why_protected(root / "out/task/deep/x.txt") == "linked evidence"
+    assert guard.why_protected(root / "out/other/deep/x.txt") == ""
 
 
 def test_everything_inside_a_linked_folder_is_protected(root):

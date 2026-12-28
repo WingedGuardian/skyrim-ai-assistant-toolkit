@@ -415,7 +415,7 @@ def _starting(cfg) -> str:
                 cfg["approved_sha256"][:8], cfg["daily_minutes"], cfg["archive_root"],
                 "the original is deleted once the zip was compared" if cfg["after_archive"] == "delete" else
                 "the original goes to the Recycle Bin",
-                " It also deletes, permanently, what compilers make again from old builds (builds.mode is \"delete\")."
+                " It also deletes, permanently, what compilers make again from builds not in use (builds.mode is \"delete\")."
                 if build_mode(cfg) == "delete" and cfg["builds"] else "", f(cfg, "LOG")))
 
 
@@ -664,7 +664,7 @@ def clean_builds(cfg, dry=False) -> str:
         return "{:.1f} GiB".format(sum(row["bytes"] for row in rows) / GIB)
 
     def record(row, deleted):
-        log(cfg, "old build {}: {} file(s) deleted\n{}".format(row["path"], len(deleted), "\n".join(deleted)))
+        log(cfg, "build {}: {} file(s) deleted\n{}".format(row["path"], len(deleted), "\n".join(deleted)))
         sizes, gone = {row_file[0]: row_file[1] for row_file in row["files"]}, set(deleted)
         try:
             housekeep_space.freed(_diag(cfg), row["path"], sum(size for path, size in sizes.items() if path in gone))
@@ -691,8 +691,8 @@ def clean_builds(cfg, dry=False) -> str:
     there = [root for root in settings["roots"] if os.path.isdir(root)]
     act, unseen = allowed and not dry and set(there) <= set(shown), [root for root in there if root not in listed]
     f(cfg, "BUILDS").parent.mkdir(parents=True, exist_ok=True)
-    lines = ["# Old builds", "", "Files that CMake and vcpkg make again, of builds that are not among the newest {} of their project, and of those only "
-             "what vcpkg built its libraries with; not used for {:g} hours, and not needed by anything (tools/housekeep_builds.py).".format(
+    lines = ["# Old builds", "", "Files that CMake and vcpkg make again: all of them from older builds, and from the newest {} of a project only what "
+             "vcpkg built its libraries with; not used for {:g} hours, and not needed by anything (tools/housekeep_builds.py).".format(
                  settings["keep_newest"], settings["idle_hours"]),
              "Made {} by housekeep code {}.".format(datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M"), code_sha256()[:12]),
              "", "## Can go ({})".format(size(doc["clean"])), ""]

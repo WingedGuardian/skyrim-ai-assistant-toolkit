@@ -504,12 +504,24 @@ class Guard:
             return whole
         if k in self.tracked:
             return "git-tracked"
-        if k in self.links or any(k.startswith(x + os.sep) for x in self.links if x not in self.output_roots):
+        if self._linked(k):
             return "linked evidence"
         if any(fnmatch.fnmatch(low, g) for g in self.globs):
             return "protected_globs"
         return ""
 
+
+    def _linked(self, key) -> bool:
+        """A project doc links to KEY or to a folder above it (not to an output root itself). Asked upwards from the file: a
+        project's docs can hold ten thousand links, and a run asks about a hundred thousand files."""
+        if key in self.links:
+            return True
+        end = key.rfind(os.sep)
+        while end != -1:
+            if key[:end] in self.links and key[:end] not in self.output_roots:
+                return True
+            end = key.rfind(os.sep, 0, end)
+        return False
 
     def _nested_repository(self, folder) -> str:
         """A repository inside a task folder tracks files the outer one knows nothing of: read its list on the first question
