@@ -187,6 +187,7 @@ class PlanningControl:
         self.started = time.monotonic()
         self.deadline = self.started + minutes * 60
         self.next_probe = 0
+        self.unanswered = 0
         self.reason = ""
         self.scope = hashlib.sha256((sha + "\0" + json.dumps(cfg, sort_keys=True, default=str)).encode()).hexdigest()
         self.path = None if dry else f(cfg, "PROGRESS")
@@ -208,13 +209,18 @@ class PlanningControl:
         return ", ".join("{} {:.1f}s".format(phase, seconds) for phase, seconds in entries)
 
     def pause(self, *, force=False):
+        """Why to stop, or "". FORCE asks Windows now and is used before anything is written, moved or deleted: there one
+        unanswered question stops the run. While planning only reads, one slow answer in an hour is no game."""
         if self.games and not self.reason and (force or time.monotonic() >= self.next_probe):
             try:
                 games = running_games(self.games, strict=True)
                 if games:
                     self.reason = "game or VR runtime running: " + ", ".join(games)
+                self.unanswered = 0
             except GameProbeUnavailable as exc:
-                self.reason = str(exc)
+                self.unanswered += 1
+                if force or self.unanswered >= 3:
+                    self.reason = str(exc)
             self.next_probe = time.monotonic() + 10
         return self.reason
 

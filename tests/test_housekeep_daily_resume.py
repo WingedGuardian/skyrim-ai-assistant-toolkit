@@ -307,6 +307,33 @@ def test_game_or_probe_failure_between_plan_and_apply(daily, monkeypatch, probe_
     assert json.loads(hd.f(cfg, "PLAN").read_text()) == plan_doc()
 
 
+@pytest.mark.parametrize("unanswered, finished", [(2, True), (3, False)])
+def test_planning_goes_on_until_the_third_game_probe_in_a_row_is_unanswered(daily, monkeypatch, unanswered, finished):
+    cfg, clock = daily
+    failing = set()
+
+    def games(names, **kwargs):
+        if clock.tick in failing:
+            raise hd.GameProbeUnavailable("game status could not be checked")
+        return []
+
+    def plan(_cfg):
+        for _round in range(2):                         # an answer in between starts the count again
+            for _probe in range(unanswered):
+                clock.tick += 11
+                failing.add(clock.tick)
+                h.planning_checkpoint()
+            clock.tick += 11
+            h.planning_checkpoint()
+        return dict(plan_doc(), actions=[])
+
+    monkeypatch.setattr(hd, "running_games", games)
+    monkeypatch.setattr(h, "plan", plan)
+    summary = hd.run(cfg)
+    assert hd.f(cfg, "PLAN").exists() is finished, summary
+    assert ("game status could not be checked" in summary) is not finished
+
+
 def test_game_starts_while_rendering_plan_and_previous_plan_is_retained(daily, monkeypatch):
     cfg, clock = daily
     path = hd.f(cfg, "PLAN")
