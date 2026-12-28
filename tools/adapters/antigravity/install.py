@@ -20,8 +20,8 @@ import tempfile
 from pathlib import Path
 
 ENTRY = "skyrim-toolkit-guard"
-TOOLS = ("run_command", "manage_task", "write_to_file", "replace_file_content", "multi_replace_file_content",
-         "write_file", "edit_file", "call_mcp_tool")
+TOOLS = ("run_command", "manage_task", "run_workflow", "write_to_file", "replace_file_content",
+         "multi_replace_file_content", "write_file", "edit_file", "call_mcp_tool")
 ADAPTER = "tools/adapters/antigravity/adapter.py"
 TIMEOUT_S = 40          # must exceed the adapter's own 25 s deadline, or a hung engine lets the call run
 
