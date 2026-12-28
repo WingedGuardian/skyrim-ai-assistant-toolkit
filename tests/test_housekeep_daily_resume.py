@@ -3,6 +3,8 @@ from contextlib import contextmanager
 import gzip
 import json
 import os
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -583,3 +585,109 @@ def test_a_game_probe_cut_short_by_the_budget_counts_as_a_cut_off(daily, monkeyp
     monkeypatch.setattr(h, "plan", _plan_taking(clock, 1))
     assert "planning time limit reached" in hd.run(cfg)
     assert json.loads(hd.f(cfg, "STAMP").read_text())["next_plan_minutes"] == 20
+
+
+# --------------------------------------------------------------------------- what is known of each work folder
+
+@pytest.fixture
+def folders(tmp_path, monkeypatch):
+    """Four finished work folders, a place to archive them, and a count of how often each one is walked while planning."""
+    if os.name != "nt":
+        pytest.skip("planning reads folder facts from directory entries on Windows only")
+    nas = tmp_path / "nas"
+    nas.mkdir()
+    (nas / ".housekeep-archive").write_text("")
+    cfg = dict(h.DEFAULTS, root=tmp_path / "game", live_roots=[], agent_output=["out"], archive_root=str(nas), archive_named=True,
+               approved_sha256="", limit_gib=0)
+    old = time.time() - 40 * 86400
+    for name in ("a", "b", "c", "d"):
+        path = tmp_path / "game/out" / name / "deep/data.txt"
+        path.parent.mkdir(parents=True)
+        path.write_text("a line\n" * 2000)
+        os.utime(path, (old, old))
+        for folder in (path.parent, path.parent.parent):
+            os.utime(folder, (old, old))
+    monkeypatch.setattr(hd, "low_priority", lambda: None)
+    monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: [])
+    monkeypatch.setattr(h, "rb_job_cwds", lambda: [])
+    monkeypatch.setattr(h, "reads_recorded", lambda folder: True)
+    walked, real = [], h._scan_task
+    monkeypatch.setattr(h, "_scan_task", lambda folder: walked.append(folder.name) or real(folder))
+    return cfg, walked
+
+
+def stop_after(monkeypatch, walked, count):
+    real = hd.PlanningControl.check
+
+    def check(self, **kwargs):
+        if len(walked) >= count:
+            raise hd.DailyDeferred("game or VR runtime running: SkyrimVR.exe")
+        return real(self, **kwargs)
+    monkeypatch.setattr(hd.PlanningControl, "check", check)
+    return lambda: monkeypatch.setattr(hd.PlanningControl, "check", real)
+
+
+def planned(cfg):
+    return {Path(a["path"]).name: a for a in json.loads(hd.f(cfg, "PLAN").read_text(encoding="utf-8"))["actions"]}
+
+
+def test_a_plan_a_game_stopped_does_not_walk_the_same_folders_again(folders, monkeypatch):
+    cfg, walked = folders
+    let_go = stop_after(monkeypatch, walked, 3)
+    assert "deferred" in hd.run(cfg)
+    first = list(walked)
+    let_go()
+    assert "PLANNED" in hd.run(cfg)
+    assert sorted(walked) == ["a", "b", "c", "d"] or sorted(walked) == sorted([*"abcd", first[-1]]), "at most the one it was at"
+    assert sorted(planned(cfg)) == ["a", "b", "c", "d"]
+
+
+def test_each_folder_is_walked_once_for_both_questions_about_it(folders):
+    cfg, walked = folders
+    hd.run(cfg)
+    assert sorted(walked) == ["a", "b", "c", "d"]
+
+
+def test_what_is_planned_carries_the_exact_state_of_the_folder_as_apply_reads_it(folders):
+    cfg, _ = folders
+    hd.run(cfg)
+    for name, action in planned(cfg).items():
+        path = Path(action["path"])
+        assert action["fingerprint"] == h.fingerprint(path) and action["bytes"] == action["fingerprint"][1]
+        assert h.check(action, dict(cfg, read_veto_hours=0), h.Guard(cfg), time.time()) == ""
+
+
+@pytest.mark.parametrize("change", ["write", "read"])
+def test_a_folder_used_since_its_facts_were_saved_is_not_planned(folders, monkeypatch, change):
+    cfg, walked = folders
+    let_go = stop_after(monkeypatch, walked, 4)
+    hd.run(cfg)
+    let_go()
+    path = cfg["root"] / "out/a/deep/data.txt"               # the folder itself does not show it
+    info = path.stat()
+    os.utime(path, (time.time(), info.st_mtime) if change == "read" else (info.st_atime, time.time()))
+    hd.run(cfg)
+    assert sorted(planned(cfg)) == ["b", "c", "d"]
+
+
+def test_facts_older_than_a_day_are_collected_again(folders, monkeypatch):
+    cfg, walked = folders
+    let_go = stop_after(monkeypatch, walked, 4)
+    hd.run(cfg)
+    let_go()
+    walked.clear()
+    now = time.time()
+    monkeypatch.setattr(h.time, "time", lambda: now + 25 * 3600)
+    hd.run(cfg)
+    assert sorted(walked) == ["a", "b", "c", "d"]
+
+
+def test_right_before_deleting_every_folder_is_read_anew(folders):
+    cfg, walked = folders
+    hd.run(cfg)
+    walked.clear()
+    path = cfg["root"] / "out/a/deep/data.txt"
+    path.write_text("changed after the plan")
+    done = h.apply(json.loads(hd.f(cfg, "PLAN").read_text(encoding="utf-8")), dict(cfg, approved_sha256=h.cleanup_code_sha256(), read_veto_hours=0),
+                   recycler=lambda paths: {p: None for p in paths}, summary=True)
+    assert path.exists() and done["failed"] == 1 and not walked

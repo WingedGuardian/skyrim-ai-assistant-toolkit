@@ -267,8 +267,28 @@ def newest_activity(folder: Path) -> float:
 
 
 def _daily_task_activity(folder: Path) -> float:
-    """Collect activity from Windows directory-entry metadata in one planning pass."""
-    latest = 0.0
+    return _daily_task_facts(folder)["latest"]
+
+
+TASK_FACTS_GOOD_FOR = 86400         # a plan cut short goes on with them; an older one looks at the folder again
+
+
+def _daily_task_facts(folder: Path) -> dict:
+    """What planning asks about a work folder, from one walk, and kept until the plan is complete: these walks are most of a
+    plan's time, and a game or the time limit made every run start over. Good enough for the list only. An archive action
+    reads its folder again before it is planned, and apply proves everything anew."""
+    control = daily_planning.get()
+    if control is None:
+        return _scan_task(folder)
+    return control.remember("task-facts", folder, control.identity(folder), lambda: _scan_task(folder),
+                            validate=lambda facts: isinstance(facts, dict) and 0 <= time.time() - facts.get("at", 0) < TASK_FACTS_GOOD_FOR)
+
+
+def _scan_task(folder: Path) -> dict:
+    """{files, bytes, wrote, read, latest, at} from Windows directory-entry metadata; LATEST counts folders as well."""
+    count = size = 0
+    wrote = read = latest = 0.0
+    at = time.time()
     pending = [folder]
     while pending:
         planning_checkpoint()
@@ -286,8 +306,9 @@ def _daily_task_activity(folder: Path) -> float:
                 if stat.S_ISDIR(info.st_mode):
                     pending.append(Path(entry.path))
                 else:
-                    latest = max(latest, info.st_mtime, info.st_atime)
-    return latest
+                    count, size = count + 1, size + info.st_size
+                    wrote, read = max(wrote, info.st_mtime), max(read, info.st_atime)
+    return {"files": count, "bytes": size, "wrote": wrote, "read": read, "latest": max(latest, wrote, read), "at": at}
 
 
 _READS_RECORDED = {}
@@ -770,10 +791,15 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
         if from_root:
             rows[row] = rows.get(row, 0) + n
 
+    hinted = os.name == "nt" and daily_planning.get() is not None
     for t, days, from_root in cands:
         planning_checkpoint()
         try:
-            fp, wrote, read = archive_facts(t)
+            if hinted:
+                facts = _daily_task_facts(t)
+                fp, wrote, read = [facts["files"], facts["bytes"], round(facts["wrote"], 3)], facts["wrote"], facts["read"]
+            else:
+                fp, wrote, read = archive_facts(t)
         except OSError as exc:
             inventory["candidates_held"] += 1
             held.append({"path": str(t), "reason": str(exc), "bytes": None, "scope": "archive"})
@@ -808,6 +834,15 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
         if why:
             keep("kept: archive folder not done ({})".format(why), fp[1], from_root)
             continue
+        if hinted:                                              # the facts can be hours old, and apply compares exactly
+            try:
+                fp, wrote, read = archive_facts(t)
+            except OSError as exc:
+                held.append({"path": str(t), "reason": str(exc), "bytes": None, "scope": "archive"})
+                continue
+            if wrote > now - idle * DAY + 1 or read > now - cfg["read_veto_hours"] * 3600:
+                keep("kept: archive folder used while the plan was made", fp[1], from_root)
+                continue
         place = archive_place(cfg, t, fp[1])
         if place["folder"] is None:
             keep("kept: archive folder done, but {}".format(place["why"]), fp[1], from_root)
