@@ -280,7 +280,7 @@ class DailyRunGovernance(Fixture):
 
             @staticmethod
             def archive_folder(path, nas, recycler, extra):
-                time.sleep(0.3)                     # the zip outlives the deadline
+                time.sleep(1.3)                     # the zip outlives the deadline
                 return {"victims": [victim], "zip": "z.zip"}
 
             @staticmethod
@@ -297,7 +297,7 @@ class DailyRunGovernance(Fixture):
         with patch.object(h, "_archive_module", lambda: FakeArchive), patch.object(h, "check", lambda *a, **k: ""), \
                 patch.object(h, "archive_keeps", lambda *a, **k: []):
             res = h.apply({"actions": [act]}, cfg, recycler=lambda ps: (recycled.extend(ps), {p: None for p in ps})[1],
-                          deadline=time.time() + 0.1, summary=True)
+                          deadline=time.time() + 1, summary=True)       # room to get as far as the zip on a busy machine
         return recycled, noted, res, victim
 
     def test_recycling_is_batched_not_one_shell_call_per_item(self):
