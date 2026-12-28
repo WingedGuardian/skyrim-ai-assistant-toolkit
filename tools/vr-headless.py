@@ -884,7 +884,7 @@ def require_context_turn(owner, *, cold=False):
 
     # The pinned ledger when this machine has a pin, otherwise the queue's own resolved ledger: a pin is optional, and
     # without one every user's `on`/`run` used to refuse (4.5.0 review B1).
-    ledger, _ = launch_ledger()
+    ledger, _ = launch_ledger(owner)
     if not owner:
         raise Refused("a VR test context needs an owner and a turn in the launch queue (--queue --owner NAME)")
     book = sc.Ledger(ledger)
@@ -931,8 +931,10 @@ def restore_authority(context, owner):
         except Refused as error:
             lost = error
         import shared_claims as sc
-        book = sc.Ledger(launch_ledger()[0])
-        foreign = sorted({book.value.get(slot) for slot in sc.SLOTS} - {None, owner})
+        ledger, configured = launch_ledger()
+        book = sc.Ledger(ledger)
+        foreign = sorted({book.value.get(slot) for slot in sc.SLOTS} - {None, owner}) + (
+            [] if configured else sc.older_claims(owner))
         if foreign:
             raise Refused("{}; another owner ({}) holds a slot now, so this run's files are not restored under "
                           "it. Run `off` again once that turn ends".format(lost, ", ".join(foreign)))
@@ -1286,7 +1288,7 @@ def cmd_on(force=False, park=False) -> int:
     # without this mark another session could release its turn as stale while VR stays headless (4.5.0 review B2).
     # The mark lapses by itself once `off` closes state.json.
     import shared_claims
-    shared_claims.mark_restore_pending(owner, state_dir() / "state.json", path=str(launch_ledger()[0]))
+    shared_claims.mark_restore_pending(owner, state_dir() / "state.json", path=str(launch_ledger(owner)[0]))
     save_state(state)                              # recorded BEFORE the first change
     try:
         context.publish(baseline, payloads, authority)
@@ -1515,13 +1517,13 @@ def pinned_ledger():
     return Path(named.strip())
 
 
-def launch_ledger():
-    """(path, configured): the pinned ledger when this machine has a pin, so every claim `run` makes, touches or
+def launch_ledger(owner=None):
+    """(path, configured) for OWNER: the pinned ledger when this machine has a pin, so every claim `run` makes, touches or
     releases lands where require_held_turn looks (review 2026-12-08: they went to $SHARED_CLAIMS_LEDGER or a conf
     file instead); otherwise shared_claims' own choice."""
     import shared_claims
     pinned = pinned_ledger()
-    return (pinned, True) if pinned is not None else shared_claims.resolve_ledger()
+    return (pinned, True) if pinned is not None else shared_claims.resolve_ledger(owner=owner)
 
 
 def refuse_foreign_claims(owner) -> None:
@@ -1530,15 +1532,14 @@ def refuse_foreign_claims(owner) -> None:
     import shared_claims
     try:
         ledger, configured = launch_ledger()
-        if not ledger.exists():
-            if configured:
-                raise Refused("the configured shared-claims ledger {} does not exist; not launching".format(ledger))
-            return
+        if configured and not ledger.exists():
+            raise Refused("the configured shared-claims ledger {} does not exist; not launching".format(ledger))
         value = shared_claims.Ledger(ledger).value
+        held = ["{} = {!r}".format(slot, value.get(slot)) for slot in shared_claims.SLOTS
+                if value.get(slot) not in (None, owner)]
+        held += [] if configured else shared_claims.older_claims(owner)
     except (OSError, ValueError) as e:
         raise Refused("the shared-claims ledger cannot be read ({}); not launching".format(e))
-    held = ["{} = {!r}".format(slot, value.get(slot)) for slot in shared_claims.SLOTS
-            if value.get(slot) not in (None, owner)]
     if held:
         raise Refused("a shared slot is held by another session ({}). Never clear someone else's claim: check "
                       "`python tools/shared_claims.py status` and ask its owner".format("; ".join(held)))
@@ -1572,13 +1573,11 @@ TURN_STAYS_HELD = ("This run changed nothing and {0}'s turn stays held: once not
 
 
 def claim_live_test(owner):
-    """`run` holds the live-test slot for its own process while it runs. Returns the owner it claimed for, or None
-    when there is no ledger, or the slot was already this owner's (then that claim is only touched, never released)."""
+    """`run` holds the live-test slot for its own process while it runs. Returns the owner it claimed for, or None when
+    the slot was already this owner's (then that claim is only touched, never released)."""
     import shared_claims
-    ledger, configured = launch_ledger()
-    if not configured and not ledger.exists():
-        return None
     name = owner or "vr-headless"
+    ledger, _ = launch_ledger(name)
     slot = shared_claims.SLOTS[1]
     held = False
     try:
@@ -1649,7 +1648,7 @@ def keep_claims_for_restore(owner) -> None:
     if owner:
         import shared_claims
         try:
-            shared_claims.mark_restore_pending(owner, state_dir() / "state.json", path=str(launch_ledger()[0]))
+            shared_claims.mark_restore_pending(owner, state_dir() / "state.json", path=str(launch_ledger(owner)[0]))
         except (Refused, shared_claims.Refused, OSError, ValueError) as e:
             print("WARNING: the kept claims could not be marked ({}); after 30 quiet minutes another session may "
                   "release them".format(e), file=sys.stderr)
@@ -1671,7 +1670,7 @@ def release_live_test(name) -> None:
         return
     import shared_claims
     try:
-        shared_claims.release(shared_claims.SLOTS[1], name, path=str(launch_ledger()[0]))
+        shared_claims.release(shared_claims.SLOTS[1], name, path=str(launch_ledger(name)[0]))
     except (Refused, shared_claims.Refused, OSError, ValueError) as e:
         print("WARNING: the live-test slot was not released ({}); release it with tools/shared_claims.py".format(e),
               file=sys.stderr)
@@ -1683,7 +1682,7 @@ def touch_claim(owner) -> None:
         return
     import shared_claims
     try:
-        ledger = launch_ledger()[0]
+        ledger = launch_ledger(owner)[0]
         if not ledger.exists():           # no ledger: nothing to touch, and no lock file left beside nothing
             return
         shared_claims.touch(owner, path=str(ledger))
@@ -1748,9 +1747,9 @@ def seal_test_files(owner) -> None:
     if not owner:
         return
     import shared_claims
-    held = shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path()))
+    held = shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path(owner=owner)))
     if held and not held["sealed"]:
-        path = str(shared_claims.write_ledger_path())
+        path = str(shared_claims.write_ledger_path(owner=owner))
         rows = shared_claims.seal(owner, path=path)
         print(json.dumps({"test_files_sealed": held["folder"]}), flush=True)
         # Only what the test writes between its turn and this seal is undone afterwards: an edit made before queueing
@@ -1777,7 +1776,7 @@ def restore_test_files(owner) -> bool:
         return True
     import shared_claims
     try:
-        path = str(shared_claims.write_ledger_path())
+        path = str(shared_claims.write_ledger_path(owner=owner))
         held = shared_claims.test_files(owner, path=path)
         if not held or held["restored"]:
             return True
@@ -1808,7 +1807,7 @@ def parent_owned_turn(owner, ledger=None):
         return None
     import shared_claims
     try:
-        return shared_claims.turn_parent(owner, path=str(ledger or shared_claims.write_ledger_path()))
+        return shared_claims.turn_parent(owner, path=str(ledger or shared_claims.write_ledger_path(owner=owner)))
     except (Refused, shared_claims.Refused, shared_claims.Unknown, OSError, ValueError):
         return None
 
@@ -1833,7 +1832,7 @@ def leave_parent_turn(owner) -> None:
     record lapses with this process."""
     import shared_claims
     try:
-        shared_claims.leave_parent_turn(owner, os.getpid(), path=str(shared_claims.write_ledger_path()))
+        shared_claims.leave_parent_turn(owner, os.getpid(), path=str(shared_claims.write_ledger_path(owner=owner)))
     except (Refused, shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
         print("note: this run's record was not taken off {}'s turn ({}); it lapses when this process exits".format(
             owner, e), file=sys.stderr)
@@ -1892,7 +1891,7 @@ def release_queued_claims(owner) -> None:
         return
     import shared_claims
     try:
-        path = shared_claims.write_ledger_path()      # where the turn was taken (the pinned ledger under a pin)
+        path = shared_claims.write_ledger_path(owner=owner)      # where the turn was taken (the pinned ledger under a pin)
         ledger = shared_claims.Ledger(path)
         for slot in shared_claims.SLOTS:
             details = ledger.details(slot) or {}

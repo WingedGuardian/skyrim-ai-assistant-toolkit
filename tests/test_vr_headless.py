@@ -227,7 +227,7 @@ def test_the_reconfirmed_run_rebinds_its_turn(tree, monkeypatch, tmp_path):
     import shared_claims
     calls = []
     monkeypatch.setattr(shared_claims, "rebind_turn", lambda owner, pid, path=None: calls.append((owner, pid)) or [])
-    monkeypatch.setattr(fresh, "launch_ledger", lambda: (tmp_path / "test-queue.json", True))
+    monkeypatch.setattr(fresh, "launch_ledger", lambda *_: (tmp_path / "test-queue.json", True))
     monkeypatch.setattr(fresh, "touch_claim", lambda owner: None)
     assert fresh.claim_live_test("test-turn") is None
     assert calls == [("test-turn", os.getpid())]
@@ -1827,6 +1827,44 @@ def test_the_claims_check_passes_its_own_owner_and_a_free_ledger(tmp_path, monke
     assert shared_claims.machine_ledger().is_file()
     with pytest.raises(mod.Refused, match="'x4'"):       # nothing configured, and an X4 session's claim still counts
         mod.refuse_foreign_claims("souls")
+
+
+def _fresh_pc(tmp_path, monkeypatch):
+    """No pin, no conf, no ledger anywhere: a PC on which nobody has set anything up."""
+    import shared_claims
+    monkeypatch.delenv("SHARED_CLAIMS_LEDGER", raising=False)
+    monkeypatch.setattr(shared_claims, "CONF", tmp_path / "no.conf")
+    monkeypatch.setattr(shared_claims, "OWN_LEDGER", tmp_path / "own" / "shared-claims.json")
+    return shared_claims
+
+
+def test_a_start_without_a_queue_turn_is_seen_by_other_toolkits_on_a_fresh_pc(tmp_path, monkeypatch):
+    sc = _fresh_pc(tmp_path, monkeypatch)
+    mod = load()
+    assert mod.claim_live_test("souls") == "souls"
+    assert sc.Ledger(sc.machine_ledger()).value[sc.SLOTS[1]] == "souls"
+    mod.release_live_test("souls")
+    assert sc.Ledger(sc.machine_ledger()).value[sc.SLOTS[1]] is None
+
+
+def test_a_run_from_before_the_update_is_ended_in_its_own_ledger_by_the_launcher(tmp_path, monkeypatch):
+    """Its turn and its listed files are only in the toolkit's older ledger: looking in the PC's one would report
+    "nothing listed", leave the test's edit in place and call the run a success."""
+    sc = _fresh_pc(tmp_path, monkeypatch)
+    mod = load()
+    listed, own = tmp_path / "test.ini", sc.OWN_LEDGER
+    listed.write_text("original", encoding="utf-8")
+    sc.enqueue("old", "test", os.getpid(), "background", files=[str(listed)], path=str(own))
+    assert sc.take_turn("old", path=str(own), games=lambda: [])["turn"]
+    listed.write_text("changed", encoding="utf-8")
+    with pytest.raises(mod.Refused, match="older ledger"):
+        mod.refuse_foreign_claims("new")
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    mod.seal_test_files("old")
+    assert mod.restore_test_files("old") is True and listed.read_text(encoding="utf-8") == "original"
+    mod.release_queued_claims("old")
+    assert sc.older_claims() == []
+    mod.refuse_foreign_claims("new")
 
 
 def test_an_unreadable_claims_ledger_refuses(tmp_path, monkeypatch):
