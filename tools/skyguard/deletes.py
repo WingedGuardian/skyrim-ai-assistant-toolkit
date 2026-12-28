@@ -733,6 +733,12 @@ def raw_reaches(word: str, base: Optional[str], dialect: str, roots) -> bool:
     return False
 
 
+def _same_glob_folder(src: str, dst: str) -> bool:
+    """`mv "Data/meshes/*/old.nif" "Data/meshes/*/new.nif"`: a new name in the same folders, whichever the glob finds."""
+    a, b = (word.replace("\\", "/").rpartition("/")[0].lower() for word in (src, dst))
+    return a == b and any(c in a for c in "*?[") and ".." not in a and not _EXPANSION.search(src + " " + dst)
+
+
 _EXPANSION = re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|\$(?:env:)?\w+|\$[@*]|%[A-Za-z_]\w*%", re.IGNORECASE)
 
 
@@ -1070,7 +1076,7 @@ def scan(command: str, parsed, roots, cwd: str = "", env: Optional[Mapping[str, 
                 if x is not None and x != src:
                     a = targets.resolve_operand(e, x, cwd, env)
                 if a is None:
-                    if dz in RULE_OF:
+                    if dz in RULE_OF or src is not UNRESOLVED and _same_glob_folder(src, dst):
                         continue
                     unresolved_any = True                     # with a protected root named: S-DEL-UNRESOLVED
                     if unresolved_reach is not None:

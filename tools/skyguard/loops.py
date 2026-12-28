@@ -13,6 +13,7 @@ KNOWN LIMITS (each leaves the command judged as written, where the name is unkno
   - words that only the run knows (`$(ls)`), words with a quote, a backtick or a line break in them, `while read`, `select`,
     `for ((...))`, and `for f in a; { ...; }`;
   - a loop inside a quoted script (`bash -c 'for ...'`), a here-document or backticks, and PowerShell's and cmd's loops;
+  - what follows an apostrophe in a here-document, or a `#` in quotes inside quotes, in the loop's body;
   - the name used outside the loop's body: in a function defined before it, or after `done`;
   - the name after the body itself sets it from something else, and `${NAME...}` forms beyond the usual ones for paths;
   - what is beyond MAX_READINGS texts or MAX_CHARS characters, and what is not judged within SECONDS;
@@ -31,6 +32,7 @@ SECONDS = 5.0                   # for judging all of them (shell_rules.decide): 
 _UNSAFE = re.compile(r"[\"`\n\r]|\$\(")      # would change what the text around it means, or only the run knows it
 _GLOB = re.compile(r"\*+|\?|\[[^\]/\[]{0,64}\]")
 _NUMBERS = re.compile(r"\{(\d{1,4})\.\.(\d{1,4})\}")
+_ASSIGNED = re.compile(r"(?:^|[\s;&|({])[A-Za-z_]\w{0,63}\+?=\Z")
 _PLAIN = re.compile(r"[\w./:~+@%,=*?\[\]$-]*")
 
 
@@ -63,10 +65,10 @@ def _values(loop) -> _Values:
             continue
         for one in found:
             one = one.replace("\\", "/")
-            folder, slash, name = one.rpartition("/")
-            plain = folder + slash + _GLOB.sub("x", name)
+            folder, slash, name = one.rstrip("/").rpartition("/")
+            plain = folder + slash + _GLOB.sub("x", name) + one[len(one.rstrip("/")):]
             for reading in dict.fromkeys((plain, one)):
-                name = reading.rpartition("/")[2]
+                name = reading.rstrip("/").rpartition("/")[2]
                 dot = name.rfind(".")
                 # A word with a blank can be a whole command (`for c in "rm a.esp"; do $c; done`): never one of many.
                 kind = (folder + slash, name[dot:].lower(), reading == plain) if dot > 0 and " " not in reading else reading
@@ -101,7 +103,7 @@ def _sets(name: str):
 
 def _in_words(value: str) -> str:
     """VALUE as bash puts it into a command without quotes: split at blanks, and never read as shell again."""
-    return value if _PLAIN.fullmatch(value) else " ".join('"%s"' % part for part in value.split()) or value
+    return " ".join('"%s"' % part for part in value.split()) or value
 
 
 def _replace(body: str, name: str, value: str) -> Optional[str]:
@@ -121,7 +123,7 @@ def _replace(body: str, name: str, value: str) -> Optional[str]:
             single = True
         elif c == '"':
             double = not double
-        elif c == "#" and not double and (i == 0 or body[i - 1] in " \t\n;"):
+        elif c == "#" and not double and (i == 0 or body[i - 1] in " \t\n;&|("):
             stop = body.find("\n", i)
             i = len(body) if stop < 0 else stop      # a comment runs nothing, and its quotes open nothing
             continue
@@ -130,7 +132,9 @@ def _replace(body: str, name: str, value: str) -> Optional[str]:
             if m:
                 part = {"basename": "##*/", "dirname": "%/*"}.get(m["tool"]) or m["operator"] or ""
                 new = _path_part(value, part)
-                out.append(new if double else _in_words(new))
+                # `p=$f` takes the value whole, blanks and all.
+                whole = double or _PLAIN.fullmatch(new)
+                out.append(new if whole else '"%s"' % new if _ASSIGNED.search(body, 0, i) else _in_words(new))
                 i, found = m.end(), True
                 continue
         out.append(c)
@@ -150,7 +154,8 @@ def written_out(command: str) -> Iterator[str]:
             head, tail, any_use = text[:loop.start], text[loop.end:], False
             # In braces only where it matters: the parser follows assignments in the command's own list alone.
             alone = head.rstrip(" \t")[-1:] in ("", ";", "\n") and tail.lstrip(" \t")[:1] in ("", ";", "\n")
-            rest = "\n" + tail.lstrip(" \t").lstrip(";") if alone else "\n}" + tail
+            after = tail.lstrip(" \t")
+            rest = "\n}" + tail if not alone else "\n" + (after[1:] if after[:1] == ";" and after[:2] != ";;" else after)
             for value in _values(loop).values:
                 if left[0] < 1 or left[1] < len(text):
                     return
@@ -169,6 +174,8 @@ def written_out(command: str) -> Iterator[str]:
 
 
 def spelled_names(command: str) -> Set[str]:
-    """The names of the loops that written_out() gives a text for every word of."""
-    return {loop.name for loop in shellparse.loops_of(command) if _values(loop).all} \
-        if "for" in command and len(command) <= MAX_CHARS else set()
+    """The names that only loops give whose every word written_out() reads."""
+    if "for" not in command or len(command) > MAX_CHARS:
+        return set()
+    found = [(loop.name, _values(loop).all) for loop in shellparse.loops_of(command, unfinished=True)]
+    return {name for name, every in found if every} - {name for name, every in found if not every}

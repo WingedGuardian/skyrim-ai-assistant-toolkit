@@ -46,6 +46,11 @@ REFUSED = {
     "after the second loop's harmless words": 'for a in 1 2; do echo "$a"; done; for f in Data; do rm -rf "$f"; done',
     "a listing under a spelled-out folder": 'for f in $(ls Data); do rm "Data/$f"; done',
     "an unknown word under a spelled-out folder": 'for f in "$X"; do rm "Data/$f"; done',
+    "a listing after another loop of that name": 'for f in a; do :; done; for f in $(ls Data); do rm "Data/$f"; done',
+    "a name with a blank through another name": 'for f in "Data/a b"; do p=$f; rm "$p"; done',
+    "folders of a glob, inside the one that can match": 'for d in C:/t7/*; do rm -rf "$d/Data"; done',
+    "in a case arm": 'case "$1" in a) for f in Data; do rm -rf "$f"; done;; b) ls;; esac',
+    "after a comment behind a bracket": 'for f in Data; do (# it\'s\n rm -rf "$f"); done',
     "a glob that can match the install": 'for d in C:/t7/*; do rm -rf "$d"; done',
     "a brace expansion": 'for f in {C:/Temp/a,Data}; do rm -rf "$f"; done',
     "numbers in braces": 'for i in {1..3}; do rm "Data/x$i.esp"; done',
@@ -72,6 +77,10 @@ ALLOWED = {
     "copied out": 'for f in Data/*.esp; do cp "$f" C:/Temp/; done',
     "renamed in place": 'for f in Data/meshes/*.nif; do mv "$f" "${f%.nif}.bak"; done',
     "renamed in place with a tool": 'for f in Data/meshes/*.nif; do mv "$f" "$(dirname "$f")/$(basename "$f" .nif).bak"; done',
+    "renamed in each folder": 'for d in Data/meshes/*; do mv "$d/old.nif" "$d/new.nif"; done',
+    "renamed in each folder, with a slash": 'for d in Data/meshes/*/; do mv "$d/old.nif" "$d/new.nif"; done',
+    "renamed after cd": 'cd Data/meshes; for d in *; do mv "$d/old.nif" "$d/new.nif"; done',
+    "counts and lengths": 'for f in Data; do echo $# ${#f} a#b; done',
     "another value in the body": 'for f in Data; do f=C:/Temp/x; rm -rf "$f"; done',
     "read in the body": 'for f in Data; do read -r f; rm -rf "$f"; done',
     "after the loop": 'for f in Data; do echo "$f"; done; f=C:/Temp/x; rm -rf "$f"',
@@ -156,6 +165,16 @@ def test_judging_the_readings_stops_after_its_time(monkeypatch):
 def test_the_refusals_that_guards_off_does_not_open_are_the_engines():
     never = {code.split(".", 1)[1] for code in engine.NEVER_SHADOW}
     assert shell_rules.LOOP_NEVER == shell_rules.LOOP_RULES & never and never - shell_rules.LOOP_RULES >= {"S-LIFT-RAW"}
+
+
+def test_an_ask_about_the_guards_own_lock_stays_beside_a_loops_refusal():
+    """With `guards off` the refusal is let through, and the ask must not go with it."""
+    record = audit.Audit("")
+    record.raw = lambda line: None
+    record.hold()
+    command = 'for f in Data; do rm -rf "$f"; done; bash tools/skyguard.sh lock disable'
+    verdict = shell_rules.decide(command, paths.roots(INSTALL, "", {"SKYRIM_GAME_ROOT": INSTALL}), record, cwd=INSTALL, shell="bash")
+    assert verdict.decision == "deny" and verdict.never is not None and verdict.never.decision == "ask"
 
 
 @pytest.mark.parametrize("command", ['for f in Data .skyguard; do rm -rf "$f"; done', 'rm -rf Data; for f in .skyguard; do rm -rf "$f"; done'],

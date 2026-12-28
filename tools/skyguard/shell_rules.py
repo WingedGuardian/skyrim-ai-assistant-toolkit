@@ -122,7 +122,7 @@ def decide(command: str, roots: paths.Roots, audit: _audit.Audit, cwd: str = "",
             break
     if first and verdict.decision != "deny":
         audit.rule(HOOK, first[0], "deny", first[1].reason)
-        verdict = first[1]._replace(never=verdict.never)
+        verdict = first[1]._replace(never=verdict.never or first[1].never)
     return verdict._replace(never=never) if never and never is not verdict else verdict
 
 

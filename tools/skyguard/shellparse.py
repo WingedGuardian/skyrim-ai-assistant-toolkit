@@ -3813,14 +3813,15 @@ def _parse_one(command: str, dialect: str) -> Parsed:
                       tuple(ctx.codes), tuple(ctx.xargs), tuple(ctx.unnamed))
 
 
-def loops_of(command: str) -> Tuple[Loop, ...]:
-    """The finished `for NAME in WORDS` loops in a bash command's own text, outer ones first; () when it cannot be read."""
+def loops_of(command: str, unfinished: bool = False) -> Tuple[Loop, ...]:
+    """The `for NAME in WORDS` loops in a bash command's own text, outer ones first; () when it cannot be read. UNFINISHED:
+    also those without words or without an end."""
     ctx = _Ctx(command, "bash")
     try:
         _sub(command, "bash", 0, "", ctx)
     except Exception:  # noqa: BLE001 -- the command as written was judged already; there is only nothing to add
         return ()
-    return tuple(loop for loop in ctx.loops if loop.words and loop.body and loop.end)
+    return tuple(loop for loop in ctx.loops if unfinished or loop.words and loop.body and loop.end)
 
 
 def parse(command: str, shell: str = "") -> Parsed:
