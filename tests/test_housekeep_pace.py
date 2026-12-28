@@ -18,7 +18,21 @@ pace = h.housekeep_pace
 def test_it_is_fast_only_when_nobody_is_there_and_no_game_runs(monkeypatch, idle, games, minutes, fast):
     # In VR nobody touches mouse or keyboard for hours: the game, not the idle time, has to say that somebody is there.
     monkeypatch.setattr(pace, "idle_seconds", lambda: idle)
+    monkeypatch.setattr(pace, "full_screen", lambda: False)
     assert pace.away({"fast_while_away_minutes": minutes}, lambda: games) is fast
+
+
+@pytest.mark.parametrize("minutes", [-5, "10", None])
+def test_a_setting_that_makes_no_sense_means_slow(monkeypatch, minutes):
+    monkeypatch.setattr(pace, "idle_seconds", lambda: 9999)
+    monkeypatch.setattr(pace, "full_screen", lambda: False)
+    assert pace.away({"fast_while_away_minutes": minutes}, lambda: []) is False
+
+
+def test_a_film_or_a_game_that_no_list_names_means_slow(monkeypatch):
+    monkeypatch.setattr(pace, "idle_seconds", lambda: 9999)
+    monkeypatch.setattr(pace, "full_screen", lambda: True)
+    assert pace.away({"fast_while_away_minutes": 10}, lambda: []) is False
 
 
 def test_a_game_check_that_fails_means_slow(monkeypatch):
@@ -70,7 +84,7 @@ def test_the_brake_reads_its_rates_while_it_runs():
 
 @pytest.mark.skipif(os.name != "nt", reason="asks Windows")
 def test_windows_says_how_long_nobody_touched_the_pc():
-    assert 0 <= pace.idle_seconds() < 60 * 86400
+    assert 0 <= pace.idle_seconds() < 25 * 86400 and pace.full_screen() in (True, False)
 
 
 def test_the_background_run_is_the_one_that_uses_it(monkeypatch, tmp_path):
@@ -140,12 +154,46 @@ def test_the_game_check_asks_windows_only_now_and_then(monkeypatch):
         check()
 
 
-def test_no_answer_about_games_stops_it_as_well(monkeypatch):
-    def broken(names, strict=False):
-        raise hd.GameProbeUnavailable("no answer")
-    monkeypatch.setattr(hd, "running_games", broken)
-    with pytest.raises(hd.DailyDeferred):
-        hd.game_check({"pause_while_running": ["SkyrimVR.exe"]})()
+def test_three_unanswered_questions_about_games_stop_it_and_one_does_not(monkeypatch):
+    clock, answers = [0.0], [None, [], None, None, None]
+
+    def ask(names, strict=False):
+        answer = answers.pop(0)
+        if answer is None:
+            raise hd.GameProbeUnavailable("no answer")
+        return answer
+    monkeypatch.setattr(hd, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    monkeypatch.setattr(hd, "running_games", ask)
+    check = hd.game_check({"pause_while_running": ["SkyrimVR.exe"]})
+    for _ in range(4):
+        check()
+        clock[0] += 11
+    with pytest.raises(hd.DailyDeferred, match="no answer"):
+        check()
+
+
+def test_only_a_slice_of_the_folders_is_handed_out_at_a_time():
+    """The brake holds the main thread only: what the pool was given at once, it does unheld."""
+    given = []
+    pool = SimpleNamespace(map=lambda look, items: given.append(len(items)) or map(look, items))
+    assert list(housekeep_builds._in_slices(pool, str, list(range(600)))) == [str(i) for i in range(600)]
+    assert given == [256, 256, 88]
+
+
+def test_the_measurement_hands_out_slices_too(monkeypatch, tmp_path):
+    for i in range(7):
+        (tmp_path / str(i)).mkdir()
+        (tmp_path / str(i) / "f").write_text("12345")
+    monkeypatch.setattr(housekeep_space, "SLICE", 3)
+    given, real = [], housekeep_space.ThreadPoolExecutor
+
+    class Pool(real):
+        def map(self, look, items, **kwargs):
+            given.append(len(items))
+            return super().map(look, items, **kwargs)
+    monkeypatch.setattr(housekeep_space, "ThreadPoolExecutor", Pool)
+    assert sum(item["bytes"] for item in housekeep_space.measure([tmp_path])) == 35
+    assert max(given) == 3
 
 
 def run_session(monkeypatch, tmp_path, **parts):
@@ -185,6 +233,38 @@ def test_a_game_is_no_failure_until_it_has_been_in_the_way_for_days(monkeypatch,
         assert "Housekeep's {} has not been done for 4 days".format(part) in text
     run_session(monkeypatch, tmp_path)                                       # done once: the count starts again
     assert "4 days" not in run_session(monkeypatch, tmp_path, clean_builds=game, space_note=game)
+
+
+def test_a_game_during_the_measurement_does_not_take_the_warning_away(monkeypatch, tmp_path):
+    def game(cfg):
+        raise hd.DailyDeferred("game or VR runtime running: SkyrimVR.exe")
+    first = run_session(monkeypatch, tmp_path, space_note=lambda cfg: "work folders hold 400 of 250 GiB")
+    assert first.startswith(h.URGENT) and "400 of 250" in first
+    monkeypatch.setattr(hd, "low_space", lambda cfg: "")
+    assert "400 of 250" in run_session(monkeypatch, tmp_path, space_note=game).split("\n")[0], "nothing newer is known"
+    monkeypatch.setattr(hd, "low_space", lambda cfg: "The drive has only 5 GiB free.")
+    assert "only 5 GiB free" in run_session(monkeypatch, tmp_path, space_note=game).split("\n")[0], "asking costs nothing"
+    monkeypatch.setattr(hd, "low_space", lambda cfg: "")
+    assert "TELL THE USER" not in run_session(monkeypatch, tmp_path), "measured, and nothing to say"
+
+
+def test_a_measurement_that_keeps_failing_is_told(monkeypatch, tmp_path):
+    def broken(cfg):
+        raise OSError("disk")
+    monkeypatch.setattr(hd, "low_space", lambda cfg: "")
+    run_session(monkeypatch, tmp_path, space_note=broken)
+    assert "failed 2 times" in run_session(monkeypatch, tmp_path, space_note=broken).split("\n")[0]
+
+
+def test_a_failure_stays_said_on_a_day_with_a_game(monkeypatch, tmp_path):
+    def broken(cfg):
+        raise OSError("disk")
+
+    def game(cfg):
+        raise hd.DailyDeferred("game or VR runtime running: SkyrimVR.exe")
+    for _ in range(2):
+        run_session(monkeypatch, tmp_path, clean_builds=broken)
+    assert "build cleanup has failed 2 times" in run_session(monkeypatch, tmp_path, clean_builds=game).split("\n")[0]
 
 
 def game_runs(monkeypatch, tmp_path):

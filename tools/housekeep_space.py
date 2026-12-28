@@ -50,6 +50,9 @@ def _entries(folder):
     return dirs, size, written
 
 
+SLICE = 256
+
+
 def measure(roots, check=lambda: None) -> list:
     """[{path, bytes, written}]: every folder directly in a root, and a root itself for the files lying loose in it. A root
     inside another one is a root of its own and not counted twice; so is a folder that only collects repositories.
@@ -69,7 +72,9 @@ def measure(roots, check=lambda: None) -> list:
     with ThreadPoolExecutor(8) as pool:                     # waiting for the disk, not computing
         while level:
             following = []
-            for (folder, owner), (dirs, size, written) in pool.map(look, level, chunksize=64):
+            # A slice at a time: the brake counts every thread's disk operations but can only hold the main one.
+            for (folder, owner), (dirs, size, written) in (
+                    done for start in range(0, len(level), SLICE) for done in pool.map(look, level[start:start + SLICE])):
                 mine = found.setdefault(owner or folder, {"path": owner or folder, "bytes": 0, "written": 0.0})
                 mine["bytes"] += size
                 mine["written"] = max(mine["written"], written)
@@ -144,6 +149,12 @@ def remember(folder, record) -> None:
     _write(folder, RECORD_FILE, (records(folder) + [dict(record, items=dict(items))])[-RECORDS:])
 
 
+def _still_failing(part, record) -> str:
+    count = record.get("count", 0) if isinstance(record, dict) else 0
+    return "Housekeep's {} has failed {} times in a row, so nothing is being cleaned there: {}".format(
+        part, count, record.get("reason", "")) if isinstance(count, int) and count > 1 else ""
+
+
 def failed(folder, part, reason, now) -> str:
     """Count a failure of PART; from the second in a row on, the sentence about it."""
     known = _read(folder, FAILURE_FILE, dict)
@@ -151,18 +162,20 @@ def failed(folder, part, reason, now) -> str:
     count = before.get("count", 0) + 1 if isinstance(before.get("count", 0), int) else 1
     known[part] = {"count": count, "since": before.get("since", now), "reason": str(reason)[:300]}
     _write(folder, FAILURE_FILE, known)
-    return "Housekeep's {} has failed {} times in a row, so nothing is being cleaned there: {}".format(
-        part, count, known[part]["reason"]) if count > 1 else ""
+    return _still_failing(part, known[part])
 
 
 def put_off(folder, part, reason, now) -> str:
-    """PART gave way to a game: no failure, until it has not been done for more than three days."""
+    """PART gave way to a game: no failure, until it has not been done for more than three days. What failed before that
+    has still failed, and stays said."""
     known, name = _read(folder, FAILURE_FILE, dict), "put off: " + part
     since = known[name].get("since", now) if isinstance(known.get(name), dict) else now
     known[name] = {"since": since, "reason": str(reason)[:300]}
     _write(folder, FAILURE_FILE, known)
     days = (now - since) / 86400
-    return "Housekeep's {} has not been done for {:.0f} days: {}".format(part, days, known[name]["reason"]) if days > 3 else ""
+    if days > 3:
+        return "Housekeep's {} has not been done for {:.0f} days: {}".format(part, days, known[name]["reason"])
+    return _still_failing(part, known.get(part))
 
 
 def worked(folder, part) -> None:

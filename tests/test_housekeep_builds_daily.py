@@ -2,6 +2,7 @@
 import itertools
 import json
 import os
+import shutil
 import subprocess
 from types import SimpleNamespace
 
@@ -30,7 +31,7 @@ def install(tmp_path, monkeypatch):
             path.write_text(text)
             os.utime(path, (NOW - days * DAY,) * 2)
     hd.f(cfg, "BUILDS").parent.mkdir(parents=True)
-    hd.f(cfg, "BUILDS").with_suffix(".json").write_text(json.dumps({"listed": [str(tmp_path / "projects")]}))
+    hd.f(cfg, "BUILDS").with_suffix(".json").write_text(json.dumps({"listed": [str(tmp_path / "projects")], "by": hd.code_sha256()}))
     return cfg, tmp_path / "projects/old/build/CMakeFiles/a.obj"
 
 
@@ -96,8 +97,53 @@ def test_nothing_is_deleted_while_a_game_runs(install, monkeypatch):
 def test_a_game_that_starts_after_the_list_was_made_stops_the_deleting(install, monkeypatch):
     cfg, old = install
     monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: ["SkyrimVR.exe"] if hd.f(cfg, "BUILDS").exists() else [])
-    assert "SkyrimVR.exe is running" in hd.clean_builds(cfg)
+    with pytest.raises(hd.DailyDeferred, match="SkyrimVR.exe is running"):      # nothing was done: it does not count as done
+        hd.clean_builds(cfg)
     assert old.exists()
+
+
+def test_a_list_made_by_other_housekeep_code_is_made_again_before_anything_goes(install):
+    # The user approves code after seeing its list; a list that older code made says nothing about what this code deletes.
+    cfg, old = install
+    record = hd.f(cfg, "BUILDS").with_suffix(".json")
+    record.write_text(json.dumps({"listed": [str(cfg["root"] / "projects")], "by": "older code"}))
+    assert "next run" in hd.clean_builds(cfg) and old.exists()
+    assert "deleted" in hd.clean_builds(cfg) and not old.exists()
+
+
+def second_old_build(cfg):
+    source = cfg["root"] / "projects/older"
+    shutil.copytree(cfg["root"] / "projects/old", source)
+    cache = source / "build/CMakeCache.txt"
+    cache.write_text(cache.read_text().replace("projects/old", "projects/older"))
+    for path in source.rglob("*"):
+        os.utime(path, (NOW - 12 * DAY,) * 2)
+    return source / "build/CMakeFiles/a.obj"
+
+
+def test_what_was_deleted_before_a_game_started_is_still_told(install, monkeypatch):
+    cfg, old = install
+    other = second_old_build(cfg)
+    gone = lambda: not old.exists() or not other.exists()
+    monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: ["SkyrimVR.exe"] if gone() else [])
+    monkeypatch.setattr(hd, "game_check", lambda cfg: lambda: (_ for _ in ()).throw(hd.DailyDeferred("game: SkyrimVR.exe")) if gone() else None)
+    note = hd.clean_builds(cfg)
+    assert "deleted" in note and "SkyrimVR.exe" in note and old.exists() != other.exists()
+
+
+def test_the_time_for_deleting_starts_after_the_second_look(install, monkeypatch):
+    cfg, old = install
+    clock, looks = [0.0], []
+    monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: clock[0]))
+    real = hd.housekeep_builds.find
+
+    def find(*args):
+        looks.append(1)
+        clock[0] += 3600
+        return real(*args)
+    monkeypatch.setattr(hd.housekeep_builds, "find", find)
+    assert "deleted" in hd.clean_builds(cfg) and not old.exists()
+    assert len(looks) == 2, "one look for the list, one right before deleting, and no third"
 
 
 @pytest.mark.parametrize("named, held", [("old", True), ("projects/old/build", True), ("projects/old/other", False),

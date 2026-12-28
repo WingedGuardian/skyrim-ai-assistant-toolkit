@@ -73,6 +73,13 @@ def _entries(folder):
     return dirs, files
 
 
+def _in_slices(pool, look, level, size=256):
+    """LOOK at each of LEVEL, a slice at a time. The brake counts the disk operations of every thread but can only hold the
+    main one: with everything handed out at once the pool would work through a hundred thousand folders unheld."""
+    for start in range(0, len(level), size):
+        yield from pool.map(look, level[start:start + size])
+
+
 def _vcpkg_filled(folder) -> bool:
     return os.path.isfile(os.path.join(folder, "vcpkg", "status"))
 
@@ -98,7 +105,7 @@ def find(roots, check=lambda: None) -> list:
     level = [(root, root) for key, root in real.items() if not any(_inside(root, other) for other in real.values())]
     with ThreadPoolExecutor(8) as pool:                     # waiting for the disk, not computing
         while level:
-            level = [item for more in pool.map(look, level, chunksize=64) for item in more]
+            level = [item for more in _in_slices(pool, look, level) for item in more]
     return [found[key] for key in sorted(found)]
 
 
@@ -249,7 +256,7 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None) -> dict:
         except OSError as error:
             return {"path": path, "files": [], "folders": [path], "newest": now, "unread": str(error)}
     with ThreadPoolExecutor(4) as pool:
-        builds = list(pool.map(study, places))
+        builds = list(_in_slices(pool, study, places, 8))
     for build in builds:                                    # one text at a time: a Ninja file can be tens of megabytes
         try:
             for text in _config_texts(build["path"]):
@@ -276,7 +283,7 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None) -> dict:
                 why = why or _why_kept(build, cfg, protected, now, live)
             except OSError as error:
                 why = "could not be read ({})".format(error)
-        row = {"path": str(build["path"]), "bytes": sum(f[1] for f in build["files"])}
+        row = {"path": str(build["path"]), "root": str(build.get("root", "")), "bytes": sum(f[1] for f in build["files"])}
         if why:
             out["kept"].append(dict(row, why=why))
         elif build["files"]:
@@ -284,10 +291,11 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None) -> dict:
     return out
 
 
-def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record=lambda row, done: None, check=lambda: None) -> dict:
+def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record=lambda row, done: None, check=lambda: None, gives_way=()) -> dict:
     """Delete what DOC (a plan) names, if a fresh look at each build still agrees -> {files, bytes, left: [(path, why)]}.
     STOP is asked before each build and every CHECK_EVERY files; a reason ends the run there. RECORD(row, [deleted paths])
-    is called as each build is done; DOC says what a run that was killed in the middle of one had in hand."""
+    is called as each build is done; DOC says what a run that was killed in the middle of one had in hand.
+    A GIVES_WAY error of CHECK or PROTECTED while it looks at one ends the run like STOP does."""
     done = {"files": 0, "bytes": 0, "left": []}
     if dict(DEFAULTS, **cfg)["mode"] != "delete":
         done["left"] = [(row["path"], "deleting is not switched on") for row in doc["clean"]]
@@ -296,15 +304,17 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
     live = _installed(settings["installed"])
     old = {row["path"]: {f[0] for f in row["files"]} for row in again["clean"]}
     kept = {row["path"]: row["why"] for row in again["kept"]}
-    roots = dict((str(path), root) for path, root in find(cfg["roots"], check)) if old else {}
+    roots = {row["path"]: Path(row["root"]) for row in again["clean"]}
     for row in doc["clean"]:
         why = stop() or kept.get(row["path"], "" if row["path"] in old else "no longer an old build")
         if not why:                                         # once more, just before: a build may have started meanwhile
             try:
-                build = _study(Path(row["path"]), roots[row["path"]])
+                build = _study(Path(row["path"]), roots[row["path"]], check)
                 why = _why_kept(build, settings, protected, time.time() if now is None else now, live)
             except (OSError, KeyError) as error:
                 why = "could not be read ({})".format(error)
+            except gives_way as error:
+                why = str(error)
         if why:
             done["left"].append((row["path"], why))
             continue

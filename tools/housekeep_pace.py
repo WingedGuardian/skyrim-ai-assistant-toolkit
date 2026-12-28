@@ -26,13 +26,20 @@ def idle_seconds() -> float:
     last = _LastInput(c.sizeof(_LastInput))
     if not c.windll.user32.GetLastInputInfo(c.byref(last)):
         return 0
-    return ((c.windll.kernel32.GetTickCount() - last.tick) & 0xFFFFFFFF) / 1000       # both wrap after 49 days
+    idle = (c.windll.kernel32.GetTickCount() - last.tick) & 0xFFFFFFFF       # both wrap after 49 days
+    return idle / 1000 if idle < 1 << 31 else 0         # a touch in this very moment can lie a tick ahead
+
+
+def full_screen() -> bool:
+    """A film, a presentation or a game that no list names: nobody touches anything, and somebody is there."""
+    state = c.c_int(0)
+    return os.name == "nt" and c.windll.shell32.SHQueryUserNotificationState(c.byref(state)) == 0 and state.value in (2, 3, 4)
 
 
 def away(cfg, games) -> bool:
     """In VR nobody touches mouse or keyboard for hours, so a running game counts as somebody being there."""
     minutes = cfg["fast_while_away_minutes"]
-    if not minutes or idle_seconds() < minutes * 60:
+    if not isinstance(minutes, (int, float)) or minutes <= 0 or idle_seconds() < minutes * 60 or full_screen():
         return False
     try:
         return not games()
@@ -53,7 +60,7 @@ def faster_while_away(cfg, budget, games):
 
     def watch():
         while not over.wait(LOOK_EVERY_S):
-            times = FASTER if away(cfg, running) else 1
+            times = FASTER if away(cfg, running) and not over.is_set() else 1
             budget.BYTE_RATE, budget.OPERATION_RATE = (rate * times for rate in slow)
     watcher = threading.Thread(target=watch, daemon=True)
     watcher.start()
@@ -61,5 +68,5 @@ def faster_while_away(cfg, budget, games):
         yield
     finally:
         over.set()
-        watcher.join()
+        watcher.join(15)                                # it may be waiting for Windows' list of programs
         budget.BYTE_RATE, budget.OPERATION_RATE = slow

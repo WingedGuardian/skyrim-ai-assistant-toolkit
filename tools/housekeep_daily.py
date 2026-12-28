@@ -147,7 +147,8 @@ def running_games(names, *, strict=False):
 def game_check(cfg):
     """A function that raises DailyDeferred once a game runs. It is called at every folder, from several threads, and asks
     Windows at most every ten seconds."""
-    names, lock, state = cfg["pause_while_running"], threading.Lock(), {"next": float("-inf"), "why": ""}
+    names, lock = cfg["pause_while_running"], threading.Lock()
+    state = {"next": float("-inf"), "why": "", "unanswered": 0}
 
     def check():
         with lock:
@@ -155,8 +156,10 @@ def game_check(cfg):
                 try:
                     games = running_games(names, strict=True)
                     state["why"] = "game or VR runtime running: " + ", ".join(games) if games else ""
-                except GameProbeUnavailable as exc:
-                    state["why"] = str(exc)
+                    state["unanswered"] = 0
+                except GameProbeUnavailable as exc:         # one slow answer in an hour is no game
+                    state["unanswered"] += 1
+                    state["why"] = str(exc) if state["unanswered"] >= 3 else ""
                 state["next"] = time.monotonic() + 10
         if state["why"]:
             raise DailyDeferred(state["why"])
@@ -642,12 +645,16 @@ def clean_builds(cfg, dry=False) -> str:
             return "named in the Live state block"
         return guard.why_protected(path)
 
+    limit = {}
+
     def busy():
+        # Its first question comes when the second look is over and the first build is about to go: the time starts here.
+        end = limit.setdefault("end", time.monotonic() + cfg["daily_minutes"] * 60)
         if not housekeep.consent.may(cfg["root"], "builds"):
             return "the user switched cleaning off"
         running = running_games([*cfg["pause_while_running"], *COMPILERS])
-        return "{} is running".format(", ".join(running)) if running else \
-            "the time for today is up" if time.monotonic() > end else ""
+        limit["gave way"] = "{} is running".format(", ".join(running)) if running else ""
+        return limit["gave way"] or ("the time for today is up" if time.monotonic() > end else "")
 
     def size(rows):
         return "{:.1f} GiB".format(sum(row["bytes"] for row in rows) / GIB)
@@ -658,11 +665,12 @@ def clean_builds(cfg, dry=False) -> str:
     doc = housekeep_builds.plan(settings, protected, now, check)
     record_file = f(cfg, "BUILDS").with_suffix(".json")
     try:
-        shown = json.loads(record_file.read_text(encoding="utf-8")).get("listed", [])
+        last = json.loads(record_file.read_text(encoding="utf-8"))
+        shown = last.get("listed", []) if last.get("by") == code_sha256() else []       # another version's list is not this one's
     except (OSError, ValueError, AttributeError):
         shown = []
     allowed = settings["mode"] == "delete" and approved(cfg)
-    act = allowed and not dry and set(settings["roots"]) <= set(shown)      # a folder named since then is listed first
+    act = allowed and not dry and set(settings["roots"]) <= set(shown)      # a folder named since then, or new code, is listed first
     f(cfg, "BUILDS").parent.mkdir(parents=True, exist_ok=True)
     lines = ["# Old builds", "", "Files that CMake and vcpkg make again, of builds that are not among the newest {} of their project, "
              "not used for {:g} hours, and not needed by anything (tools/housekeep_builds.py).".format(
@@ -674,7 +682,7 @@ def clean_builds(cfg, dry=False) -> str:
     lines += ["", "What was deleted, file by file: {}".format(f(cfg, "LOG").name) if act else "Nothing was deleted."]
     atomic_text(f(cfg, "BUILDS"), "\n".join(lines) + "\n")
     if not dry:
-        atomic_text(record_file, json.dumps(dict(doc, listed=settings["roots"])))     # and what a killed run had in hand
+        atomic_text(record_file, json.dumps(dict(doc, listed=settings["roots"], by=code_sha256())))     # and what a killed run had in hand
     if not doc["clean"]:
         return ""
     if not act:
@@ -682,9 +690,10 @@ def clean_builds(cfg, dry=False) -> str:
         return "{} old build(s) would free {}: see {}{}".format(
             len(doc["clean"]), size(doc["clean"]), f(cfg, "BUILDS"),
             ' (only listed, because builds.mode is "report" in .claude/housekeep.json)' if asked_for else
-            " (a folder is new here: the next run deletes them)" if allowed and not dry else "")
-    end = time.monotonic() + cfg["daily_minutes"] * 60      # for deleting: the plan above took its own time
-    done = housekeep_builds.apply(doc, settings, protected, now, stop=busy, record=record, check=check)
+            " (this list is new: the next run deletes them)" if allowed and not dry else "")
+    done = housekeep_builds.apply(doc, settings, protected, now, stop=busy, record=record, check=check, gives_way=DailyDeferred)
+    if not done["files"] and limit.get("gave way"):
+        raise DailyDeferred(limit["gave way"])              # nothing was done, so it does not count as done
     note = "deleted {:.1f} GiB that compilers make again, from old builds (list: {})".format(done["bytes"] / GIB, f(cfg, "LOG"))
     return note + ("; {} left, first: {}: {}".format(len(done["left"]), *done["left"][0]) if done["left"] else "")
 
@@ -739,14 +748,19 @@ def _finished(cfg, path, item) -> str:
     return "" if place["folder"] else "finished; {}{}".format(place["why"], ": " + place["ask"] if place["ask"] else "")
 
 
+def low_space(cfg) -> str:
+    free = shutil.disk_usage(str(cfg["root"])).free
+    return "The drive has only {:.0f} GiB free (said below {:g}: low_space_warn_gib in .claude/housekeep.json).".format(
+        free / GIB, cfg["low_space_warn_gib"]) if free < cfg["low_space_warn_gib"] * GIB else ""
+
+
 def space_note(cfg) -> str:
     """What the user has to hear about disk space, or "". Measures every folder our work writes to and remembers it."""
     given = cfg["builds"].get("roots", []) if isinstance(cfg["builds"], dict) else []
     roots = [housekeep._abs(cfg, p) for p in [*cfg["agent_output"], *cfg["nested_task_roots"], *given, *cfg["watched"]]]
-    items, now = housekeep_space.measure([*roots, Path(tempfile.gettempdir())], game_check(cfg)), time.time()
+    check = game_check(cfg)
+    items, now = housekeep_space.measure([*roots, Path(tempfile.gettempdir())], check), time.time()
     free = shutil.disk_usage(str(cfg["root"])).free
-    low = "The drive has only {:.0f} GiB free (said below {:g}: low_space_warn_gib in .claude/housekeep.json).".format(
-        free / GIB, cfg["low_space_warn_gib"]) if free < cfg["low_space_warn_gib"] * GIB else ""
     housekeep_space.remember(_diag(cfg), {"at": now, "free": free,
                                           "items": {item["path"]: item["bytes"] for item in items}})
     tokens, cwds, guard = housekeep.live_state_tokens(cfg), housekeep.rb_job_cwds(), None
@@ -754,6 +768,7 @@ def space_note(cfg) -> str:
 
     def why(item):
         nonlocal guard
+        check()
         path = Path(item["path"])
         if now - item["written"] < cfg["active_hours"] * 3600:
             return housekeep_space.IN_USE
@@ -765,7 +780,7 @@ def space_note(cfg) -> str:
     over = housekeep_space.over_limit(items, cfg["limit_gib"], why, housekeep_space.accepted(_diag(cfg)))
     if over:
         over += " If the user keeps one as it is: python tools/housekeep.py accept <folder>."
-    return " ".join(filter(None, (low, housekeep_space.fast_loss(housekeep_space.records(_diag(cfg)), cfg["loss_warn_gib"], now), over)))
+    return " ".join(filter(None, (low_space(cfg), housekeep_space.fast_loss(housekeep_space.records(_diag(cfg)), cfg["loss_warn_gib"], now), over)))
 
 
 def accept(cfg, folder) -> str:

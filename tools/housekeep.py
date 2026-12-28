@@ -2711,7 +2711,7 @@ def session(cfg, state: Path) -> int:
     daily_due = daily.due(cfg) == ""
     if not sweep_due and not daily_due:
         return 0
-    notes, urgent, temp_raised = [], [], False
+    notes, urgent, temp_raised, measured = [], [], False, True
     r = {"recycled": 0, "failed": 0}
     res = {"rows": r, "failed": []}
     ret = {"rows": {"recycled": 0, "failed": 0, "waiting: no Recycle Bin here": 0}, "waiting_bytes": 0}
@@ -2771,9 +2771,12 @@ def session(cfg, state: Path) -> int:
             daily.worked(cfg, "look at the work folders")
         except daily.DailyDeferred as e:
             notes.append("work folders not measured ({})".format(e))
-            urgent.append(daily.put_off(cfg, "look at the work folders", e))
+            urgent += [daily.low_space(cfg), daily.put_off(cfg, "look at the work folders", e)]
+            measured = False
         except Exception as e:
             notes.append("work folders not measured ({}: {})".format(type(e).__name__, e))
+            urgent += [daily.low_space(cfg), daily.failed(cfg, "look at the work folders", e)]
+            measured = False
     if res.get("preflight_error"):
         notes.append("temp cleanup skipped; no recycling attempted")
     # Its own flag, not "no note yet": a retired-store failure note must not hide dirs the temp sweep LEFT IN PLACE.
@@ -2822,7 +2825,7 @@ def session(cfg, state: Path) -> int:
     # What needs a person goes first, as an instruction: for two weeks a "FAILED" inside the long line below reached nobody.
     urgent = " ".join(" ".join(text.split()) for text in urgent if text)
     try:                                          # only the daily run measures; a session between two of them repeats it
-        before = "" if daily_due or not cfg["daily_enabled"] else _urgent_line(state.read_text(encoding="utf-8"))[0]
+        before = "" if daily_due and measured or not cfg["daily_enabled"] else _urgent_line(state.read_text(encoding="utf-8"))[0]
     except OSError:
         before = ""
     state.write_text((URGENT + urgent + "\n" if urgent else before) +
