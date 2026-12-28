@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import time
 
@@ -192,7 +193,7 @@ class FakeBin:
         self.bin.mkdir(exist_ok=True)
         self.got = []
 
-    def __call__(self, paths):
+    def __call__(self, paths, *, deadline=None):          # as the real one is called
         out = {}
         for i, p in enumerate(paths):
             self.got.append(p)
@@ -1304,7 +1305,91 @@ def test_a_dir_whose_contents_cannot_be_listed_is_not_removed(tmp_path, monkeypa
     monkeypatch.setattr(hk.os, "scandir", scandir)
     fake = bin_for(tmp_path)
     result = hk.sweep_temp(sweep_cfg(), temp=tmp_path, recycler=fake)
-    assert fake.got == [] and held.exists() and result["rows"]["failed"] == 1
+    assert fake.got == [] and held.exists() and result["rows"]["failed"] == 1 and "denied" in result["failed"][0]
+
+
+def test_a_dir_that_vanishes_during_the_sweep_is_not_reported_as_a_failure(tmp_path, monkeypatch):
+    # A test run removes its own dir while the sweep goes on: nothing was left in place, so nothing is asked of the user.
+    gone, stays = tdir(tmp_path, "skyrim-harness-gone0001"), tdir(tmp_path, "skyrim-harness-stays001")
+    real = hk._newest_shallow
+
+    def newest(p):
+        if p == gone and gone.exists():
+            shutil.rmtree(gone)
+        return real(p)
+
+    monkeypatch.setattr(hk, "_newest_shallow", newest)
+    result = hk.sweep_temp(sweep_cfg(), temp=tmp_path, recycler=bin_for(tmp_path))
+    assert result["rows"]["failed"] == 0 and result["failed"] == [] and result["rows"]["gone meanwhile"] == 1
+    assert result["rows"]["recycled"] == 1 and not stays.exists()
+
+
+@pytest.mark.parametrize("error", [OSError("odd"), RecursionError("a marker of 4,000 brackets"), MemoryError()])
+def test_one_odd_dir_does_not_stop_the_sweep(tmp_path, monkeypatch, error):
+    odd, fine = tdir(tmp_path, "skyrim-harness-aodd0001"), tdir(tmp_path, "skyrim-harness-zfine001")
+    real = hk.certainty.disposable_temp
+
+    def declared(p, toolkit):
+        if p == odd:
+            raise error
+        return real(p, toolkit)
+
+    monkeypatch.setattr(hk.certainty, "disposable_temp", declared)
+    result = hk.sweep_temp(sweep_cfg(), temp=tmp_path, recycler=bin_for(tmp_path))
+    assert odd.exists() and not fine.exists()
+    assert result["rows"]["failed"] == 1 and "aodd0001" in result["failed"][0]
+
+
+@pytest.mark.parametrize("refusals,back", [(2, True), (99, False)])
+def test_the_probe_for_open_files_puts_the_name_back(tmp_path, monkeypatch, refusals, back):
+    # An indexer opens a file between the two renames: the dir must not stay under the probe's name unsaid.
+    held, fine = tdir(tmp_path, "skyrim-harness-aheld001"), tdir(tmp_path, "skyrim-harness-zfine001")
+    real, left = os.rename, [refusals]
+
+    def rename(a, b):
+        if str(b) == str(held) and left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "busy", str(a))
+        return real(a, b)
+
+    monkeypatch.setattr(hk.os, "rename", rename)
+    monkeypatch.setattr(hk.time, "sleep", lambda seconds: None)
+    result = hk.sweep_temp(sweep_cfg(), temp=tmp_path, recycler=bin_for(tmp_path))
+    assert not fine.exists(), "one dir must not cost the others their turn"
+    if back:
+        assert result["rows"]["recycled"] == 2 and not list(tmp_path.glob("*.housekeep-probe"))
+    else:
+        assert result["rows"]["failed"] == 1 and "housekeep-probe" in result["failed"][0]
+
+
+def test_a_file_written_while_the_dir_was_looked_through_keeps_it(tmp_path, monkeypatch):
+    held = tdir(tmp_path, "skyrim-harness-busy0001")
+    real = hk._temp_members
+
+    def members(p):
+        found = real(p)
+        (held / "new.txt").write_text("y", encoding="utf-8")
+        return found
+
+    monkeypatch.setattr(hk, "_temp_members", members)
+    result = hk.sweep_temp(sweep_cfg(), temp=tmp_path, recycler=bin_for(tmp_path))
+    assert held.exists() and result["rows"]["kept: changed recently"] == 1
+
+
+def test_the_sweep_stops_when_its_time_is_up_and_says_what_is_left(tmp_path, monkeypatch):
+    dirs = [tdir(tmp_path, "skyrim-harness-{:08d}".format(i)) for i in range(3)]
+    clock = [0.0]
+    real = hk._temp_members
+    monkeypatch.setattr(hk.time, "monotonic", lambda: clock[0])
+
+    def slow(p):
+        clock[0] += hk.SWEEP_LIMIT_S * 0.6
+        return real(p)
+
+    monkeypatch.setattr(hk, "_temp_members", slow)
+    result = hk.sweep_temp(sweep_cfg(), temp=tmp_path, recycler=bin_for(tmp_path))
+    assert result["rows"]["left for the next run"] >= 1 and sum(result["rows"].values()) == 3
+    assert sum(d.exists() for d in dirs) >= 1 and result["rows"]["failed"] == 0
 
 
 def test_session_writes_a_note_only_when_there_is_something_to_say(tmp_path, monkeypatch):

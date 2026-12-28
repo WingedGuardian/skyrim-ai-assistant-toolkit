@@ -2445,8 +2445,14 @@ def _in_use(p: Path) -> bool:
         os.rename(p, probe)
     except OSError:
         return True
-    os.rename(probe, p)
-    return False
+    for wait in (0.1, 0.5, 2, 5, 0):                # an indexer or a virus scan may open a file between the two renames
+        try:
+            os.rename(probe, p)
+            return False
+        except OSError as exc:
+            error = exc
+            time.sleep(wait)
+    raise OSError("its name could not be put back, it is now {} ({})".format(probe, error))
 
 
 def temp_candidates(cfg, temp: Path):
@@ -2476,8 +2482,12 @@ def temp_candidates(cfg, temp: Path):
             yield Path(e.path), "toolkit temp"
 
 
+SWEEP_LIMIT_S = 10 * 60               # looking through temp folders; the daily run waits behind it
+SWEEP_BIN_S = 5 * 60                  # and then for the Recycle Bin to take what was found
+
+
 def _temp_members(folder: Path) -> list:
-    """Everything below FOLDER, whose own path was checked for links. A link inside, or a part that cannot be listed, is
+    """[(path, is it a folder)] of everything below FOLDER, whose own path was checked for links. A link inside, or a part that cannot be listed, is
     an error: what was not seen is not offered to the bin."""
     out, todo = [], [folder]
     while todo:
@@ -2485,19 +2495,41 @@ def _temp_members(folder: Path) -> list:
             for e in entries:
                 if e.is_symlink() or getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400:
                     raise OSError("link/reparse path: {}".format(e.path))
-                out.append(Path(e.path))
-                if e.is_dir(follow_symlinks=False):
+                folder = e.is_dir(follow_symlinks=False)
+                out.append((Path(e.path), folder))
+                if folder:
                     todo.append(e.path)
     return out
 
 
+def _temp_kept(p: Path, cfg, guard, cutoff) -> str:
+    """Why this temp folder stays, or "" when it may go. Cheapest first: the background brake allows a few hundred disk
+    operations a second, so walking folders that may not go anyway kept this sweep, and the daily run behind it, busy for
+    over an hour (2026-12-27)."""
+    certainty.plain_path(p)
+    if _newest_shallow(p) > cutoff:
+        return "kept: changed recently"
+    if not certainty.disposable_temp(p, cfg["root"]) and certainty.obsolete_reason(p, cfg):
+        return "kept: disposability unverified"
+    members = _temp_members(p)
+    if any(certainty.rolling_protection(f, guard) for f in [p, *(f for f, _ in members)]) \
+            or any(folder and "backup" in f.name.lower() for f, folder in members):
+        return "kept: protected"
+    if _newest_shallow(p) > cutoff:                 # again: looking through it can take minutes
+        return "kept: changed recently"
+    return "kept: in use" if _in_use(p) else ""
+
+
 def sweep_temp(cfg, temp: Path | None = None, now: float | None = None, recycler=None) -> dict:
-    """Recycle every candidate that passes the gates, in one batch. What the bin refuses stays where it is."""
+    """Recycle every candidate that passes the gates, in one batch. What the bin refuses stays where it is, and what the
+    time limit leaves waits for the next run."""
     temp = Path(temp or tempfile.gettempdir())
     now = time.time() if now is None else now
     cutoff = now - cfg["temp_after_hours"] * 3600
+    deadline = time.monotonic() + SWEEP_LIMIT_S
     rows = {"recycled": 0, "kept: changed recently": 0, "kept: in use": 0,
-            "kept: disposability unverified": 0, "kept: protected": 0, "failed": 0}
+            "kept: disposability unverified": 0, "kept: protected": 0, "gone meanwhile": 0,
+            "left for the next run": 0, "failed": 0}
     ready = []
     failed = []
     try:
@@ -2506,30 +2538,24 @@ def sweep_temp(cfg, temp: Path | None = None, now: float | None = None, recycler
     except OSError as exc:
         rows["failed"] = 1
         return {"rows": rows, "failed": [str(exc)], "temp": str(temp), "preflight_error": str(exc)}
-    for p, _why in candidates:
+    for number, (p, _why) in enumerate(candidates):
+        if time.monotonic() >= deadline:
+            rows["left for the next run"] += len(candidates) - number
+            break
         try:
-            # Cheapest first. The background brake allows a few hundred disk operations a second, so walking dirs that
-            # may not go anyway kept this sweep, and the daily run behind it, busy for over an hour (2026-12-27).
-            certainty.plain_path(p)
-            if _newest_shallow(p) > cutoff:
-                rows["kept: changed recently"] += 1
+            kept = _temp_kept(p, cfg, guard, cutoff)
+        except Exception as exc:                    # one odd folder costs the others nothing
+            if isinstance(exc, FileNotFoundError) and not os.path.lexists(p):
+                rows["gone meanwhile"] += 1         # its own run removed it: nothing was left in place
                 continue
-            if not certainty.disposable_temp(p, cfg['root']) and certainty.obsolete_reason(p, cfg):
-                rows['kept: disposability unverified'] += 1
-                continue
-            members = _temp_members(p)
-            if any(certainty.rolling_protection(f, guard) for f in [p, *members]) or any('backup' in f.name.lower() for f in members if f.is_dir()):
-                rows['kept: protected'] += 1
-                continue
-        except (OSError, ValueError) as exc:
-            rows['failed'] += 1
-            failed.append('{} ({})'.format(p, exc))
+            rows["failed"] += 1
+            failed.append("{} ({}: {})".format(p, type(exc).__name__, exc))
             continue
-        if _in_use(p):
-            rows["kept: in use"] += 1
+        if kept:
+            rows[kept] += 1
         else:
             ready.append(p)
-    for p, err in (recycler or recycle)(ready).items():
+    for p, err in _recycle_batch(recycler or recycle, ready, deadline + SWEEP_BIN_S).items():
         if err:
             rows["failed"] += 1
             failed.append("{}  ({})".format(p, err))
@@ -2570,9 +2596,15 @@ def sweep_retired(roots, now: float | None = None, recycler=None) -> dict:
                 settling = _newest_shallow(p) > now - RETIRED_SETTLE_S
             except OSError:
                 continue
+            try:
+                in_use = not settling and _in_use(p)
+            except OSError as exc:
+                rows["failed"] += 1
+                failed.append("{} ({})".format(p, exc))
+                continue
             if settling:
                 rows["kept: changed recently"] += 1
-            elif _in_use(p):
+            elif in_use:
                 rows["kept: in use"] += 1
             else:
                 ready.append(p)
