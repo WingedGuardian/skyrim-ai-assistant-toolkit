@@ -1526,15 +1526,13 @@ def launch_ledger():
 
 def refuse_foreign_claims(owner) -> None:
     """Refuse while a shared slot is held by anyone but `owner`. A configured ledger that is missing or unreadable
-    refuses: it proves nothing. With no ledger configured at all, say that the launch is not coordinated."""
+    refuses: it proves nothing. This PC's own default ledger is made by the first claim: without it nobody holds one."""
     import shared_claims
     try:
         ledger, configured = launch_ledger()
         if not ledger.exists():
             if configured:
                 raise Refused("the configured shared-claims ledger {} does not exist; not launching".format(ledger))
-            print("note: no shared-claims ledger is configured (tools/shared_claims.py); this launch is not "
-                  "coordinated with other sessions", file=sys.stderr)
             return
         value = shared_claims.Ledger(ledger).value
     except (OSError, ValueError) as e:

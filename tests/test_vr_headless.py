@@ -1821,8 +1821,12 @@ def test_the_claims_check_passes_its_own_owner_and_a_free_ledger(tmp_path, monke
     import shared_claims
     monkeypatch.delenv("SHARED_CLAIMS_LEDGER")
     monkeypatch.setattr(shared_claims, "CONF", tmp_path / "no.conf")
-    monkeypatch.setattr(shared_claims, "DEFAULT_LEDGER", tmp_path / "absent.json")
-    mod.refuse_foreign_claims(None)                      # nothing configured: the launch is not coordinated
+    monkeypatch.setattr(shared_claims, "OWN_LEDGER", tmp_path / "absent.json")
+    mod.refuse_foreign_claims(None)                      # nobody on this PC has claimed anything yet
+    shared_claims.claim(shared_claims.SLOTS[1], "x4", "a test", session="s", pid=None)
+    assert shared_claims.machine_ledger().is_file()
+    with pytest.raises(mod.Refused, match="'x4'"):       # nothing configured, and an X4 session's claim still counts
+        mod.refuse_foreign_claims("souls")
 
 
 def test_an_unreadable_claims_ledger_refuses(tmp_path, monkeypatch):

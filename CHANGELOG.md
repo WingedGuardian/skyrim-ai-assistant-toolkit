@@ -5,6 +5,9 @@
 - **The guard reads shell loops.** `for f in Data; do rm -rf "$f"; done` was allowed, although `rm -rf Data` is refused.
   A loop is now judged for each name it spells out, and an unknown name under a protected folder that the command names
   (`rm "Data/$f"`) is refused. Names that only the run knows (`ls | while read f; do rm "$f"; done`) are still not seen.
+- **Skyrim and X4 sessions on one PC wait for each other without any setup.** The launch queue kept a separate list in each
+  toolkit's folder unless a machine setting named a shared one, and no setup wrote that setting. Now there is one list per
+  PC; an existing setting still wins. The X4 toolkit joins with its next release.
 - **A setup guide for OpenCode**, with a check that the guard really blocks: `docs/opencode.md` (#88).
 - **The session ledger starts by itself** (#96). It said nothing while it was empty, so no session ever started one. Now
   every session is told to set its mission and list what was agreed: at the start, and in Claude Code at every prompt
@@ -56,7 +59,7 @@
   turn, are told it is not a queue wait, and are refused after five minutes with the file, its note and its age,
   instead of waiting out their timeout. Other games' launchers and a user's play session in the same queue do not
   get this check. Nothing in the toolkit clears a declared hold. Without the declaration file nothing changes.
-- Shared preservation core pinned to 0aa13b0 (adds the agent mailbox, its MCP server, its registration and waking; the
+- Shared preservation core pinned to fa73196 (adds the agent mailbox, its MCP server, its registration and waking; the
   ledger's reminder; declared files are backed up and restored as a stream).
 
 ## v4.6.0 — 2026-12-23

@@ -56,7 +56,7 @@ A retry needs fresh approval, with one exception, a **safe retry**: rerun an app
 again if the cause or state is unclear or anything material changed.
 
 **Every launch goes through the shared launch queue** (`tools/shared_claims.py`), so two sessions, or a Skyrim and
-an X4 session on one machine, never start a game over each other: `bash tools/vr-headless.sh run --desktop <choice>
+an X4 session on one machine, never start a game over each other (one queue per PC, without any setup): `bash tools/vr-headless.sh run --desktop <choice>
 --owner <your session name> --queue [--approved-at <when the user approved>]` on Skyrim VR, `python
 tools/skyrim-launch.py run --owner <your session name> --queue [--test-file PATH]... [--game-file PATH]...` on SE/AE
 (it starts skse64_loader.exe, or SkyrimSE.exe with `--vanilla`; the game window opens on the user's desktop and may
