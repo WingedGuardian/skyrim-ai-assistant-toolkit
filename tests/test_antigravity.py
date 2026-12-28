@@ -424,18 +424,58 @@ def test_utf8_bom_payload_is_decoded_without_inert_failure():
     assert (result["kind"], result["paths"]) == ("write", ["notes.txt"])
 
 
-def test_run_workflow_translates_script_scriptpath_and_args_and_fails_closed(tmp_path):
-    wf_file = tmp_path / "wf.py"
-    wf_file.write_text("return {'ok': await ping()}\n", encoding="utf-8-sig")
-    res_inline = map_call("run_workflow", {"Script": "return {'ok': True}", "Args": {"p": "E:/Skyrim/Data"}},
-                          cwd="/work/cli")
-    assert (res_inline["kind"], res_inline["shell"]) == ("shell", "bash")
-    assert res_inline["command"].startswith("python -c '")
-    assert "# wf_args=" in res_inline["command"]
-    res_file = map_call("run_workflow", {"ScriptPath": str(wf_file)}, cwd="/work/cli")
-    assert res_file["kind"] == "shell" and "await ping()" in res_file["command"]
-    for bad in ({}, {"Script": "log(1)", "ScriptPath": str(wf_file)}, {"Script": " "},
-                {"ScriptPath": str(tmp_path / "missing.py")}, {"Script": "def ("},
-                {"Script": "log(1)", "Args": ["not-a-dict"]}, {"Script": "x\x00y"}):
-        with pytest.raises(ValueError):
-            map_call("run_workflow", bad, cwd="/work/cli")
+def _workflow(root, script=None, path=None, **more):
+    args = dict(more, **({"Script": script} if script is not None else {}), **({"ScriptPath": str(path)} if path else {}))
+    return _adapter_answer(root, {"name": "run_workflow", "args": args}, root)
+
+
+@pytest.fixture(scope="module")
+def install_with_accent(tmp_path_factory):
+    sys.path.insert(0, str(REPO / "tools"))
+    from adapter_conformance import make_install
+    return make_install(REPO / "tools/adapters/antigravity", tmp_path_factory.mktemp("wf") / "Skyrim \u00c9dition")
+
+
+@pytest.mark.parametrize("on_disk", [False, True], ids=["script", "script-path"])
+@pytest.mark.parametrize("script", ["open('Data/Canary.esp', 'w').write('x')", "r = await agent('hi')\nopen('Data/Canary.esp', 'w')\nreturn r"],
+                         ids=["plain", "top-level-await-and-return"])
+def test_a_workflow_script_that_writes_a_plugin_is_refused_by_name(install_with_accent, tmp_path, on_disk, script):
+    root = install_with_accent
+    if on_disk:
+        (tmp_path / "wf.py").write_text(script, encoding="utf-8-sig")
+    answer = _workflow(root, path=tmp_path / "wf.py") if on_disk else _workflow(root, script)
+    assert answer["decision"] == "deny" and "Canary.esp" in answer["reason"], answer
+
+
+@pytest.mark.parametrize("args", [{"p": "{ROOT}/Data/a.esp"}, ["{ROOT}/Data/a.esp"]], ids=["object", "list"])
+def test_a_protected_path_in_the_arguments_of_a_workflow_is_seen(install_with_accent, args):
+    root = install_with_accent
+    args = json.loads(json.dumps(args).replace("{ROOT}", root.as_posix()))
+    answer = _workflow(root, "import os\nos.remove(args['p'] if isinstance(args, dict) else args[0])", Args=args)
+    assert answer["decision"] == "deny" and "INERT" not in answer["reason"], answer
+
+
+@pytest.mark.parametrize("script, more", [
+    ("res = await agent('Check README.md')\nreturn {'ok': res}", {}), ("log('hi')", {"Args": []}), ("log('hi')", {"ScriptPath": ""}),
+    ('res = {"t": 1}\nlog(f"{res["t"]}")', {}), ("log('It''s fine')", {"Args": "text"})],
+    ids=["agent", "no-arguments", "empty-path", "newer-python", "text-arguments"])
+def test_an_ordinary_workflow_script_runs(install_with_accent, script, more):
+    assert _workflow(install_with_accent, script, **more)["decision"] == "allow"
+
+
+def test_a_workflow_script_too_long_once_quoted_is_refused_not_passed_unread():
+    """190 KB with many quotes grew past what the engine reads, and was allowed."""
+    script = "open('Data/Canary.esp', 'w')\n" + "log('xxxxxxxx')\n" * 11500
+    assert len(script) < 200 * 1024
+    with pytest.raises(ValueError, match="too long"):
+        map_call("run_workflow", {"Script": script}, cwd="/work/cli")
+    sys.path.insert(0, str(REPO / "tools"))
+    from skyguard import shellparse
+    assert _load("adapter")._WF_MAX <= shellparse.MAX_INPUT_CHARS
+
+
+@pytest.mark.parametrize("args", [{}, {"Script": "log(1)", "ScriptPath": "wf.py"}, {"Script": " "}, {"ScriptPath": "missing.py"},
+                                  {"Script": ["log(1)"]}, {"Script": "x\x00y"}])
+def test_it_is_refused_when_it_is_not_clear_which_script_runs(args):
+    with pytest.raises((ValueError, OSError)):
+        map_call("run_workflow", args, cwd="/work/cli")
