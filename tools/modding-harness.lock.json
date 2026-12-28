@@ -1,12 +1,12 @@
 {
   "v": 1,
   "project": "modding-agent-harness",
-  "revision": "aa9537f856fc8ef2c1d02d7b97df5ebbceb936b4",
+  "revision": "0aa13b043ba2579e22cf86f19e9fbfd211ceae08",
   "api_version": 1,
   "files": {
     "tools/modding_harness/LICENSE": "07a5c5e4aac6c4eda67565a716c8f4967dc318abe03098e5dee6a8fa7672d619",
     "tools/modding_harness/__init__.py": "a8fde02ae542cf24e1e7652e171e0744e1009fb9e5ebe55486dec866456f1cf3",
-    "tools/modding_harness/agent_mailbox.mjs": "e995fa47af2e68c063cc873888daf6d4035e3f74db3f0eeaa8af7a405b43ab29",
+    "tools/modding_harness/agent_mailbox.mjs": "91fb43ed0777e63e8fdff811bb2c66b8d8e4c50cabb5f7e2ccc546d7e033f0f2",
     "tools/modding_harness/approval.py": "257f5ba1acbc1b6731b676d6c8dcc310c6e8ee8769df38b0eff896956d5d1334",
     "tools/modding_harness/charter.py": "f7e408ee611b92e8b2487c19e95956ff23aa1e8d459cdad40a3fb4b9142e4bcd",
     "tools/modding_harness/codex_sessions.py": "c6a98ed6bf883efe152f16b9f0419c48ca176bbcca0bf79ae20ea10b214d323c",
@@ -26,7 +26,7 @@
     "tools/modding_harness/ledger.py": "bdb8ddb6b007342964987bc04965682e97add37e13cc5d54e60d5f0f6f1b442e",
     "tools/modding_harness/locking.py": "42c8d3322567e6225cf74429aeb0b8b5361edf92986f3e488a8fb2433f9e476a",
     "tools/modding_harness/mailbox.py": "5c615e2257179e2f62aba6f2e154814fb6abc37363009582899fa9c2291c2fd9",
-    "tools/modding_harness/mcp_registration.py": "1d6a0f6d5592f9043ce796d7b71aad5be409a9e53b6762a72cda7d9f5c23f3eb",
+    "tools/modding_harness/mcp_registration.py": "045b6cc8457995a56a78896655a38bec25e16332407b28cf649a496332077088",
     "tools/modding_harness/mcp_stdio.py": "886fbbdda1aa01545651a0cb10484dcce9b91858815deb2aa2f9d126de200df7",
     "tools/modding_harness/opencode_plugin.mjs": "f673fd8d0d46692d9fc5929768daa4b4d4f58b8b837f5824bd0ec6bab20ee22e",
     "tools/modding_harness/opencode_sessions.py": "96d4d11dd94435118dc6eea59256c5cda88aaf9ca415eb46e0486f677be3dcd3",
