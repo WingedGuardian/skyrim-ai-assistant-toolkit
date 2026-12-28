@@ -2,6 +2,7 @@
 that nobody had written to for a week stayed because agents had searched the folders)."""
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -37,13 +38,34 @@ def test_the_last_use_is_the_last_read_outside_a_search():
 @pytest.mark.parametrize("text, named", [
     (r'python "C:\Game\out\tool\run.py"', True), ("c:/game//out/tool", True), ("cd /d c:\\game & python out\\tool\\run.py", True),
     ("C:/Game/out/tool-2/run.py", False), ("C:/Game/out/tool.old", False), ("C:/Game/without/tool/run.py", False),
-    ("C:/Game/out/my&amp;tool", False), ("tool", False)])
+    ("C:/Game/out/my&amp;tool", False), ("tool", False), ("C:/Gäme/out/tool/run.py", True)])
 def test_a_command_names_a_folder(text, named):
     assert reads.names(reads.plain(text), Path("C:/Game/out/tool")) is named
 
 
 def test_an_escaped_name_in_a_scheduled_task_is_found():
     assert reads.names(reads.plain("<Arguments>C:\\Game\\out\\this &amp; that\\run.py"), Path("C:/Game/out/this & that"))
+
+
+@pytest.mark.parametrize("text", [r"bash C:/Game/out/my\ tool/run.sh", r"C:\Game\out\my tool"])
+def test_a_name_with_a_space_is_found_as_a_shell_writes_it(text):
+    assert reads.names(reads.plain(text), Path("C:/Game/out/my tool"))
+
+
+def test_a_folder_configured_with_dots_is_found_under_its_real_name(tmp_path):
+    asked = reads.Users(tmp_path, [tmp_path / "game/../out/lib"], [build(tmp_path, "project/build", tmp_path / "out/lib/x.lib")],
+                        lambda path: [(path / "CMakeCache.txt").read_text()])
+    assert asked.building(tmp_path / "game/../out/lib")
+
+
+def test_preparing_a_large_text_takes_little_more_memory_than_the_text():
+    import tracemalloc
+    text = "c:/a/b/c/d/e " * 100_000                         # a slash every other letter took fifteen times its size
+    tracemalloc.start()
+    reads.plain(text)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 5 * len(text)
 
 
 def users(tmp_path, builds, monkeypatch=None, texts=lambda build: [(build / "CMakeCache.txt").read_text()]):
@@ -97,6 +119,7 @@ def test_what_cannot_be_asked_about_programs_keeps_everything(tmp_path, monkeypa
     monkeypatch.setattr(reads, "_output", lambda *command: "nothing")
     assert users(tmp_path, []).running(tmp_path / "out/lib") == ""
     assert users(tmp_path, []).running(tmp_path / "out/\u017c") != "", "a name that may be spelled otherwise there"
+    assert users(tmp_path, []).running(tmp_path / "\u017c/out/lib") == "", "its last two names are enough to look for"
 
 
 @pytest.mark.parametrize("place", [".claude/settings.json", ".codex/config.toml"])
@@ -111,6 +134,18 @@ def test_a_hook_in_an_agents_settings_keeps_the_folder_it_runs_from(tmp_path, mo
 def test_this_computers_tasks_and_programs_can_be_asked():
     texts = dict(reads.system_texts(Path("C:/nowhere"), home=Path("C:/nowhere")))
     assert "<task" in texts["a scheduled task"] and reads.names(texts["a running program"], sys.executable)
+
+
+@windows_only
+def test_a_running_programs_long_command_line_is_read_whole(tmp_path):
+    folder = tmp_path / "out/lib"
+    command = [sys.executable, "-c", "import time; time.sleep(60)", *["x" * 60] * 8, str(folder / "server.py")]
+    child = subprocess.Popen(command, creationflags=0x08000000)
+    try:
+        assert reads.names(dict(reads.system_texts(Path("C:/nowhere"), home=Path("C:/nowhere")))["a running program"], folder)
+    finally:
+        child.kill()
+        child.wait()
 
 
 @pytest.fixture
@@ -140,10 +175,11 @@ def work(tmp_path, monkeypatch):
     return cfg, said
 
 
-def looked(cfg, builds):
+def looked(cfg, builds, days_ago=0, roots=None):
     hd._diag(cfg).mkdir(parents=True, exist_ok=True)
     hd.housekeep_space._write(hd._diag(cfg), hd.housekeep_space.LOOK_FILE,
-                              dict(roots=[], tops=[], items=[], began=time.time(), vcpkg=[], cmake=builds))
+                              dict(roots=hd.housekeep_space._root_keys(hd.watched(cfg)) if roots is None else roots, tops=[],
+                                   items=[], began=time.time() - days_ago * 86400, vcpkg=[], cmake=builds))
 
 
 def archived(cfg):
@@ -179,6 +215,45 @@ def test_a_folder_a_scheduled_task_or_a_program_names_stays(work, who):
 
 
 @windows_only
+def test_a_folder_with_a_build_of_its_own_is_not_kept_by_housekeeps_own_look_into_it(work):
+    inside = build(work[0]["root"], "out/c/build", "somewhere")
+    old = time.time() - 40 * 86400
+    for path in (Path(inside) / "CMakeCache.txt", Path(inside), Path(inside).parent):
+        os.utime(path, (old, old))
+    looked(work[0], [inside])
+    assert sorted(archived(work[0])) == list(NAMES)
+
+
+@windows_only
+@pytest.mark.parametrize("age, goes", [(0, False), (3, True)], ids=["read lately", "not read for long"])
+def test_what_a_build_elsewhere_names_goes_once_nobody_has_read_it_for_long(work, tmp_path, age, goes):
+    looked(work[0], [build(tmp_path, "project/build", work[0]["root"] / "out/c/lib.lib")])
+    path = work[0]["root"] / "out/c/data.txt"
+    if age:
+        os.utime(path, (time.time() - age * 86400, path.stat().st_mtime))
+    assert ("c" in archived(work[0])) is goes
+
+
+@windows_only
+@pytest.mark.parametrize("look", [dict(days_ago=4), dict(roots=[])], ids=["old", "of other folders"])
+def test_an_old_search_for_builds_or_one_of_other_folders_does_not_count(work, look):
+    looked(work[0], [], **look)
+    assert archived(work[0]) == {}
+
+
+@windows_only
+def test_a_read_between_the_first_look_and_the_plan_keeps_the_folder(work, monkeypatch):
+    real, path = h.archive_facts, work[0]["root"] / "out/c/tool.py"
+
+    def read_first(folder, *more):
+        if folder.name == "c":
+            os.utime(path, (time.time(), path.stat().st_mtime))
+        return real(folder, *more)
+    monkeypatch.setattr(h, "archive_facts", read_first)
+    assert sorted(archived(work[0])) == list(NAMES.replace("c", ""))
+
+
+@windows_only
 @pytest.mark.parametrize("missing", ["look", "answer"])
 def test_without_a_finished_search_for_builds_or_an_answer_from_windows_every_read_counts(work, monkeypatch, missing):
     if missing == "look":
@@ -208,6 +283,14 @@ def test_archiving_lets_only_the_search_pass_that_the_plan_knew(work, change, an
         said["schtasks"] = str(path)
     why = h.check(action, cfg, h.Guard(cfg), time.time())
     assert answer in why if answer else why == ""
+
+
+@windows_only
+@pytest.mark.parametrize("value", [9e99, "yes", None, -1])
+def test_a_plan_with_an_impossible_last_read_is_refused(work, value):
+    cfg, _ = work
+    action = dict(archived(cfg)["c"], searched=value)
+    assert "makes no sense" in h.check(action, cfg, h.Guard(cfg), time.time())
 
 
 @windows_only

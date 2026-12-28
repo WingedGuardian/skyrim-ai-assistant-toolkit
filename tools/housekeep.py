@@ -133,7 +133,7 @@ DEFAULTS = {
     "archive_roots": {},              # {folder: idle_days}: its child folders are archived once done
     "archive_after_days": 14,         # agent_output task folders: done and idle this long
     "min_idle_days": 7,               # no WRITE for this long; sooner only via .housekeep-closed
-    "read_veto_hours": 48,            # any READ this recent blocks archiving (a build linking, a session reading)
+    "read_veto_hours": 48,            # a READ this recent blocks archiving, a search through all folders aside (housekeep_reads.py)
     "builds": {},                     # old compiler output: housekeep_builds.py and docs/RETENTION.md
     "watched": [],                    # more folders our work writes to, for the size limit below
     "limit_gib": 0,                   # all of them together (agent_output, builds.roots, temp, watched): soft, 0 = none
@@ -743,8 +743,7 @@ def _run_from(users, folder) -> str:
 def _folder_users(cfg, folders):
     """Who may be using one of FOLDERS without writing there: housekeep_reads.Users, with the builds the last walk found."""
     daily = _daily_module()
-    seen = daily.housekeep_space.last_look(daily._diag(cfg))
-    return housekeep_reads.Users(cfg["root"], folders, seen and seen["cmake"], daily.housekeep_builds._config_texts,
+    return housekeep_reads.Users(cfg["root"], folders, daily.known_builds(cfg), daily.housekeep_builds._config_texts,
                                  planning_checkpoint)
 
 
@@ -2147,7 +2146,10 @@ def check(action, cfg, guard: Guard, now: float, memo: _Memo | None = None) -> s
         if list(fingerprint(p)) != list(action["fingerprint"]):
             return "folder changed since the plan"
         wrote, read = activity(p)
-        if read > max(now - cfg["read_veto_hours"] * 3600, action.get("searched", 0)):
+        searched = action.get("searched", 0)
+        if not isinstance(searched, (int, float)) or not 0 <= searched <= now:
+            return "the plan's last read makes no sense"
+        if read > max(now - cfg["read_veto_hours"] * 3600, searched):
             return "something read here since the plan"
         if (now - wrote) / DAY < cfg["min_idle_days"] and not (p/CLOSED_MARK).is_file():
             return "something wrote here since the plan"

@@ -47,6 +47,16 @@ NO_WINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}
 REPARSE_POINT = 0x400
 
 
+def open_to_read(path):
+    """Housekeep puts one here that leaves no trace: its own look must not make a folder seem in use."""
+    return open(path, "rb")
+
+
+def _text(path) -> str:
+    with open_to_read(path) as stream:
+        return stream.read().decode("utf-8", "replace")
+
+
 def _key(path) -> str:
     return os.path.normcase(os.path.normpath(str(path)))
 
@@ -159,7 +169,7 @@ def _linked_on_purpose(path, info) -> bool:
 
 def _study(build, root, check=lambda: None) -> dict:
     """What the rules ask of one build. Raises OSError when any of it cannot be read."""
-    cache = (build / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
+    cache = _text(build / "CMakeCache.txt")
     source, name = _cached(cache, "CMAKE_HOME_DIRECTORY"), _cached(cache, "CMAKE_PROJECT_NAME")
     out = {"path": build, "root": root, "newest": 0.0, "read": 0.0, "products": [], "files": [], "pinned": False,
            "folders": [build], "source": source, "packages": None}
@@ -215,13 +225,13 @@ def _config_texts(build):
     """The text of the build's own CMake and Ninja files, as paths are compared: small letters, forward slashes."""
     for path in [build / "CMakeCache.txt", build / "build.ninja", *(build / "CMakeFiles").glob("impl-*.ninja")]:
         if path.is_file():
-            yield path.read_text(encoding="utf-8", errors="replace").replace("$:", ":").replace("$ ", " ") \
+            yield _text(path).replace("$:", ":").replace("$ ", " ") \
                 .replace("\\", "/").lower()
 
 
 def _sha(path) -> str:
     digest = hashlib.sha256()
-    with open(path, "rb") as stream:
+    with open_to_read(path) as stream:
         for block in iter(lambda: stream.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()

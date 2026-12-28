@@ -44,6 +44,7 @@ _space_spec.loader.exec_module(housekeep_space)
 _builds_spec = importlib.util.spec_from_file_location("housekeep_builds", Path(__file__).with_name("housekeep_builds.py"))
 housekeep_builds = importlib.util.module_from_spec(_builds_spec)
 _builds_spec.loader.exec_module(housekeep_builds)
+housekeep_builds.open_to_read = lambda path: housekeep._archive_module().open_unrecorded(path)
 
 # Every file lives under the CONFIG's root, never this module's: a test with its own config can never touch -- or
 # trigger a run against -- the real install's state. last-plan.json is overwritten each run, never a series.
@@ -777,6 +778,9 @@ def _finished(cfg, path, item) -> str:
     return "" if place["folder"] else "finished; {}{}".format(place["why"], ": " + place["ask"] if place["ask"] else "")
 
 
+BUILDS_GOOD_FOR = 3 * 86400     # a walk takes its share of a day or two; an older one may miss a build that uses a folder
+
+
 def low_space(cfg) -> str:
     free = shutil.disk_usage(str(cfg["root"])).free
     return "The drive has only {:.0f} GiB free (said below {:g}: low_space_warn_gib in .claude/housekeep.json).".format(
@@ -797,14 +801,28 @@ def look_overdue(cfg) -> str:
            "sizes and old builds is out of date. If this stays, raise look_minutes in .claude/housekeep.json.".format(days) if days > 10 else ""
 
 
+def watched(cfg) -> list:
+    """Every folder our work writes to."""
+    given = cfg["builds"].get("roots", []) if isinstance(cfg["builds"], dict) else []
+    roots = [housekeep._abs(cfg, p) for p in [*cfg["agent_output"], *cfg["nested_task_roots"], *given, *cfg["watched"]]]
+    return [*roots, Path(tempfile.gettempdir())]
+
+
+def known_builds(cfg):
+    """The folders with a CMakeCache.txt, or None when the last finished walk is too old or did not cover all folders."""
+    seen = housekeep_space.last_look(_diag(cfg))
+    if seen is None or not 0 <= time.time() - seen["began"] < BUILDS_GOOD_FOR or \
+            not set(housekeep_space._root_keys(watched(cfg))) <= set(seen["roots"]):
+        return None
+    return seen["cmake"]
+
+
 def look(cfg) -> str:
     """Go on with the walk over every folder our work writes to, for `look_minutes` at most; clean_builds() and space_note()
     use the last one that was finished -> a line for the session while there is none."""
-    given = cfg["builds"].get("roots", []) if isinstance(cfg["builds"], dict) else []
-    roots = [housekeep._abs(cfg, p) for p in [*cfg["agent_output"], *cfg["nested_task_roots"], *given, *cfg["watched"]]]
     low_priority()
     end = time.monotonic() + _look_minutes(cfg) * 60
-    done = housekeep_space.look(_diag(cfg), [*roots, Path(tempfile.gettempdir())], time.time(),
+    done = housekeep_space.look(_diag(cfg), watched(cfg), time.time(),
                                 lambda: time.monotonic() > end, game_check(cfg))
     return "" if done or housekeep_space.last_look(_diag(cfg)) else \
         "the first look at the work folders goes on with the next daily run ({:,} folders so far)".format(

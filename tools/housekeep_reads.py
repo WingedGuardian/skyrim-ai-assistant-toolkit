@@ -9,6 +9,9 @@ A search is told apart by its width: it reads in many folders within minutes. Su
 may hide, an earlier read by a build or a program, is asked for directly: a folder stays when another build's files name it,
 or a scheduled task, a running program or an agent's settings do. Whatever cannot be asked keeps the folder.
 
+Not seen: a build made since the last walk through the work folders that used the folder before a search did; a program
+started with a relative path from inside the folder; one whose command line Windows does not show.
+
 Only for a whole folder that goes to an archive, from which it can be put back. Rules that delete single files count every read.
 """
 from __future__ import annotations
@@ -51,16 +54,23 @@ def last_use(windows, searched, read) -> float:
 
 
 def plain(text) -> str:
-    """TEXT as paths in it are compared: small letters, single forward slashes, no XML escapes."""
-    return re.sub(r"/+", "/", html.unescape(text).replace("\\", "/")).lower()
+    """TEXT as paths in it are compared: small letters, single forward slashes, no XML escapes and no `\\ ` for a space."""
+    return re.sub(r"//+", "/", html.unescape(text).replace("\\ ", " ").replace("\\", "/")).lower()
+
+
+def spellings(folder) -> set:
+    """FOLDER as a text may name it: the path as it is configured, and where it really is."""
+    return {plain(path).rstrip("/") for path in (os.path.abspath(folder), os.path.realpath(folder))}
 
 
 def names(text, folder) -> bool:
     """TEXT (see plain) names FOLDER or something in it, in full or by its last two names, and not a neighbour that only
     starts the same."""
-    path = plain(str(folder)).rstrip("/")
-    short = "/".join(path.split("/")[-2:])
-    return re.search(r"(?:{}|(?<![\w.-]){})(?![\w.-])".format(re.escape(path), re.escape(short)), text) is not None
+    for path in spellings(folder):
+        short = "/".join(path.split("/")[-2:])
+        if short in text and re.search(r"(?:{}|(?<![\w.-]){})(?![\w.-])".format(re.escape(path), re.escape(short)), text):
+            return True
+    return False
 
 
 def _output(*command) -> str:
@@ -78,7 +88,8 @@ def system_texts(root, home=None) -> list:
         texts = [("a scheduled task", _output("schtasks", "/Query", "/XML", "ONE")),
                  ("a running program", _output("powershell", "-NoProfile", "-NonInteractive", "-Command",
                                               "[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
-                                              "(Get-CimInstance Win32_Process).CommandLine"))]
+                                              # not as output, which a console may cut into lines
+                                              "[Console]::Out.Write(((Get-CimInstance Win32_Process).CommandLine -join [char]10))"))]
     except subprocess.SubprocessError as error:
         raise OSError("what runs on this computer could not be asked ({})".format(type(error).__name__)) from error
     for base in (Path(root), Path(home or Path.home())):
@@ -108,21 +119,21 @@ def named_in(text, folders) -> set:
 
 class Users:
     """Who names one of FOLDERS. Each source is asked once, on the first question, and the answer kept: make a new one for
-    each plan and each cleanup."""
+    each plan, and for each folder that is about to go."""
 
     def __init__(self, root, folders, builds, config_texts, check=lambda: None):
         """BUILDS: the folders with a CMakeCache.txt that the last walk found, or None when none was finished yet.
         CONFIG_TEXTS(build) gives the texts that name what it uses, and raises OSError when they cannot be read."""
         self.root, self.builds, self.config_texts, self.check = root, builds, config_texts, check
         self.folders = {}
-        for folder in folders:
-            parent, _, child = plain(str(folder)).rstrip("/").rpartition("/")
+        for path in {path for folder in folders for path in spellings(folder)}:
+            parent, _, child = path.rpartition("/")
             self.folders.setdefault(parent, set()).add(child)
         self._system = self._built = None
 
     def running(self, folder) -> str:
         """Who can run something from FOLDER, or "". What cannot be asked is a reason of its own."""
-        if not str(folder).isascii():
+        if not "".join(Path(folder).parts[-2:]).isascii():
             return "something (its name cannot be looked for in scheduled tasks and programs)"
         if self._system is None:
             try:
@@ -139,13 +150,13 @@ class Users:
             self._built = {}
             for build in self.builds:
                 self.check()
-                own = plain(str(build)) + "/"
+                own = tuple(path + "/" for path in spellings(build))
                 try:
                     for text in self.config_texts(Path(build)):
                         for name in named_in(plain(text), self.folders):
-                            if not own.startswith(name + "/"):
+                            if not any(path.startswith(name + "/") for path in own):
                                 self._built.setdefault(name, "the build {}".format(build))
                 except OSError as error:
                     if os.path.lexists(build):              # whom it uses is not known: then it may be anything
                         self._built[""] = "a build that could not be read ({}: {})".format(build, error)
-        return self._built.get("") or self._built.get(plain(str(folder)).rstrip("/"), "")
+        return self._built.get("") or next((self._built[path] for path in spellings(folder) if path in self._built), "")
