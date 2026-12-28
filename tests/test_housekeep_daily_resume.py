@@ -680,7 +680,7 @@ def test_a_folder_that_stays_is_not_walked_a_second_time_and_its_size_counts(fol
     new = cfg["root"] / "out/d/deep/data.txt"
     os.utime(new, (new.stat().st_atime, time.time() - 5 * 86400))              # idle, and not long enough
     exact, real = [], h.archive_facts
-    monkeypatch.setattr(h, "archive_facts", lambda folder: exact.append(folder.name) or real(folder))
+    monkeypatch.setattr(h, "archive_facts", lambda folder, *more: exact.append(folder.name) or real(folder, *more))
     hd.run(cfg)
     assert sorted(exact) == ["a", "b", "c"] == sorted(planned(cfg)) and sorted(walked) == ["a", "b", "c", "d"]
     total = json.loads(hd.f(cfg, "PLAN").read_text(encoding="utf-8"))["agent_total"]
@@ -777,7 +777,7 @@ def test_what_is_planned_already_does_not_count_when_a_later_folder_turns_out_la
     gib = 1024 ** 3
     monkeypatch.setattr(h, "_scan_task", lambda folder: dict(real(folder), bytes=(1 if folder.name == "b" else sizes[folder.name]) * gib))
 
-    def exact_sizes(folder):
+    def exact_sizes(folder, *_windows):
         fingerprint, wrote, read = exact(folder)
         return [fingerprint[0], sizes[folder.name] * gib, fingerprint[2]], wrote, now if folder.name == "b" else read       # b is in use
     monkeypatch.setattr(h, "archive_facts", exact_sizes)
@@ -789,7 +789,7 @@ def test_what_is_planned_already_does_not_count_when_a_later_folder_turns_out_la
 def test_a_folder_that_cannot_be_read_again_is_counted_once(folders, monkeypatch):
     cfg, _ = folders
     real = h.archive_facts
-    monkeypatch.setattr(h, "archive_facts", lambda folder: (_ for _ in ()).throw(OSError("closed")) if folder.name == "b" else real(folder))
+    monkeypatch.setattr(h, "archive_facts", lambda folder, *more: (_ for _ in ()).throw(OSError("closed")) if folder.name == "b" else real(folder, *more))
     hd.run(cfg)
     text = hd.f(cfg, "PLAN").read_text(encoding="utf-8")
     found = json.loads(text)["coverage"]["archive_inventory"]

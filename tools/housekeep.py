@@ -68,6 +68,9 @@ _BACKUP_SPEC.loader.exec_module(certainty)
 _DESTINATION_SPEC = importlib.util.spec_from_file_location('housekeep_destination', Path(__file__).with_name('housekeep_destination.py'))
 destination = importlib.util.module_from_spec(_DESTINATION_SPEC)
 _DESTINATION_SPEC.loader.exec_module(destination)
+_READS_SPEC = importlib.util.spec_from_file_location('housekeep_reads', Path(__file__).with_name('housekeep_reads.py'))
+housekeep_reads = importlib.util.module_from_spec(_READS_SPEC)
+_READS_SPEC.loader.exec_module(housekeep_reads)
 _CONSENT_FILE = Path(__file__).with_name('housekeep_consent.py')
 _PACE_SPEC = importlib.util.spec_from_file_location('housekeep_pace', Path(__file__).with_name('housekeep_pace.py'))
 housekeep_pace = importlib.util.module_from_spec(_PACE_SPEC)
@@ -285,8 +288,10 @@ def _daily_task_facts(folder: Path) -> dict:
 
 
 def _scan_task(folder: Path) -> dict:
-    """{files, bytes, wrote, read, latest, at} from Windows directory-entry metadata; LATEST counts folders as well."""
+    """{files, bytes, wrote, read, latest, at, windows} from Windows directory-entry metadata; LATEST counts folders as well,
+    and WINDOWS says when the files were last read (housekeep_reads.window)."""
     count = size = 0
+    windows = set()
     wrote = read = latest = 0.0
     at = time.time()
     pending = [folder]
@@ -308,7 +313,10 @@ def _scan_task(folder: Path) -> dict:
                 else:
                     count, size = count + 1, size + info.st_size
                     wrote, read = max(wrote, info.st_mtime), max(read, info.st_atime)
-    return {"files": count, "bytes": size, "wrote": wrote, "read": read, "latest": max(latest, wrote, read), "at": at}
+                    if info.st_atime > at - housekeep_reads.KEPT_S:
+                        windows.add(housekeep_reads.window(info.st_atime))
+    return {"files": count, "bytes": size, "wrote": wrote, "read": read, "latest": max(latest, wrote, read), "at": at,
+            "windows": sorted(windows)}
 
 
 _READS_RECORDED = {}
@@ -713,8 +721,8 @@ def is_done(task: Path, idle_days: float, tokens: set, cwds: list, guard) -> str
     return ""
 
 
-def archive_facts(folder):
-    """One bounded-memory metadata pass for fingerprint and write/read activity."""
+def archive_facts(folder, windows=None):
+    """One bounded-memory metadata pass for fingerprint and write/read activity. WINDOWS, a set, gets when files were read."""
     n = size = 0
     wrote = read = 0.0
     for p in walk_files(folder):
@@ -722,7 +730,22 @@ def archive_facts(folder):
         n += 1
         size += st.st_size
         wrote, read = max(wrote, st.st_mtime), max(read, st.st_atime)
+        if windows is not None:
+            windows.add(housekeep_reads.window(st.st_atime))
     return [n, size, round(wrote, 3)], wrote, read
+
+
+def _run_from(users, folder) -> str:
+    who = users.running(folder)
+    return who and "{} names it".format(who)
+
+
+def _folder_users(cfg, folders):
+    """Who may be using one of FOLDERS without writing there: housekeep_reads.Users, with the builds the last walk found."""
+    daily = _daily_module()
+    seen = daily.housekeep_space.last_look(daily._diag(cfg))
+    return housekeep_reads.Users(cfg["root"], folders, seen and seen["cmake"], daily.housekeep_builds._config_texts,
+                                 planning_checkpoint)
 
 
 def _archive_named(cfg) -> bool:
@@ -792,13 +815,31 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
             rows[row] = rows.get(row, 0) + n
 
     hinted = os.name == "nt" and daily_planning.get() is not None
+    recent = now - cfg["read_veto_hours"] * 3600
+    users, searched = None, set()
+    if hinted and cfg["read_veto_hours"] * 3600 <= housekeep_reads.KEPT_S:      # else a read could be older than is remembered
+        users, seen = _folder_users(cfg, [t for t, _, _ in cands]), []
+        for t, _, _ in cands:
+            try:
+                seen.append(_daily_task_facts(t)["windows"])
+            except OSError:
+                continue                                    # the loop below asks again and says why
+        searched = housekeep_reads.searches(seen)
+
+    def used(folder, windows, read):
+        """When FOLDER was last read, searches through all folders aside when nobody else can have read it meanwhile."""
+        if read <= recent or users is None or users.building(folder):
+            return read
+        return housekeep_reads.last_use(windows, searched, read)
     for t, days, from_root in cands:
         planning_checkpoint()
         try:
             if hinted:
                 facts = _daily_task_facts(t)
+                windows = facts["windows"]
                 fp, wrote, read = [facts["files"], facts["bytes"], round(facts["wrote"], 3)], facts["wrote"], facts["read"]
             else:
+                windows = set()
                 fp, wrote, read = archive_facts(t)
         except OSError as exc:
             inventory["candidates_held"] += 1
@@ -810,7 +851,7 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
             keep("kept: already archived", fp[1], from_root)
             continue
         idle = (now - wrote) / DAY if wrote else 0.0           # idleness: writes
-        if read > now - cfg["read_veto_hours"] * 3600:         # but anything reading here right now blocks it
+        if used(t, windows, read) > recent:                     # but anybody reading here right now blocks it
             keep("kept: archive folder read within read_veto_hours", fp[1], from_root)
             continue
         closed = (t / CLOSED_MARK).exists()
@@ -832,14 +873,15 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
         if not due():
             keep("kept: archive folder not due yet", fp[1], from_root)
             continue
-        why = is_done(t, idle, tokens, cwds, guard)
+        why = is_done(t, idle, tokens, cwds, guard) or (_run_from(users, t) if users else "")
         if why:
             keep("kept: archive folder not done ({})".format(why), fp[1], from_root)
             continue
         if hinted:                                              # the facts can be hours old, and apply compares exactly
             size = fp[1]
             try:
-                fp, wrote, read = archive_facts(t)
+                windows = set()
+                fp, wrote, read = archive_facts(t, windows)
             except OSError as exc:
                 inventory["candidates_held"] += 1
                 inventory["candidates_inspected"] -= 1
@@ -847,7 +889,7 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
                 continue
             total, idle = total + fp[1] - size, (now - wrote) / DAY
             over = cfg["budget_gib"] and total > cfg["budget_gib"] * GIB
-            if not due() or read > now - cfg["read_veto_hours"] * 3600:
+            if not due() or used(t, windows, read) > recent:
                 keep("kept: archive folder used while the plan was made", fp[1], from_root)
                 continue
         place = archive_place(cfg, t, fp[1])
@@ -859,6 +901,8 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
         action = {"class": "archive", "path": str(t), "bytes": fp[1], "fingerprint": list(fp),
                   "nas": str(Path(cfg["archive_root"]) / label), "idle_days": round(idle, 1),
                   "closed": closed}
+        if read > recent:
+            action["searched"] = read                           # apply lets this read pass, and no later one
         why = _archive_module().archive_scope(action, cfg)
         if why:
             keep("kept: archive scope ("+why+")",fp[1],from_root)
@@ -2103,11 +2147,12 @@ def check(action, cfg, guard: Guard, now: float, memo: _Memo | None = None) -> s
         if list(fingerprint(p)) != list(action["fingerprint"]):
             return "folder changed since the plan"
         wrote, read = activity(p)
-        if read > now - cfg["read_veto_hours"] * 3600:
+        if read > max(now - cfg["read_veto_hours"] * 3600, action.get("searched", 0)):
             return "something read here since the plan"
         if (now - wrote) / DAY < cfg["min_idle_days"] and not (p/CLOSED_MARK).is_file():
             return "something wrote here since the plan"
-        why = is_done(p, action["idle_days"], live_state_tokens(cfg), rb_job_cwds(), guard)
+        why = is_done(p, action["idle_days"], live_state_tokens(cfg), rb_job_cwds(), guard) or (
+            _run_from(housekeep_reads.Users(cfg["root"], [p], None, None), p) if "searched" in action else "")
         if why:
             return "no longer done ({})".format(why)
         if not cfg["archive_enabled"]:

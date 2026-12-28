@@ -56,7 +56,7 @@ def f(cfg, name) -> Path:
 GIB = 1024 ** 3
 CODE_FILES = ("housekeep.py", "housekeep_archive.py", "housekeep_archive_policy.py", "housekeep_daily.py",
               "housekeep_backups.py", "housekeep_builds.py", "housekeep_destination.py", "housekeep_space.py", "housekeep_consent.py",
-              "housekeep_pace.py", "modding_harness/housekeep_budget.py", "modding_harness/windows_recycle.py")
+              "housekeep_pace.py", "housekeep_reads.py", "modding_harness/housekeep_budget.py", "modding_harness/windows_recycle.py")
 
 
 class DailyDeferred(RuntimeError):
