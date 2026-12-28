@@ -214,6 +214,15 @@ def test_a_command_of_the_user_has_no_time_limit(install, monkeypatch):
     assert "would free" in hd.clean_builds(cfg, dry=True)
 
 
+def test_the_list_says_what_goes_from_one_of_the_newest(install, monkeypatch):
+    cfg, old = install
+    rows = [{"path": str(old.parents[1]), "root": "", "bytes": 5, "files": [["x", 5, 1]], "newest": newest} for newest in (False, True)]
+    monkeypatch.setattr(hd.housekeep_builds, "plan", lambda *args, **kwargs: {"clean": rows, "kept": []})
+    hd.clean_builds(dict(cfg, approved_sha256=""))
+    lines = [line for line in hd.f(cfg, "BUILDS").read_text(encoding="utf-8").splitlines() if str(old.parents[1]) in line]
+    assert ["only vcpkg's workshop" in line for line in lines] == [False, True]
+
+
 def test_the_list_says_when_and_by_which_code_it_was_made(install):
     cfg, _ = install
     hd.clean_builds(cfg)
