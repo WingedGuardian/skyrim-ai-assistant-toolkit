@@ -76,7 +76,8 @@ def test_saying_off_stops_the_deleting(install, monkeypatch):
 def test_nothing_is_deleted_while_a_compiler_runs(install, monkeypatch):
     cfg, old = install
     monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: [n for n in names if n == "ninja.exe"])
-    hd.clean_builds(cfg)
+    with pytest.raises(hd.DailyDeferred, match="ninja.exe is running"):
+        hd.clean_builds(cfg)
     assert old.exists()
 
 
