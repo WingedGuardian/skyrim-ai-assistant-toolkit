@@ -25,6 +25,7 @@ def install(tmp_path, monkeypatch):
     for path in (task / "README.md", task / "deep/data.txt"):
         os.utime(path, (time.time() - 30 * DAY,) * 2)
     monkeypatch.setattr(h, "rb_job_cwds", lambda: [])
+    monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: [])       # not the games of this machine
     monkeypatch.setattr(h, "reads_recorded", lambda folder: True)
     return cfg, task, nas
 

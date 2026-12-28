@@ -19,6 +19,7 @@ def install(tmp_path, monkeypatch):
     (tmp_path / "game").mkdir()
     monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: 0))
     monkeypatch.setattr(h, "rb_job_cwds", lambda: [])
+    monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: [])       # not the games of this machine
     monkeypatch.setattr(h, "reads_recorded", lambda folder: True)
     monkeypatch.setattr(hd.tempfile, "gettempdir", lambda: str(tmp_path / "temp"))
     sizes = {}
