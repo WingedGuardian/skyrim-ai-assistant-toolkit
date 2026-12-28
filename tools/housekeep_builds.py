@@ -1,4 +1,4 @@
-"""Old compiler output: a project keeps its newest builds whole, older ones lose what the compiler and vcpkg work with.
+"""Old compiler output: a project's newest builds stay ready to compile, older ones lose what the compiler and vcpkg work with.
 
 Measured on one machine on 2026-12-27: nine builds of one project held 167 GiB, nearly all of it object files,
 precompiled headers and vcpkg's own build folders, of builds nobody would open again.
@@ -8,11 +8,13 @@ WHAT GOES, permanently (a Recycle Bin holds less than one such cleanup, and free
   target: `CMakeFiles/`, or `<target>.dir/` beside `<target>.vcxproj`;
 - vcpkg's workshop: `vcpkg/blds` and `vcpkg/pkgs` in the folder this build's cache names as VCPKG_INSTALLED_DIR, unless
   another build names that folder too.
+One of the newest `keep_newest` of its project loses the workshop only: vcpkg does not look at it again once a library is
+installed (tried on 2026-12-27: configuring and compiling again took 3.3 s without it and 3.2 s with it, and nothing was built
+anew), and in one new build it was 12 of 29 GiB.
 Everything else stays: sources, programs, DLLs, libraries, symbols, logs, the CMake cache, and the packages vcpkg
 installed, because another build or project may use those without anything here showing it.
 
 WHICH BUILD keeps all of it, whatever else is true:
-- one of the newest `keep_newest` of its project;
 - one written to within `idle_hours`, or whose files listed above were read within them, where the system records reads;
 - one that is pinned (.housekeep-keep in it or in its package folder, or above either up to the configured root), or that
   the caller's rules protect;
@@ -261,7 +263,7 @@ def _why_kept(build, cfg, protected, now, live) -> str:
 
 
 def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=None) -> dict:
-    """{"clean": [{path, bytes, files}], "kept": [{path, bytes, why}]}. `bytes`: what CMake and vcpkg make again.
+    """{"clean": [{path, bytes, files, newest: only vcpkg's workshop goes}], "kept": [{path, bytes, why}]}. `bytes`: what CMake and vcpkg make again.
     PROTECTED(path) gives a reason to keep a build because of one of its folders or files, or "". CHECK() stops it by raising.
     PLACES: the builds, when they are known (among()); otherwise it searches for them, as apply() always does."""
     cfg, now = dict(DEFAULTS, **cfg), time.time() if now is None else now
@@ -294,9 +296,11 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
             why = "could not be read ({})".format(build["unread"])
         else:
             rank[build["project"]] = place = rank.get(build["project"], 0) + 1
-            why = "used by {}".format(build["user"]) if "user" in build else ""
-            if place <= cfg["keep_newest"]:
-                why = "one of the newest {} of its project".format(cfg["keep_newest"])
+            why, newest = "used by {}".format(build["user"]) if "user" in build else "", place <= cfg["keep_newest"]
+            if newest:
+                build["files"] = [f for f in build["files"] if any(_inside(f[0], shop) for shop in build["workshop"])]
+                if not build["files"]:
+                    why = "one of the newest {} of its project".format(cfg["keep_newest"])
             try:
                 why = why or _why_kept(build, cfg, protected, now, live)
             except OSError as error:
@@ -305,7 +309,7 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
         if why:
             out["kept"].append(dict(row, why=why))
         elif build["files"]:
-            out["clean"].append(dict(row, files=build["files"]))
+            out["clean"].append(dict(row, files=build["files"], newest=newest))
     return out
 
 
@@ -322,9 +326,11 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
     live = _installed(settings["installed"])
     old = {row["path"]: {f[0] for f in row["files"]} for row in again["clean"]}
     kept = {row["path"]: row["why"] for row in again["kept"]}
-    roots = {row["path"]: Path(row["root"]) for row in again["clean"]}
+    roots, newest = {row["path"]: Path(row["root"]) for row in again["clean"]}, {row["path"] for row in again["clean"] if row["newest"]}
     for row in doc["clean"]:
         why = stop() or kept.get(row["path"], "" if row["path"] in old else "no longer an old build")
+        if not why and row["path"] in newest and not row.get("newest"):
+            why = "it counts as one of the newest by now"
         if not why:                                         # once more, just before: a build may have started meanwhile
             try:
                 build = _study(Path(row["path"]), roots[row["path"]], check)

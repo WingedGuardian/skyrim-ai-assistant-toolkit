@@ -106,7 +106,7 @@ def question(cfg) -> str:
     place = cfg.get("archive_root") if cfg.get("archive_named") else ""
     originals = "the original of finished work, after its archive was compared with it file by file"
     newest = builds.get("keep_newest", 2)
-    gone = ["files a compiler makes again, from old builds (your newest {} of each project stay whole)".format(newest)]
+    gone = ["files a compiler makes again, from old builds (your newest {} of each project lose only what their finished libraries were built with)".format(newest)]
     binned = ["its own leftover temp folders", "copies of files that you still have", "snapshots that repeat another one",
               "old versions its own backup store no longer needs", "mod staging folders that a newer version replaced",
               "logs it has compressed"]

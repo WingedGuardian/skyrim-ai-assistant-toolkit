@@ -44,8 +44,9 @@ class Base(unittest.TestCase):
         else:
             link.symlink_to(folder, target_is_directory=True)
 
-    def tree(self, name, days, project="Core", dll=b"dll", where="build", files=(), source=None, vcpkg=None, cache=""):
-        """A CMake build folder of PROJECT, last written DAYS ago, with its source folder above it."""
+    def tree(self, name, days, project="Core", dll=b"dll", where="build", files=(), source=None, vcpkg=None, cache="", shop=None):
+        """A CMake build folder of PROJECT, last written DAYS ago, with its source folder above it. One of up to four days is
+        there to be among the newest two, and has no workshop of vcpkg unless SHOP."""
         build = self.top / name / where
         source = self.top / name if source is None else source
         vcpkg = build / "vcpkg_installed" if vcpkg is None else vcpkg
@@ -63,7 +64,7 @@ class Base(unittest.TestCase):
             (build / rel).parent.mkdir(parents=True, exist_ok=True)
             (build / rel).write_text(text, encoding="utf-8")
         for rel, text in (("vcpkg/status", ""), ("x64/lib/z.lib", "z"), ("vcpkg/blds/zlib/z.obj", "z" * 300),
-                          ("vcpkg/pkgs/zlib_x64/lib/z.lib", "z" * 200)):
+                          ("vcpkg/pkgs/zlib_x64/lib/z.lib", "z" * 200))[:None if (days > 4 if shop is None else shop) else 2]:
             (vcpkg / rel).parent.mkdir(parents=True, exist_ok=True)
             (vcpkg / rel).write_text(text)
         if dll is not None:
@@ -80,7 +81,7 @@ class Base(unittest.TestCase):
         return hb.plan(dict(self.cfg, **cfg), protected=lambda p: self.held.get(str(p), ""), now=NOW)
 
     def goes(self, plan=None):
-        return sorted(Path(t["path"]).parent.name for t in (plan or self.plan())["clean"])
+        return sorted(Path(t["path"]).parent.name for t in (plan or self.plan())["clean"] if not t["newest"])
 
     def why(self, build):
         return next(t["why"] for t in self.plan()["kept"] if t["path"] == str(build))
@@ -247,7 +248,54 @@ class WhichBuilds(Base):
         self.assertEqual(self.goes(), [])
         for name, days in (("b1", 5), ("b2", 6), ("b3", 9)):
             self.tree("src", days, where=name)
-        self.assertEqual([Path(row["path"]).name for row in self.plan()["clean"]], ["b3"])
+        self.assertEqual([Path(row["path"]).name for row in self.plan()["clean"] if not row["newest"]], ["b3"])
+
+
+class NewestBuilds(Base):
+    """They keep everything a compile needs, and lose only what vcpkg had to build the finished libraries with."""
+    SHOP = {"vcpkg_installed/vcpkg/blds/zlib/z.obj", "vcpkg_installed/vcpkg/pkgs/zlib_x64/lib/z.lib"}
+
+    def shop(self, build, **cfg):
+        return {Path(f[0]).relative_to(build).as_posix() for t in self.plan(**cfg)["clean"] if t["path"] == str(build) for f in t["files"]}
+
+    def test_after_the_idle_time_only_vcpkgs_workshop_goes(self):
+        one, two = self.tree("one", 3, shop=True), self.tree("two", 4, shop=True)
+        self.assertEqual((self.shop(one), self.shop(two)), (self.SHOP, self.SHOP))
+        done = hb.apply(self.plan(), dict(self.cfg), protected=lambda p: "", now=NOW)
+        self.assertEqual((done["files"], done["bytes"], done["left"]), (4, 1000, []))
+        for build in (one, two):
+            for rel in ("CMakeFiles/core.dir/a.obj", "CMakeFiles/core.dir/pch.pch", "core.lib", "vcpkg_installed/x64/lib/z.lib", "vcpkg_installed/vcpkg/status"):
+                self.assertTrue((build / rel).exists(), rel)
+
+    def test_every_other_reason_to_stay_holds_for_the_workshop_too(self):
+        self.assertEqual(self.shop(self.tree("fresh", 1, shop=True)), set())
+        pinned = self.tree("pinned", 3, shop=True, project="P")
+        (pinned / PIN).write_text("mine")
+        self.age(pinned, 3)
+        self.assertEqual(self.shop(pinned), set())
+        held = self.tree("held", 3, shop=True, project="H")
+        self.held[str(held)] = "holds a save"
+        self.assertEqual(self.shop(held), set())
+        used = self.tree("used", 3, shop=True, project="U")
+        self.tree("user", 9, project="V", files={"build.ninja": "build x: cc %s/core.lib" % str(used).replace("\\", "/")})
+        self.assertEqual(self.shop(used), set())
+        shared = self.tree("lender", 3, shop=True, project="L")
+        self.tree("borrower", 9, project="B", vcpkg=shared / "vcpkg_installed")
+        self.assertEqual(self.shop(shared), set())
+
+    def test_one_without_a_workshop_is_kept_whole_and_says_why(self):
+        build = self.tree("one", 3, shop=True)
+        shutil.rmtree(build / "vcpkg_installed")
+        self.assertIn("newest 2", self.why(build))
+
+    def test_a_build_that_became_one_of_the_newest_since_the_plan_loses_nothing(self):
+        one, two, old = self.tree("one", 3, shop=True), self.tree("two", 4, shop=True), self.tree("old", 9)
+        doc = self.plan()
+        shutil.rmtree(one)
+        done = hb.apply(doc, dict(self.cfg), protected=lambda p: "", now=NOW)
+        self.assertTrue((old / "CMakeFiles/core.dir/a.obj").exists() and (old / "vcpkg_installed/vcpkg/blds/zlib/z.obj").exists())
+        self.assertEqual([why for path, why in done["left"] if path == str(old)], ["it counts as one of the newest by now"])
+        self.assertFalse((two / "vcpkg_installed/vcpkg/blds/zlib/z.obj").exists())
 
 
 class WhichFiles(Base):
@@ -255,7 +303,7 @@ class WhichFiles(Base):
         self.tree("one", 3)
         self.tree("two", 4)
         old = self.tree("old", 9, **kw)
-        clean, = self.plan()["clean"]
+        clean, = [t for t in self.plan()["clean"] if not t["newest"]]
         return {Path(f[0]).relative_to(old).as_posix() for f in clean["files"]}, clean
 
     OWN = {"CMakeFiles/core.dir/a.obj", "CMakeFiles/core.dir/pch.pch", "vcpkg_installed/vcpkg/blds/zlib/z.obj",
@@ -307,7 +355,7 @@ class WhichFiles(Base):
         held.mkdir()
         (held / PIN).write_text("mine")
         self.tree("borrower", 9, vcpkg=held / "vcpkg_installed")
-        self.assertEqual(self.plan()["clean"], [])
+        self.assertEqual(self.goes(), [])
 
     def test_a_checkout_in_the_workshop_stays(self):
         names, _ = self.files(files={"vcpkg_installed/vcpkg/blds/port/src/.git/HEAD": "x",
@@ -334,7 +382,7 @@ class WhichFiles(Base):
         for name in ("CMakeFiles/core.dir/a.obj", "vcpkg_installed/vcpkg/blds/\u00e9 z.obj"):
             self.git(old, "add", "-f", name)
         self.age(old, 9)
-        clean, = self.plan()["clean"]
+        clean, = [t for t in self.plan()["clean"] if not t["newest"]]
         names = {Path(f[0]).name for f in clean["files"]}
         self.assertFalse(names & {"a.obj", "\u00e9 z.obj"})
         self.assertIn("pch.pch", names)

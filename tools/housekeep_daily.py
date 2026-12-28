@@ -691,12 +691,13 @@ def clean_builds(cfg, dry=False) -> str:
     there = [root for root in settings["roots"] if os.path.isdir(root)]
     act, unseen = allowed and not dry and set(there) <= set(shown), [root for root in there if root not in listed]
     f(cfg, "BUILDS").parent.mkdir(parents=True, exist_ok=True)
-    lines = ["# Old builds", "", "Files that CMake and vcpkg make again, of builds that are not among the newest {} of their project, "
-             "not used for {:g} hours, and not needed by anything (tools/housekeep_builds.py).".format(
+    lines = ["# Old builds", "", "Files that CMake and vcpkg make again, of builds that are not among the newest {} of their project, and of those only "
+             "what vcpkg built its libraries with; not used for {:g} hours, and not needed by anything (tools/housekeep_builds.py).".format(
                  settings["keep_newest"], settings["idle_hours"]),
              "Made {} by housekeep code {}.".format(datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M"), code_sha256()[:12]),
              "", "## Can go ({})".format(size(doc["clean"])), ""]
-    lines += ["- {}  {}".format(size([row]), row["path"]) for row in sorted(doc["clean"], key=lambda r: -r["bytes"])]
+    lines += ["- {}  {}{}".format(size([row]), row["path"], ": one of the newest, only vcpkg's workshop" if row.get("newest") else "")
+              for row in sorted(doc["clean"], key=lambda r: -r["bytes"])]
     lines += ["", "## Kept whole ({})".format(size(doc["kept"])), ""]
     lines += ["- {}  {}: {}".format(size([row]), row["path"], row["why"]) for row in sorted(doc["kept"], key=lambda r: -r["bytes"])]
     lines += ["", "What was deleted, file by file: {}".format(f(cfg, "LOG").name) if act else "Nothing was deleted."]
@@ -707,7 +708,7 @@ def clean_builds(cfg, dry=False) -> str:
         return ""
     if not act:
         asked_for = settings["mode"] == "report" and housekeep.consent.may(cfg["root"], "builds")
-        return "{} old build(s) would free {}: see {}{}".format(
+        return "{} build(s) would free {}: see {}{}".format(
             len(doc["clean"]), size(doc["clean"]), f(cfg, "BUILDS"),
             ' (only listed, because builds.mode is "report" in .claude/housekeep.json)' if asked_for else
             " (nothing is deleted until the look at the work folders has covered {})".format(", ".join(unseen)) if allowed and unseen else
@@ -716,7 +717,7 @@ def clean_builds(cfg, dry=False) -> str:
     gave_way = limit.get("gave way") or done.get("gave way")
     if not done["files"] and gave_way:
         raise DailyDeferred(gave_way)                       # nothing was done, so it does not count as done
-    note = "deleted {:.1f} GiB that compilers make again, from old builds (list: {})".format(done["bytes"] / GIB, f(cfg, "LOG"))
+    note = "deleted {:.1f} GiB that compilers make again, from builds not in use (list: {})".format(done["bytes"] / GIB, f(cfg, "LOG"))
     return note + ("; {} left, first: {}: {}".format(len(done["left"]), *done["left"][0]) if done["left"] else "")
 
 
