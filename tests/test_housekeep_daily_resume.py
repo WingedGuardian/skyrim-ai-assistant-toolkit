@@ -648,6 +648,18 @@ def test_each_folder_is_walked_once_for_both_questions_about_it(folders):
     assert sorted(walked) == ["a", "b", "c", "d"]
 
 
+def test_a_folder_that_stays_is_not_walked_a_second_time_and_its_size_counts(folders, monkeypatch):
+    cfg, walked = folders
+    new = cfg["root"] / "out/d/deep/data.txt"
+    os.utime(new, (new.stat().st_atime, time.time() - 5 * 86400))              # idle, and not long enough
+    exact, real = [], h.archive_facts
+    monkeypatch.setattr(h, "archive_facts", lambda folder: exact.append(folder.name) or real(folder))
+    hd.run(cfg)
+    assert sorted(exact) == ["a", "b", "c"] == sorted(planned(cfg)) and sorted(walked) == ["a", "b", "c", "d"]
+    total = json.loads(hd.f(cfg, "PLAN").read_text(encoding="utf-8"))["agent_total"]
+    assert total == sum(p.stat().st_size for p in (cfg["root"] / "out").rglob("*") if p.is_file())
+
+
 def test_what_is_planned_carries_the_exact_state_of_the_folder_as_apply_reads_it(folders):
     cfg, _ = folders
     hd.run(cfg)
