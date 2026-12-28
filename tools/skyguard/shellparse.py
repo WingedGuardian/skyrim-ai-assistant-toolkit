@@ -3312,8 +3312,9 @@ def _loop_readings(sc: _Scanner, rec: _Cmd, ws, vals, dyn):
         if re.search(r"\$\{?%s\b" % re.escape(name), every) and not re.search(
                 r"(?<![\w$])%s\+?=" % re.escape(name), sc.t[end:rec.start]):
             texts = ["".join(w.b) if not w.dyn else assign.expand_word(w.raw, "bash", known, split_safe) for w in words]
-            loops[name] = _expand_braces("bash", [words[0]] + list(words), ["for"] + texts)[1][1:] if None not in texts \
-                else [text for text in texts if text is not None]
+            texts = [text for text in texts if text is not None]
+            if texts:
+                loops[name] = texts
     if not loops:
         return
     for values in itertools.islice(itertools.product(*loops.values()), MAX_LOOP_READINGS):
@@ -3322,7 +3323,7 @@ def _loop_readings(sc: _Scanner, rec: _Cmd, ws, vals, dyn):
         def read(w, val):
             # As in quotes: a loop's value is one word, whatever it holds.
             new = _loop_word(w.raw, here, known) if "$" in val else None
-            return (val, w.dyn) if new is None else (new, False)
+            return (val, w.dyn) if new is None else (new, "$" in new)
         words = [read(w, val) for w, val in zip(ws, vals)]
         redirs = [(op, read(w, target)[0]) for (op, target), w in zip(rec.redirs, rec.redir_words)] \
             if len(rec.redirs) == len(rec.redir_words) else rec.redirs
@@ -3330,11 +3331,11 @@ def _loop_readings(sc: _Scanner, rec: _Cmd, ws, vals, dyn):
 
 
 def _loop_word(raw: str, here: dict, known) -> Optional[str]:
-    """RAW with the loops' names replaced, or None when it names none of them or holds anything else that is not known."""
-    names = _BARE_VAR.findall(raw)
-    if not any(name in here for name in names):
+    """RAW with the loops' names replaced, or None when it names none of them. A name that is not known stays in it:
+    `$d/$f` of an outer loop over `Data` and an inner one over `$(ls)` is `Data/${f}`."""
+    if not any(name in here for name in _BARE_VAR.findall(raw)):
         return None
-    return assign.expand_word(raw, "bash", lambda name: here[name] if name in here else known(name))
+    return assign.expand_word(raw, "bash", lambda name: here[name] if name in here else known(name) or "${%s}" % name)
 
 
 _EVAL_WORD = re.compile(r"""["']?\$\{?[A-Za-z_][A-Za-z0-9_]{0,255}\}?["']?""")
