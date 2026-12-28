@@ -8,7 +8,10 @@
 - **Skyrim and X4 sessions on one PC wait for each other without any setup.** The launch queue kept a separate list in each
   toolkit's folder unless a machine setting named a shared one, and no setup wrote that setting. Now there is one list per
   PC; an existing setting still wins, and a run from before the update is waited for. A start without `--queue` is seen by
-  the others too. The X4 toolkit joins with its next release.
+  the others too. The X4 toolkit joins with its next release. If `SHARED_CLAIMS_LEDGER` or a
+  `.claude/shared-claims.conf` names another list, a launch says that other toolkits may not see it.
+- **Updating without Codex:** choose `keep` for `.codex/hooks.json` when the update review asks about it. The 4.6.0 updater
+  offers a merged version of that file too, but refuses it, and changes nothing. Later updates name the choice that works.
 - **A setup guide for OpenCode**, with a check that the guard really blocks: `docs/opencode.md` (#88).
 - **The session ledger starts by itself** (#96). It said nothing while it was empty, so no session ever started one. Now
   every session is told to set its mission and list what was agreed: at the start, and in Claude Code at every prompt
@@ -60,7 +63,7 @@
   turn, are told it is not a queue wait, and are refused after five minutes with the file, its note and its age,
   instead of waiting out their timeout. Other games' launchers and a user's play session in the same queue do not
   get this check. Nothing in the toolkit clears a declared hold. Without the declaration file nothing changes.
-- Shared preservation core pinned to ce570ef (adds the agent mailbox, its MCP server, its registration and waking; the
+- Shared preservation core pinned to 827a1f9 (adds the agent mailbox, its MCP server, its registration and waking; the
   ledger's reminder; declared files are backed up and restored as a stream).
 
 ## v4.6.0 — 2026-12-23

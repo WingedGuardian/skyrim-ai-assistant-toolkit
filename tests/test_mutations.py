@@ -5980,6 +5980,15 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
      '        path = str(shared_claims.write_ledger_path())\n        held = shared_claims.test_files(owner, path=path)\n        if not held or',
      'tests/test_vr_headless.py::test_a_run_from_before_the_update_is_ended_in_its_own_ledger_by_the_launcher',
      'restore-in-the-owners-ledger'),
+    ('tools/vr-headless.py', "launch holds are about Skyrim\n        say_private_ledger()", "launch holds are about Skyrim",
+     'tests/test_vr_headless.py::test_a_launch_says_when_other_toolkits_may_not_see_its_queue_file[named-ledger]',
+     'queued-launch-names-a-private-queue-file'),
+    ('tools/vr-headless.py', '                            path=str(ledger))\n        say_private_ledger()', '                            path=str(ledger))',
+     'tests/test_vr_headless.py::test_a_launch_says_when_other_toolkits_may_not_see_its_queue_file[named-ledger]',
+     'unqueued-launch-names-a-private-queue-file'),
+    ('tools/skyguard/upgrade_render.py', ' if name == ".codex/hooks.json" else ""))', ' if False else ""))',
+     'tests/test_upgrade_render.py::test_codex_settings_of_an_install_without_codex_name_the_choice_that_works',
+     'update-refusal-names-the-codex-choice'),
     # A queue turn held by the parent process of a run is left to that parent when it asks (issue #95); every other
     # turn is handled as before, and a refused run's cleanup never frees a live holder's turn.
     ('tools/modding_harness/shared_claims.py', '        if parent_started is None or parent_started > child_started:',

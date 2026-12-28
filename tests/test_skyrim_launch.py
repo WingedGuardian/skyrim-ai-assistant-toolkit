@@ -2,6 +2,7 @@
 a fake queue -- never a real game."""
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -269,6 +270,22 @@ def test_a_run_without_queue_and_without_a_held_turn_refuses(sl, tmp_path, monke
     with pytest.raises(sl.Refused, match="no queued turn"):
         call(sl, queue, popen, queued=False)
     assert started == [] and queue.calls == []
+
+
+def test_a_turn_held_in_the_older_ledger_starts_no_game(sl, tmp_path, monkeypatch):
+    """A turn taken with --hold before the update. Reconfirmed without --queue it would start a game that the other
+    toolkits on this PC do not see."""
+    import shared_claims as sc
+    monkeypatch.delenv("SHARED_CLAIMS_LEDGER", raising=False)
+    monkeypatch.setattr(sc, "CONF", tmp_path / "no.conf")
+    monkeypatch.setattr(sc, "OWN_LEDGER", tmp_path / "own" / "shared-claims.json")
+    sc.enqueue("tester", "test", os.getpid(), "current", files=[], path=str(sc.OWN_LEDGER))
+    assert sc.take_turn("tester", path=str(sc.OWN_LEDGER), games=lambda: [])["turn"]
+    started, popen = wire(sl, monkeypatch, game(tmp_path, "SkyrimSE.exe"), FakeQueue(), [(77, "s")])
+    vr = sl._vr()
+    with pytest.raises(vr.Refused, match="other toolkits do not see"):
+        call(sl, vr, popen, queued=False)
+    assert started == [] and all(sc.Ledger(sc.OWN_LEDGER).value[slot] == "tester" for slot in sc.SLOTS)
 
 
 def test_a_game_that_never_appears_restores_releases_and_says_so(sl, tmp_path, monkeypatch):

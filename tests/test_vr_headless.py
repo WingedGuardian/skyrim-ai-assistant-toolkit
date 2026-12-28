@@ -1847,6 +1847,21 @@ def test_a_start_without_a_queue_turn_is_seen_by_other_toolkits_on_a_fresh_pc(tm
     assert sc.Ledger(sc.machine_ledger()).value[sc.SLOTS[1]] is None
 
 
+@pytest.mark.parametrize("private", [False, True], ids=["pc-ledger", "named-ledger"])
+def test_a_launch_says_when_other_toolkits_may_not_see_its_queue_file(tmp_path, monkeypatch, capsys, private):
+    """Both ways to start: waiting for a turn (the flat launcher uses the same function) and without the queue."""
+    sc = _fresh_pc(tmp_path, monkeypatch)
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    mod = load()
+    if private:
+        monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "named.json"))
+    mod.wait_for_turn("souls", "background", "a test", None, 1, sleep=lambda s: None)
+    assert ("named by $SHARED_CLAIMS_LEDGER" in capsys.readouterr().err) is private
+    mod.release_queued_claims("souls")
+    assert mod.claim_live_test("souls") == "souls"
+    assert ("named by $SHARED_CLAIMS_LEDGER" in capsys.readouterr().err) is private
+
+
 def test_a_run_from_before_the_update_is_ended_in_its_own_ledger_by_the_launcher(tmp_path, monkeypatch):
     """Its turn and its listed files are only in the toolkit's older ledger: looking in the PC's one would report
     "nothing listed", leave the test's edit in place and call the run a success."""

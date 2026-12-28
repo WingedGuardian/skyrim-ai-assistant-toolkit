@@ -1,7 +1,7 @@
 {
   "v": 1,
   "project": "modding-agent-harness",
-  "revision": "ce570ef7fd2868ce25eee1210afb89c4aa48b929",
+  "revision": "827a1f9e0af9c50a182c5fd0e4d531e7cfd14480",
   "api_version": 1,
   "files": {
     "tools/modding_harness/LICENSE": "07a5c5e4aac6c4eda67565a716c8f4967dc318abe03098e5dee6a8fa7672d619",
@@ -38,7 +38,7 @@
     "tools/modding_harness/release.py": "bbb99f2d7584b959fe5d402cd7b3c0dd960e788e4ab725542f777e465e2a968a",
     "tools/modding_harness/save_lock.py": "ee5ebd592f6a6aa43e39d3f4b258ad49bf40312a949e2a20109e8cb670461fc9",
     "tools/modding_harness/sentinel.py": "40e00c9487e984ec4f0ca1f7fa72bf74a6490bda79bd0f1d0c7af83fb66fb9a1",
-    "tools/modding_harness/shared_claims.py": "923cf2b81251cd0a46570f4ed82d7ac05a2902404a46f197b71e0d563d38a27e",
+    "tools/modding_harness/shared_claims.py": "8cee100c8dfdcee0129a3e7be787fac378edebb9d0641721fd2259d72c501934",
     "tools/modding_harness/telemetry.py": "fdfd78ad65dd681fe311bf35b459d6969f032edf6b7bde177ec3b76d2e396f40",
     "tools/modding_harness/test_context.py": "5b6e67263ca6ba2b855858dd4c69721c2dae6beab9791ae7d8b727dc9ad09bd3",
     "tools/modding_harness/text_merge.py": "f40aa2f367e8416cfd6ec8ea6df443a939be0f45594fc2acd9adb28422bb2660",

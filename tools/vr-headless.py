@@ -1572,6 +1572,14 @@ TURN_STAYS_HELD = ("This run changed nothing and {0}'s turn stays held: once not
                    "tools/shared_claims.py restore --owner {0}` (if the turn listed files), then release each slot")
 
 
+def say_private_ledger() -> None:
+    """Tell the caller when other toolkits on this PC may start a game beside this launch (shared_claims decides)."""
+    import shared_claims
+    note = shared_claims.private_ledger_note()
+    if note:
+        print("WARNING: " + note, file=sys.stderr, flush=True)
+
+
 def claim_live_test(owner):
     """`run` holds the live-test slot for its own process while it runs. Returns the owner it claimed for, or None when
     the slot was already this owner's (then that claim is only touched, never released)."""
@@ -1619,6 +1627,7 @@ def claim_live_test(owner):
             return None
         shared_claims.claim(slot, name, "vr-headless run", pid=os.getpid(), also_free=shared_claims.SLOTS,
                             path=str(ledger))
+        say_private_ledger()
     except shared_claims.Refused as e:
         raise Refused("cannot claim the live-test slot: {}".format(e) + (
             ". " + TURN_STAYS_HELD.format(name) if PARENT_TURN and held else ""))
@@ -1712,6 +1721,7 @@ def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, s
                                        files=[str(Path(f).resolve()) for f in files],
                                        game_files=[str(Path(f).resolve()) for f in game_files],
                                        honors_holds=True)     # this install's declared launch holds are about Skyrim
+        say_private_ledger()
     except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
         raise Refused("could not join the launch queue: {}".format(e))
     print(json.dumps({"queued": ticket}), flush=True)
