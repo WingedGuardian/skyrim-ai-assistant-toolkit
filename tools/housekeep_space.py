@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -21,6 +22,7 @@ GROWN = 1.25                        # an accepted folder is brought up again onc
 LOOK_BACK = 3 * 86400               # fast loss: compared with the best of these days
 RECORDS, RECORD_ITEMS = 60, 80
 RECORD_FILE, FAILURE_FILE, ACCEPTED_FILE = "space.json", "failures.json", "accepted.json"
+WALK_FILE, LOOK_FILE = "walk.json", "look.json"
 IN_USE = "in use"                   # a reason of its own: nobody has to decide about it, housekeep looks again later
 REPARSE_POINT = 0x400
 
@@ -30,8 +32,8 @@ def _key(path) -> str:
 
 
 def _entries(folder):
-    """([subfolder], bytes of its own files, their newest write); links and what cannot be read are left out."""
-    dirs, size, written = [], 0, 0.0
+    """([subfolder], bytes of its own files, their newest write, {file name}); links and what cannot be read are left out."""
+    dirs, size, written, names = [], 0, 0.0, set()
     try:
         with os.scandir(folder) as listing:
             for entry in listing:
@@ -45,42 +47,117 @@ def _entries(folder):
                     dirs.append(entry.path)
                 else:
                     size, written = size + info.st_size, max(written, info.st_mtime)
+                    names.add(entry.name)
     except OSError:
         pass
-    return dirs, size, written
+    return dirs, size, written, names
 
 
 SLICE = 256
+SAVE_EVERY_S = 300                  # what a run that is killed loses of its walk
+LOOK_EVERY_S = 20 * 3600
+WALK_DAYS = 30                      # a walk that took longer tells about folders as they were a month ago: start over
 
 
-def measure(roots, check=lambda: None) -> list:
-    """[{path, bytes, written}]: every folder directly in a root, and a root itself for the files lying loose in it. A root
-    inside another one is a root of its own and not counted twice; so is a folder that only collects repositories.
-    CHECK() is asked at every folder, from several threads, and stops it by raising."""
+def _root_keys(roots) -> list:
+    return sorted({_key(root) for root in roots if os.path.isdir(root)})
+
+
+def _start(roots, now) -> dict:
+    """A walk that has not begun. Its items: every folder directly in a root, and a root itself for the files lying loose in
+    it. A root inside another one is a root of its own and not counted twice; so is a folder that only collects repositories."""
     tops = {_key(root): str(Path(os.path.normpath(root))) for root in roots if os.path.isdir(root)}
     for root in list(tops.values()):
         for sub in _entries(root)[0]:
             if not os.path.exists(os.path.join(sub, ".git")) and \
                     sum(os.path.exists(os.path.join(inner, ".git")) for inner in _entries(sub)[0]) > 1:
                 tops.setdefault(_key(sub), sub)
-    found, level = {}, [(path, None) for path in tops.values()]
+    return {"roots": _root_keys(roots), "began": now, "tops": sorted(tops), "left": [[path, None] for path in tops.values()],
+            "folders": 0, "found": {}, "cmake": [], "vcpkg": []}
+
+
+def _go_on(walk, check, over=lambda: False, save=lambda: None) -> None:
+    """Go on with WALK until OVER(); an error of CHECK, asked at every folder from several threads, leaves it as it was
+    before the last slice."""
+    left, tops, found = walk["left"], set(walk["tops"]), walk["found"]
 
     def look(item):
-        folder, owner = item
         check()
-        return item, _entries(folder)
+        return _entries(item[0])
+    saved = time.monotonic()
     with ThreadPoolExecutor(8) as pool:                     # waiting for the disk, not computing
-        while level:
-            following = []
-            # A slice at a time: the brake counts every thread's disk operations but can only hold the main one.
-            for (folder, owner), (dirs, size, written) in (
-                    done for start in range(0, len(level), SLICE) for done in pool.map(look, level[start:start + SLICE])):
+        while left and not over():
+            # A slice at a time: the brake counts every thread's disk operations but can only hold the main one. From the
+            # end, so that what is left stays short.
+            part = left[-SLICE:]
+            seen = list(pool.map(look, part))
+            del left[-SLICE:]
+            for (folder, owner), (dirs, size, written, names) in zip(part, seen):
                 mine = found.setdefault(owner or folder, {"path": owner or folder, "bytes": 0, "written": 0.0})
                 mine["bytes"] += size
                 mine["written"] = max(mine["written"], written)
-                following += [(sub, owner or sub) for sub in dirs if _key(sub) not in tops]
-            level = following
-    return [item for item in found.values() if item["bytes"]]
+                left += [[sub, owner or sub] for sub in dirs if _key(sub) not in tops]
+                if "CMakeCache.txt" in names:
+                    walk["cmake"].append(folder)
+                if "status" in names and os.path.basename(folder).lower() == "vcpkg":
+                    walk["vcpkg"].append(folder)
+            walk["folders"] += len(part)
+            if time.monotonic() - saved >= SAVE_EVERY_S:
+                save()
+                saved = time.monotonic()
+
+
+def _items(walk) -> list:
+    return [item for item in walk["found"].values() if item["bytes"]]
+
+
+def measure(roots, check=lambda: None) -> list:
+    """[{path, bytes, written}] of all ROOTS, in one go."""
+    walk = _start(roots, 0)
+    _go_on(walk, check)
+    return _items(walk)
+
+
+def _resumable(walk, roots, now) -> bool:
+    kinds = {"roots": list, "began": (int, float), "tops": list, "left": list, "folders": int, "found": dict, "cmake": list, "vcpkg": list}
+    return all(isinstance(walk.get(name), kind) for name, kind in kinds.items()) and walk["roots"] == _root_keys(roots) \
+        and 0 <= now - walk["began"] < WALK_DAYS * 86400 \
+        and all(isinstance(pair, list) and len(pair) == 2 for pair in walk["left"]) \
+        and all(isinstance(item, dict) and {"path", "bytes", "written"} <= set(item) for item in walk["found"].values())
+
+
+def look(folder, roots, now, over=lambda: False, check=lambda: None) -> bool:
+    """Go on with the walk over ROOTS that is kept in FOLDER, until it is done or OVER() -> whether last_look() is of today.
+    A million folders take hours at the speed of the background run, more than one day may have for it."""
+    walk = _read(folder, WALK_FILE, dict)
+    if not _resumable(walk, roots, now):
+        last = last_look(folder)
+        if last and last["roots"] == _root_keys(roots) and 0 <= now - last["began"] < LOOK_EVERY_S:
+            return True
+        walk = _start(roots, now)
+    try:
+        _go_on(walk, check, over, lambda: _write(folder, WALK_FILE, walk))
+    finally:
+        if walk["left"]:
+            _write(folder, WALK_FILE, walk)
+    if walk["left"]:
+        return False
+    _write(folder, LOOK_FILE, {"roots": walk["roots"], "began": walk["began"], "items": _items(walk),
+                               "cmake": walk["cmake"], "vcpkg": walk["vcpkg"]})
+    (Path(folder) / WALK_FILE).unlink(missing_ok=True)
+    return True
+
+
+def last_look(folder):
+    """The last walk that was finished: {roots, began, items, cmake: [folder with a CMakeCache.txt], vcpkg}, or None."""
+    last = _read(folder, LOOK_FILE, dict)
+    return last if all(isinstance(last.get(name), list) for name in ("roots", "items", "cmake", "vcpkg")) and \
+        isinstance(last.get("began"), (int, float)) else None
+
+
+def folders_so_far(folder) -> int:
+    count = _read(folder, WALK_FILE, dict).get("folders")
+    return count if isinstance(count, int) else 0
 
 
 def over_limit(items, limit_gib, why, accepted) -> str:
@@ -116,6 +193,8 @@ def fast_loss(records, warn_gib, now) -> str:
         return ""
     grew = sorted(((size - best["items"].get(path, 0), path) for path, size in last["items"].items()), reverse=True)
     named = ", ".join("{} +{:.0f}".format(path, more / GIB) for more, path in grew[:NAMED] if more >= WORTH_NAMING)
+    if last.get("look", last["at"]) == best.get("look", best["at"]):
+        named = "not known yet, the next look at the work folders will tell"
     return "The drive lost {:.0f} GiB in {:.0f} day(s). Grew most (GiB): {}".format(
         lost / GIB, max(1, (last["at"] - best["at"]) / 86400), named or "nothing in the work folders")
 

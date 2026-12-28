@@ -137,6 +137,7 @@ DEFAULTS = {
     "budget_gib": 0,                  # agent output above this: done folders idle >= min_idle_days go, oldest first
     "pin_warn_gib": 1,                # a .housekeep-keep folder this big is named in the session note
     "fast_while_away_minutes": 10,    # nobody at the PC this long and no game: the background run works 10x faster; 0 = never
+    "look_minutes": 60,               # one walk over all these folders, at most this long a day; it goes on the next day
     "low_space_warn_gib": 25,         # the drive has less than this left: the user is told
     "loss_warn_gib": 30,              # the drive lost this much within three days: the user is told
     "growth_warn_gib": 5,             # agent output grew more than this since the previous daily run: session note
@@ -2756,6 +2757,17 @@ def session(cfg, state: Path) -> int:
                 type(e).__name__, e, daily.f(cfg, "LOG")))
             urgent.append(daily.failed(cfg, "daily run", e))
         try:                                      # each part on its own: one that fails does not stop the next
+            note = daily.look(cfg)
+            daily.worked(cfg, "look at the work folders")
+            if note:
+                notes.append(note)
+        except daily.DailyDeferred as e:
+            notes.append("the look at the work folders goes on later ({})".format(e))
+            urgent.append(daily.put_off(cfg, "look at the work folders", e))
+        except Exception as e:
+            notes.append("housekeep: the look at the work folders FAILED ({}: {})".format(type(e).__name__, e))
+            urgent.append(daily.failed(cfg, "look at the work folders", e))
+        try:
             note = daily.clean_builds(cfg)
             daily.worked(cfg, "build cleanup")
             if note:
@@ -2768,14 +2780,14 @@ def session(cfg, state: Path) -> int:
             urgent.append(daily.failed(cfg, "build cleanup", e))
         try:
             urgent.append(daily.space_note(cfg))
-            daily.worked(cfg, "look at the work folders")
+            daily.worked(cfg, "message about disk space")
         except daily.DailyDeferred as e:
-            notes.append("work folders not measured ({})".format(e))
-            urgent += [daily.low_space(cfg), daily.put_off(cfg, "look at the work folders", e)]
+            notes.append("disk space not judged ({})".format(e))
+            urgent += [daily.low_space(cfg), daily.put_off(cfg, "message about disk space", e)]
             measured = False
         except Exception as e:
-            notes.append("work folders not measured ({}: {})".format(type(e).__name__, e))
-            urgent += [daily.low_space(cfg), daily.failed(cfg, "look at the work folders", e)]
+            notes.append("disk space not judged ({}: {})".format(type(e).__name__, e))
+            urgent += [daily.low_space(cfg), daily.failed(cfg, "message about disk space", e)]
             measured = False
     if res.get("preflight_error"):
         notes.append("temp cleanup skipped; no recycling attempted")

@@ -109,6 +109,23 @@ def find(roots, check=lambda: None) -> list:
     return [found[key] for key in sorted(found)]
 
 
+def among(cmake, vcpkg, roots) -> list:
+    """What find() would give, from a walk that went everywhere and noted the folders with a CMakeCache.txt (CMAKE) and
+    vcpkg's folders with a list of what is installed (VCPKG)."""
+    real = {_key(os.path.realpath(root)): os.path.realpath(root) for root in roots if os.path.isdir(root)}
+    filled, found = {_key(os.path.dirname(os.path.realpath(folder))) for folder in vcpkg}, {}
+    for folder in sorted((os.path.realpath(folder) for folder in cmake), key=len):          # an outer one before what is in it
+        root = next((r for r in sorted(real.values(), key=len) if _key(r) == _key(folder) or _inside(folder, r)), None)
+        if root is None or not os.path.isfile(os.path.join(folder, "CMakeCache.txt")):
+            continue
+        above = [Path(folder), *Path(folder).parents]
+        above = above[:next(i for i, path in enumerate(above) if _key(path) == _key(root))]
+        if any(_key(path) in found or _key(path) in filled or path.name.lower() in SKIPPED_DIRS for path in above) or _key(root) in found:
+            continue
+        found[_key(folder)] = (Path(folder), Path(root))
+    return [found[key] for key in sorted(found)]
+
+
 def _git(folder, *args):
     """Git's answer, or None. Raises OSError when FOLDER is in a repository and git does not answer about it."""
     try:
@@ -243,11 +260,12 @@ def _why_kept(build, cfg, protected, now, live) -> str:
     return ""
 
 
-def plan(cfg, protected=lambda path: "", now=None, check=lambda: None) -> dict:
+def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=None) -> dict:
     """{"clean": [{path, bytes, files}], "kept": [{path, bytes, why}]}. `bytes`: what CMake and vcpkg make again.
-    PROTECTED(path) gives a reason to keep a build because of one of its folders or files, or "". CHECK() stops it by raising."""
+    PROTECTED(path) gives a reason to keep a build because of one of its folders or files, or "". CHECK() stops it by raising.
+    PLACES: the builds, when they are known (among()); otherwise it searches for them, as apply() always does."""
     cfg, now = dict(DEFAULTS, **cfg), time.time() if now is None else now
-    places = find(cfg["roots"], check)
+    places = find(cfg["roots"], check) if places is None else places
 
     def study(item):
         path, root = item

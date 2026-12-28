@@ -662,7 +662,13 @@ def clean_builds(cfg, dry=False) -> str:
     def record(row, deleted):
         log(cfg, "old build {}: {} file(s) deleted\n{}".format(row["path"], len(deleted), "\n".join(deleted)))
     now = time.time()
-    doc = housekeep_builds.plan(settings, protected, now, check)
+    places = None                                           # a command of the user searches now
+    if not dry:
+        seen = housekeep_space.last_look(_diag(cfg))
+        if seen is None:
+            return "old builds are listed once the first look at the work folders is done"
+        places = housekeep_builds.among(seen["cmake"], seen["vcpkg"], settings["roots"])
+    doc = housekeep_builds.plan(settings, protected, now, check, places=places)
     record_file = f(cfg, "BUILDS").with_suffix(".json")
     try:
         last = json.loads(record_file.read_text(encoding="utf-8"))
@@ -754,14 +760,28 @@ def low_space(cfg) -> str:
         free / GIB, cfg["low_space_warn_gib"]) if free < cfg["low_space_warn_gib"] * GIB else ""
 
 
-def space_note(cfg) -> str:
-    """What the user has to hear about disk space, or "". Measures every folder our work writes to and remembers it."""
+def look(cfg) -> str:
+    """Go on with the walk over every folder our work writes to, for `look_minutes` at most; clean_builds() and space_note()
+    use the last one that was finished -> a line for the session while there is none."""
     given = cfg["builds"].get("roots", []) if isinstance(cfg["builds"], dict) else []
     roots = [housekeep._abs(cfg, p) for p in [*cfg["agent_output"], *cfg["nested_task_roots"], *given, *cfg["watched"]]]
+    low_priority()
+    minutes = _number(_plan_setting(cfg, "look_minutes")) or housekeep.DEFAULTS["look_minutes"]
+    end = time.monotonic() + minutes * 60
+    done = housekeep_space.look(_diag(cfg), [*roots, Path(tempfile.gettempdir())], time.time(),
+                                lambda: time.monotonic() > end, game_check(cfg))
+    return "" if done or housekeep_space.last_look(_diag(cfg)) else \
+        "the first look at the work folders goes on with the next daily run ({:,} folders so far)".format(
+            housekeep_space.folders_so_far(_diag(cfg)))
+
+
+def space_note(cfg) -> str:
+    """What the user has to hear about disk space, or "", from the last look at the work folders and the drive as it is now."""
     check = game_check(cfg)
-    items, now = housekeep_space.measure([*roots, Path(tempfile.gettempdir())], check), time.time()
+    seen, now = housekeep_space.last_look(_diag(cfg)) or {"began": None, "items": []}, time.time()
+    items = [item for item in seen["items"] if item["bytes"] < housekeep_space.WORTH_NAMING or os.path.isdir(item["path"])]
     free = shutil.disk_usage(str(cfg["root"])).free
-    housekeep_space.remember(_diag(cfg), {"at": now, "free": free,
+    housekeep_space.remember(_diag(cfg), {"at": now, "free": free, "look": seen["began"],
                                           "items": {item["path"]: item["bytes"] for item in items}})
     tokens, cwds, guard = housekeep.live_state_tokens(cfg), housekeep.rb_job_cwds(), None
     archived = [housekeep._real(housekeep._abs(cfg, p)) for p in [*cfg["agent_output"], *cfg["nested_task_roots"], *cfg["archive_roots"]]]
@@ -770,7 +790,7 @@ def space_note(cfg) -> str:
         nonlocal guard
         check()
         path = Path(item["path"])
-        if now - item["written"] < cfg["active_hours"] * 3600:
+        if seen["began"] - item["written"] < cfg["active_hours"] * 3600:
             return housekeep_space.IN_USE
         if housekeep._real(path).parent not in archived:
             return "housekeep only cleans old builds there"

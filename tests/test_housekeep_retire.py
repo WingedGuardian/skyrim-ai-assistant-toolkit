@@ -313,6 +313,6 @@ def test_the_user_hears_about_finished_work_with_nowhere_to_go(install, monkeypa
     cfg.update(archive_root=str(cfg["root"] / ".claude/archive"), archive_named=False, limit_gib=1)
     (task / "deep/data.txt").write_bytes(os.urandom(400_000))
     item = {"path": str(task), "bytes": 5 * 1024 ** 3, "written": time.time() - 30 * DAY}
-    monkeypatch.setattr(hd.housekeep_space, "measure", lambda roots, check=None: [item])
+    monkeypatch.setattr(hd.housekeep_space, "last_look", lambda folder: {"began": time.time(), "items": [item]})
     text = hd.space_note(cfg)
     assert "old-task" in text and "would not save enough" in text and "archive_root" in text

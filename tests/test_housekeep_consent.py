@@ -29,6 +29,7 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setattr(h, "sweep_retired", lambda roots: did.append("retired") or quiet)
     monkeypatch.setattr(hd, "run", lambda cfg: did.append("run") or "housekeep: ran")
     monkeypatch.setattr(hd, "clean_builds", lambda cfg: did.append("builds") or "")
+    monkeypatch.setattr(hd, "look", lambda cfg: did.append("look") or "")
     monkeypatch.setattr(hd, "space_note", lambda cfg: did.append("measure") or "")
     monkeypatch.setattr(h, "dir_size", lambda path: did.append("look") or 0)
     return cfg, did, tmp_path / "note.txt"

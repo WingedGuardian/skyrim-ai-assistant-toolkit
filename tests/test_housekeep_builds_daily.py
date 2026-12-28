@@ -32,6 +32,13 @@ def install(tmp_path, monkeypatch):
             os.utime(path, (NOW - days * DAY,) * 2)
     hd.f(cfg, "BUILDS").parent.mkdir(parents=True)
     hd.f(cfg, "BUILDS").with_suffix(".json").write_text(json.dumps({"listed": [str(tmp_path / "projects")], "by": hd.code_sha256()}))
+
+    def look_now(folder):
+        """The last look, as if it had ended this moment: these tests make and move builds after the start."""
+        walk = hd.housekeep_space._start([h._abs(cfg, root) for root in cfg["builds"]["roots"]], NOW)
+        hd.housekeep_space._go_on(walk, lambda: None)
+        return walk
+    monkeypatch.setattr(hd.housekeep_space, "last_look", look_now)
     return cfg, tmp_path / "projects/old/build/CMakeFiles/a.obj"
 
 
@@ -66,9 +73,9 @@ def test_saying_off_stops_the_deleting(install, monkeypatch):
     cfg, old = install
     plan, consent = hd.housekeep_builds.plan, hd.housekeep.consent
 
-    def then_off(*args):
+    def then_off(*args, **kwargs):
         monkeypatch.setattr(consent, "read", lambda root: {"answer": "off", "kinds": []})
-        return plan(*args)
+        return plan(*args, **kwargs)
     monkeypatch.setattr(hd.housekeep_builds, "plan", then_off)
     assert "switched" in hd.clean_builds(cfg) and old.exists()
 
@@ -132,7 +139,7 @@ def test_what_was_deleted_before_a_game_started_is_still_told(install, monkeypat
     assert "deleted" in note and "SkyrimVR.exe" in note and old.exists() != other.exists()
 
 
-def test_the_time_for_deleting_starts_after_the_second_look(install, monkeypatch):
+def test_the_time_for_deleting_starts_after_the_search_right_before_it(install, monkeypatch):
     cfg, old = install
     clock, looks = [0.0], []
     monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: clock[0]))
@@ -144,7 +151,7 @@ def test_the_time_for_deleting_starts_after_the_second_look(install, monkeypatch
         return real(*args)
     monkeypatch.setattr(hd.housekeep_builds, "find", find)
     assert "deleted" in hd.clean_builds(cfg) and not old.exists()
-    assert len(looks) == 2, "one look for the list, one right before deleting, and no third"
+    assert len(looks) == 1, "the list comes from the walk of the day; one search right before deleting, and no second"
 
 
 @pytest.mark.parametrize("named, held", [("old", True), ("projects/old/build", True), ("projects/old/other", False),
@@ -205,13 +212,13 @@ def test_a_slow_plan_does_not_use_up_the_time_for_deleting(install, monkeypatch)
     cfg, old = install
     clock, plan = SimpleNamespace(now=0), hd.housekeep_builds.plan
 
-    def slow(*args):
+    def slow(*args, **kwargs):
         clock.now += 10_000
-        return plan(*args)
+        return plan(*args, **kwargs)
     monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: clock.now))
     monkeypatch.setattr(hd.housekeep_builds, "plan", slow)
     calls = iter([slow, plan])
-    monkeypatch.setattr(hd.housekeep_builds, "plan", lambda *args: next(calls)(*args))
+    monkeypatch.setattr(hd.housekeep_builds, "plan", lambda *args, **kwargs: next(calls)(*args, **kwargs))
     hd.clean_builds(cfg)
     assert not old.exists()
 

@@ -204,7 +204,7 @@ def run_session(monkeypatch, tmp_path, **parts):
     monkeypatch.setattr(h, "_daily_module", lambda: hd)
     monkeypatch.setattr(h, "sweep_temp", parts.pop("sweep", lambda cfg: {"rows": dict(quiet), "failed": []}))
     monkeypatch.setattr(h, "sweep_retired", lambda roots: {"rows": dict(quiet, **{"waiting: no Recycle Bin here": 0}), "waiting_bytes": 0})
-    for name in ("run", "clean_builds", "space_note"):
+    for name in ("run", "look", "clean_builds", "space_note"):
         monkeypatch.setattr(hd, name, parts.get(name, lambda cfg: ""))
     state = tmp_path / "session.txt"
     h.session(cfg, state)
@@ -214,25 +214,25 @@ def run_session(monkeypatch, tmp_path, **parts):
 def test_the_daily_plan_comes_before_everything_that_can_take_an_hour(monkeypatch, tmp_path):
     order = []
     run_session(monkeypatch, tmp_path, sweep=lambda cfg: order.append("sweep") or {"rows": {"recycled": 0, "failed": 0}, "failed": []},
-                run=lambda cfg: order.append("run") or "", clean_builds=lambda cfg: order.append("builds") or "",
+                run=lambda cfg: order.append("run") or "", look=lambda cfg: order.append("look") or "", clean_builds=lambda cfg: order.append("builds") or "",
                 space_note=lambda cfg: order.append("space") or "")
-    assert order == ["sweep", "run", "builds", "space"]      # the sweep has a time limit of its own
+    assert order == ["sweep", "run", "look", "builds", "space"]      # the sweep has a time limit of its own
 
 
 def test_a_game_is_no_failure_until_it_has_been_in_the_way_for_days(monkeypatch, tmp_path):
     def game(cfg):
         raise hd.DailyDeferred("game or VR runtime running: SkyrimVR.exe")
     for _ in range(3):
-        text = run_session(monkeypatch, tmp_path, clean_builds=game, space_note=game)
+        text = run_session(monkeypatch, tmp_path, look=game, clean_builds=game)
         assert "FAILED" not in text and "TELL THE USER" not in text and "SkyrimVR.exe" in text
     now = time.time()
     monkeypatch.setattr(hd.time, "time", lambda: now + 4 * 86400)
-    text = run_session(monkeypatch, tmp_path, clean_builds=game, space_note=game)
+    text = run_session(monkeypatch, tmp_path, look=game, clean_builds=game)
     assert "TELL THE USER" in text
     for part in ("build cleanup", "look at the work folders"):
         assert "Housekeep's {} has not been done for 4 days".format(part) in text
     run_session(monkeypatch, tmp_path)                                       # done once: the count starts again
-    assert "4 days" not in run_session(monkeypatch, tmp_path, clean_builds=game, space_note=game)
+    assert "4 days" not in run_session(monkeypatch, tmp_path, look=game, clean_builds=game)
 
 
 def test_a_game_during_the_measurement_does_not_take_the_warning_away(monkeypatch, tmp_path):
@@ -279,16 +279,26 @@ def game_runs(monkeypatch, tmp_path):
 
 def test_a_running_game_stops_the_search_even_where_there_is_no_build(monkeypatch, tmp_path):
     with pytest.raises(hd.DailyDeferred, match="SkyrimVR.exe"):
-        hd.clean_builds(game_runs(monkeypatch, tmp_path))
+        hd.clean_builds(game_runs(monkeypatch, tmp_path), dry=True)
 
 
-def test_a_running_game_stops_the_measurement(monkeypatch, tmp_path):
+def test_a_running_game_stops_the_look_at_the_work_folders(monkeypatch, tmp_path):
     with pytest.raises(hd.DailyDeferred, match="SkyrimVR.exe"):
-        hd.space_note(game_runs(monkeypatch, tmp_path))
+        hd.look(game_runs(monkeypatch, tmp_path))
+
+
+def test_a_running_game_stops_the_judging_of_large_folders(monkeypatch, tmp_path):
+    cfg = dict(game_runs(monkeypatch, tmp_path), limit_gib=1)
+    (tmp_path / "big").mkdir()
+    big = {"path": str(tmp_path / "big"), "bytes": 9 * 1024 ** 3, "written": 0.0}
+    monkeypatch.setattr(hd.housekeep_space, "last_look", lambda folder: {"began": time.time(), "items": [big], "cmake": [], "vcpkg": []})
+    with pytest.raises(hd.DailyDeferred, match="SkyrimVR.exe"):
+        hd.space_note(cfg)
 
 
 def test_a_running_game_stops_the_look_at_each_file_of_a_build(monkeypatch, tmp_path):
     cfg = game_runs(monkeypatch, tmp_path)
-    monkeypatch.setattr(hd.housekeep_builds, "plan", lambda settings, protected, now, check: protected(tmp_path / "a.obj"))
+    monkeypatch.setattr(hd.housekeep_builds, "plan", lambda settings, protected, now, check, places: protected(tmp_path / "a.obj"))
+    monkeypatch.setattr(hd.housekeep_space, "last_look", lambda folder: {"cmake": [], "vcpkg": []})
     with pytest.raises(hd.DailyDeferred, match="SkyrimVR.exe"):
         hd.clean_builds(cfg)
