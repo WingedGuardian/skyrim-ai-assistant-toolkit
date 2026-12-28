@@ -11,7 +11,7 @@ from conftest import REPO
 from test_skyguard_deletes import INSTALL, _windows_host, decide  # noqa: F401
 
 sys.path.insert(0, str(REPO / "tools"))
-from skyguard import loops, shellparse  # noqa: E402
+from skyguard import audit, engine, loops, paths, shell_rules, shellparse  # noqa: E402
 
 GO = {"S-DEL-INSTALL", "S-DEL-UNRESOLVED", "S-WRITE-PLUGIN"}
 REFUSED = {
@@ -44,6 +44,14 @@ REFUSED = {
     "moved away": 'for f in Data/a.nif; do mv "$f" C:/Temp/x; done',
     "a plugin written over": 'for f in A.esp; do echo x > "Data/$f"; done',
     "after the second loop's harmless words": 'for a in 1 2; do echo "$a"; done; for f in Data; do rm -rf "$f"; done',
+    "a glob that can match the install": 'for d in C:/t7/*; do rm -rf "$d"; done',
+    "a brace expansion": 'for f in {C:/Temp/a,Data}; do rm -rf "$f"; done',
+    "numbers in braces": 'for i in {1..3}; do rm "Data/x$i.esp"; done',
+    "after a comment with an apostrophe": 'for f in Data; do\n  # don\'t keep it\n  rm -rf "$f"\ndone',
+    "a comment at the end, then a pipe": 'for f in Data; do echo "$f" # name\ndone | xargs rm -rf',
+    "trimmed from itself": 'for f in Data/; do f=${f%/}; rm -rf "$f"; done',
+    "made from itself": 'for f in a.esp; do f=${f%.esp}.bak; rm "Data/$f"; done',
+    "one command of several": 'cd Data; for c in "cat a.esp" "rm b.esp"; do $c; done',
     "an unknown name under a spelled-out folder": 'ls Data | while read f; do rm "Data/$f"; done',
     "an unknown name moved from there": 'mv "Data/$X" C:/Temp/x',
     "up and down again": 'rm "Data/sub/$f/../x.esp"',
@@ -69,6 +77,8 @@ ALLOWED = {
     "text that only looks like a loop": "echo 'for f in Data; do rm -rf \"$f\"; done'",
     "a word with a quote and a command in it": "for t in 'a\"; rm -rf Data; echo \"b'; do echo \"$t\"; done",
     "a word whose quote would turn text into commands": "for t in \"don't\"; do echo $t; done; echo 'x; rm -rf Data; y'",
+    "a word that is only printed": 'for t in "x; rm -rf Data" "a > Data/b.esp" "# x"; do echo $t; done',
+    "Python with a quote in it": "for n in \"it's\"; do python -c \"open('C:/Temp/$n.txt','w')\"; done",
     "a counter": 'for i in 1 2 3; do echo "$i" > "C:/Temp/$i.txt"; rm "C:/Temp/$i.txt"; done',
     "decompiled into a scratch folder": 'for f in Data/Scripts/a*.pex; do tools/Champollion/Champollion.exe "$f" -p C:/Temp/out; done',
     "caches": 'for d in __pycache__ .pytest_cache; do rm -rf "tests/$d"; done',
@@ -107,19 +117,56 @@ def test_a_word_that_is_an_option_does_not_hide_a_piped_command():
 
 
 @pytest.mark.parametrize("command, texts", [
-    ('for f in a "b c"; do rm "$f.txt"; done; ls', ['rm "a.txt"; ls', 'rm "b c.txt"; ls']),
-    ("for f in a/b.nif; do cp $f c/${f##*/} ${f%/*}/d ${f%.nif}.bak; done", ["cp a/b.nif c/b.nif a/d a/b.nif.bak"]),
-    ("for f in a; do echo 'as $f' \"$f\" \\$f; done", ["echo 'as $f' \"a\" \\$f"]),
-    ('for a in x; do for b in y; do rm "$a/$b"; done; done', ['for b in y; do rm "x/$b"; done', 'rm "x/y"']),
+    ('for f in a "b c"; do rm "$f.txt"; done; ls', ['rm "a.txt"\n ls', 'rm "b c.txt"\n ls']),
+    ('for f in a "b c"; do rm $f; done', ["rm a\n", 'rm "b" "c"\n']),
+    ("for f in d/*; do rm $f; done", ["rm d/x\n", "rm d/*\n"]),
+    ("for f in a/b.nif; do cp $f c/${f##*/} ${f%/*}/d ${f%.nif}.bak; done", ["cp a/b.nif c/b.nif a/d a/b.nif.bak\n"]),
+    ("for f in a; do echo 'as $f' \"$f\" \\$f; done", ["echo 'as $f' \"a\" \\$f\n"]),
+    ('for a in x; do for b in y; do rm "$a/$b"; done; done', ['for b in y; do rm "x/$b"; done\n', 'rm "x/y"\n\n']),
     ("bash -c 'for f in a; do rm \"$f\"; done'", []), ('for f a b; do rm "$f"; done', []),
-    ('for f in a; do echo "$f"; done | xargs rm', ['{ echo "a"; } | xargs rm']),
-    ("for f in d/*.nif d/x.nif e/x.nif; do rm $f; done", ["rm d/x.nif", "rm e/x.nif"]),
-    ('for f in a; do for f in b; do rm "$f"; done; done', ['for f in a; do { rm "b"; }; done']),
+    ('for f in a; do echo "$f"; done | xargs rm', ['{ echo "a"\n} | xargs rm']),
+    ("for f in d/*.nif d/x.nif e/x.nif; do rm $f; done", ["rm d/x.nif\n", "rm d/*.nif\n", "rm e/x.nif\n"]),
+    ('for f in a; do for f in b; do rm "$f"; done; done', ['for f in a; do { rm "b"\n}; done']),
     ('for f; do rm "$f"; done', []), ('for f in; do rm "$f"; done', []), ('for f in $(ls); do rm "$f"; done', []),
     ("for ((i=0;i<3;i++)); do rm x$i; done", []), ("for f in a; do ls; done", []), ("done; for f in a; do", []),
-], ids=["words", "parts of a path", "quotes and escapes", "two loops", "in a quoted script", "no in", "piped on", "one for all of a kind", "the same name inside", "arguments", "empty", "a listing", "arithmetic", "not used", "broken"])
+], ids=["words", "without quotes", "a glob", "parts of a path", "quotes and escapes", "two loops", "in a quoted script", "no in", "piped on", "one for all of a kind", "the same name inside", "arguments", "empty", "a listing", "arithmetic", "not used", "broken"])
 def test_what_a_loop_is_written_out_as(command, texts):
     assert list(loops.written_out(command)) == texts
+
+
+def test_blank_lines_and_open_braces_cost_no_time():
+    start = time.perf_counter()
+    list(loops.written_out('for f in a; do echo "$f"' + "\n" * 60_000 + "done"))
+    list(loops.written_out("for f in {" + "," * 60_000 + '; do echo "$f"; done'))
+    list(loops.written_out('for f in a; do echo "$f"; read ' + "x " * 30_000 + "; done"))
+    assert time.perf_counter() - start < 10
+
+
+def test_judging_the_readings_stops_after_its_time(monkeypatch):
+    seen = []
+    monkeypatch.setattr(loops, "SECONDS", 0.0)
+    monkeypatch.setattr(shell_rules, "_decide_reading", lambda text, *rest: seen.append(text) or time.sleep(0.05))
+    decide("for f in a b c d; do rm $f; done", cwd="C:/Temp")
+    assert len(seen) <= 1
+
+
+def test_the_refusals_that_guards_off_does_not_open_are_the_engines():
+    never = {code.split(".", 1)[1] for code in engine.NEVER_SHADOW}
+    assert shell_rules.LOOP_NEVER == shell_rules.LOOP_RULES & never and never - shell_rules.LOOP_RULES >= {"S-LIFT-RAW"}
+
+
+@pytest.mark.parametrize("command", ['for f in Data .skyguard; do rm -rf "$f"; done', 'rm -rf Data; for f in .skyguard; do rm -rf "$f"; done'],
+                         ids=["in the same loop", "after a refusal"])
+@pytest.mark.parametrize("off", [True, False], ids=["guards off", "guards on"])
+def test_guards_off_never_opens_what_a_later_name_would_change(command, off):
+    record = audit.Audit("")
+    record.raw = lambda line: None
+    if off:
+        record.hold()
+    roots = paths.roots(INSTALL, "", {"SKYRIM_GAME_ROOT": INSTALL})
+    verdict = shell_rules.decide(command, roots, record, cwd=INSTALL, shell="bash")
+    assert verdict.decision == "deny" and [rule for rule, _ in record.fired] == ["S-DEL-INSTALL"]
+    assert (verdict.never is not None and ".skyguard" in verdict.never.reason) is off
 
 
 def test_a_loop_in_a_quoted_script_has_no_place_in_the_commands_own_text():
