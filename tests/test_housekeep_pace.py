@@ -180,6 +180,35 @@ def test_a_game_is_no_failure_until_it_has_been_in_the_way_for_days(monkeypatch,
     now = time.time()
     monkeypatch.setattr(hd.time, "time", lambda: now + 4 * 86400)
     text = run_session(monkeypatch, tmp_path, clean_builds=game, space_note=game)
-    assert "TELL THE USER" in text and "4 days" in text
-    text = run_session(monkeypatch, tmp_path)
-    assert "4 days" not in text
+    assert "TELL THE USER" in text
+    for part in ("build cleanup", "look at the work folders"):
+        assert "Housekeep's {} has not been done for 4 days".format(part) in text
+    run_session(monkeypatch, tmp_path)                                       # done once: the count starts again
+    assert "4 days" not in run_session(monkeypatch, tmp_path, clean_builds=game, space_note=game)
+
+
+def game_runs(monkeypatch, tmp_path):
+    monkeypatch.setattr(hd, "running_games", lambda names, strict=False: ["SkyrimVR.exe"])
+    monkeypatch.setattr(hd, "low_priority", lambda: None)
+    monkeypatch.setattr(hd.tempfile, "gettempdir", lambda: str(tmp_path / "temp"))
+    (tmp_path / "work" / "task").mkdir(parents=True)
+    (tmp_path / "temp").mkdir()
+    return dict(h.DEFAULTS, root=tmp_path, agent_output=["work"], nested_task_roots=[], watched=[],
+                builds={"mode": "report", "roots": [str(tmp_path / "work")]})
+
+
+def test_a_running_game_stops_the_search_even_where_there_is_no_build(monkeypatch, tmp_path):
+    with pytest.raises(hd.DailyDeferred, match="SkyrimVR.exe"):
+        hd.clean_builds(game_runs(monkeypatch, tmp_path))
+
+
+def test_a_running_game_stops_the_measurement(monkeypatch, tmp_path):
+    with pytest.raises(hd.DailyDeferred, match="SkyrimVR.exe"):
+        hd.space_note(game_runs(monkeypatch, tmp_path))
+
+
+def test_a_running_game_stops_the_look_at_each_file_of_a_build(monkeypatch, tmp_path):
+    cfg = game_runs(monkeypatch, tmp_path)
+    monkeypatch.setattr(hd.housekeep_builds, "plan", lambda settings, protected, now, check: protected(tmp_path / "a.obj"))
+    with pytest.raises(hd.DailyDeferred, match="SkyrimVR.exe"):
+        hd.clean_builds(cfg)
