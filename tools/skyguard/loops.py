@@ -56,8 +56,7 @@ def _braces(raw: str, value: str) -> Optional[List[str]]:
 
 def _values(loop) -> _Values:
     seen, out, every = set(), [], True
-    for raw, value, dynamic in loop.words:
-        every = every and not dynamic
+    for raw, value, _ in loop.words:
         found = None if not value or _UNSAFE.search(value) else _braces(raw, value)
         if found is None:
             every = False

@@ -44,6 +44,8 @@ REFUSED = {
     "moved away": 'for f in Data/a.nif; do mv "$f" C:/Temp/x; done',
     "a plugin written over": 'for f in A.esp; do echo x > "Data/$f"; done',
     "after the second loop's harmless words": 'for a in 1 2; do echo "$a"; done; for f in Data; do rm -rf "$f"; done',
+    "a listing under a spelled-out folder": 'for f in $(ls Data); do rm "Data/$f"; done',
+    "an unknown word under a spelled-out folder": 'for f in "$X"; do rm "Data/$f"; done',
     "a glob that can match the install": 'for d in C:/t7/*; do rm -rf "$d"; done',
     "a brace expansion": 'for f in {C:/Temp/a,Data}; do rm -rf "$f"; done',
     "numbers in braces": 'for i in {1..3}; do rm "Data/x$i.esp"; done',
@@ -119,6 +121,7 @@ def test_a_word_that_is_an_option_does_not_hide_a_piped_command():
 @pytest.mark.parametrize("command, texts", [
     ('for f in a "b c"; do rm "$f.txt"; done; ls', ['rm "a.txt"\n ls', 'rm "b c.txt"\n ls']),
     ('for f in a "b c"; do rm $f; done', ["rm a\n", 'rm "b" "c"\n']),
+    ("for i in {1..3}; do rm x$i; done", ["rm x1\n"]), ("for f in {a,b}/c; do rm $f; done", ["rm a/c\n", "rm b/c\n"]),
     ("for f in d/*; do rm $f; done", ["rm d/x\n", "rm d/*\n"]),
     ("for f in a/b.nif; do cp $f c/${f##*/} ${f%/*}/d ${f%.nif}.bak; done", ["cp a/b.nif c/b.nif a/d a/b.nif.bak\n"]),
     ("for f in a; do echo 'as $f' \"$f\" \\$f; done", ["echo 'as $f' \"a\" \\$f\n"]),
@@ -129,7 +132,7 @@ def test_a_word_that_is_an_option_does_not_hide_a_piped_command():
     ('for f in a; do for f in b; do rm "$f"; done; done', ['for f in a; do { rm "b"\n}; done']),
     ('for f; do rm "$f"; done', []), ('for f in; do rm "$f"; done', []), ('for f in $(ls); do rm "$f"; done', []),
     ("for ((i=0;i<3;i++)); do rm x$i; done", []), ("for f in a; do ls; done", []), ("done; for f in a; do", []),
-], ids=["words", "without quotes", "a glob", "parts of a path", "quotes and escapes", "two loops", "in a quoted script", "no in", "piped on", "one for all of a kind", "the same name inside", "arguments", "empty", "a listing", "arithmetic", "not used", "broken"])
+], ids=["words", "without quotes", "numbers", "braces", "a glob", "parts of a path", "quotes and escapes", "two loops", "in a quoted script", "no in", "piped on", "one for all of a kind", "the same name inside", "arguments", "empty", "a listing", "arithmetic", "not used", "broken"])
 def test_what_a_loop_is_written_out_as(command, texts):
     assert list(loops.written_out(command)) == texts
 
