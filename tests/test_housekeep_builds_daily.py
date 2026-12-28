@@ -139,6 +139,15 @@ def test_what_was_deleted_before_a_game_started_is_still_told(install, monkeypat
     assert "deleted" in note and "SkyrimVR.exe" in note and old.exists() != other.exists()
 
 
+def test_a_game_noticed_while_looking_at_the_next_build_does_not_hide_what_was_deleted(install, monkeypatch):
+    cfg, old = install
+    other = second_old_build(cfg)
+    gone = lambda: not old.exists() or not other.exists()
+    monkeypatch.setattr(hd, "game_check", lambda cfg: lambda: (_ for _ in ()).throw(hd.DailyDeferred("game: SkyrimVR.exe")) if gone() else None)
+    note = hd.clean_builds(cfg)                          # the question before each build still found no game
+    assert "deleted" in note and "SkyrimVR.exe" in note and old.exists() != other.exists()
+
+
 def test_the_time_for_deleting_starts_after_the_search_right_before_it(install, monkeypatch):
     cfg, old = install
     clock, looks = [0.0], []

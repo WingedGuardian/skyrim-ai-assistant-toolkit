@@ -26,7 +26,11 @@ def idle_seconds() -> float:
     last = _LastInput(c.sizeof(_LastInput))
     if not c.windll.user32.GetLastInputInfo(c.byref(last)):
         return 0
-    idle = (c.windll.kernel32.GetTickCount() - last.tick) & 0xFFFFFFFF       # both wrap after 49 days
+    return _seconds_between(last.tick, c.windll.kernel32.GetTickCount())
+
+
+def _seconds_between(touch, now) -> float:
+    idle = (now - touch) & 0xFFFFFFFF                   # both wrap after 49 days
     return idle / 1000 if idle < 1 << 31 else 0         # a touch in this very moment can lie a tick ahead
 
 

@@ -277,6 +277,11 @@ def game_runs(monkeypatch, tmp_path):
                 builds={"mode": "report", "roots": [str(tmp_path / "work")]})
 
 
+@pytest.mark.parametrize("touch, now, seconds", [(1000, 6000, 5), (0xFFFFFC18, 2000, 3), (5010, 5000, 0)])
+def test_the_time_since_the_last_touch_survives_the_wrap_and_a_touch_right_now(touch, now, seconds):
+    assert pace._seconds_between(touch, now) == seconds
+
+
 def test_a_running_game_stops_the_search_even_where_there_is_no_build(monkeypatch, tmp_path):
     with pytest.raises(hd.DailyDeferred, match="SkyrimVR.exe"):
         hd.clean_builds(game_runs(monkeypatch, tmp_path), dry=True)

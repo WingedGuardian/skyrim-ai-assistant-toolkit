@@ -84,7 +84,8 @@ def test_other_folders_to_watch_or_a_damaged_or_very_old_file_start_it_over(monk
     diag = tmp_path / "diag"
     assert not hs.look(diag, [work], NOW, after(1))
     assert hs.look(diag, [other.parent], NOW) and [i["bytes"] for i in hs.last_look(diag)["items"]] == [7]
-    for text in ("{", "[]", '{"roots": 1}', json.dumps({"roots": [hs._key(work)], "began": NOW, "tops": [], "found": {}, "left": [3]})):
+    for text in ("{", "[]", '{"roots": 1}', json.dumps(dict(hs._start([work], NOW), left=[3])),
+                 json.dumps(dict(hs._start([work], NOW), found={"a": 1}))):
         (diag / hs.WALK_FILE).write_text(text)
         assert hs.look(diag, [work], NOW + DAY) and len(hs.last_look(diag)["items"]) == 4
         (diag / hs.LOOK_FILE).unlink()
@@ -141,7 +142,7 @@ def test_before_the_first_look_is_done_only_the_drive_itself_is_spoken_of(monkey
 
 
 def test_a_folder_deleted_since_the_look_is_not_brought_up(monkeypatch, cfg, tmp_path):
-    big = {"path": str(tmp_path / "gone"), "bytes": 400 * 1024 ** 3, "written": NOW - 9 * DAY}
+    big = {"path": str(tmp_path / "gone"), "bytes": 400 * 1024 ** 3, "written": time.time() - 9 * DAY}
     monkeypatch.setattr(hs, "last_look", lambda folder: {"began": time.time(), "items": [big], "cmake": [], "vcpkg": []})
     assert "gone" not in hd.space_note(dict(cfg, limit_gib=1))
 
