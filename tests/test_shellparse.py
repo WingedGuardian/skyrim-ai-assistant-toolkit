@@ -435,7 +435,7 @@ def test_bash_compound_commands(cmd):
 
 
 def test_for_header_words_are_not_a_command():
-    assert set(progs("for rm in a b; do echo $rm; done")) == {"echo"}      # read as written, and once for each word
+    assert progs("for rm in a b; do echo $rm; done") == ["echo"]
 
 
 def test_bash_redirects():
