@@ -731,6 +731,14 @@ def raw_reaches(word: str, base: Optional[str], dialect: str, roots) -> bool:
     return False
 
 
+def known_folder(word: str) -> str:
+    """The folders WORD spells out before its first expansion: `Data/sub/$f.esp` -> `Data/sub`; "" for none, or when what
+    follows climbs out of them again."""
+    head, _, rest = word.partition("$")
+    folder = re.split(r"[/\\][^/\\]*$", head)[0] if re.search(r"[/\\]", head) else ""
+    return "" if ".." in rest else folder
+
+
 # ------------------------------------------------------------------------------------------- the rules
 class Scan(NamedTuple):
     hit: Optional[Hit]
@@ -978,6 +986,12 @@ def scan(command: str, parsed, roots, cwd: str = "", env: Optional[Mapping[str, 
                     return True
         return False
 
+    def in_known_folder(word: str, base, dialect) -> bool:
+        """`rm "Data/$f"`: whatever $f is, it goes from a protected folder that the command names."""
+        folder = known_folder(word)
+        a = targets.resolve(folder, base or "", dialect, env) if folder else None
+        return a is not None and place(a)[0] in RULE_OF and not is_save(place(a + "/x")[1], roots)
+
     literal_moves = {id(original): literal for original, literal in
                      getattr(parsed, "literal_move_splats", ())} if parsed.ok else {}
     for i, e in enumerate(parsed.execs):
@@ -1046,7 +1060,8 @@ def scan(command: str, parsed, roots, cwd: str = "", env: Optional[Mapping[str, 
                         continue
                     if (src is UNRESOLVED or e.stdin_from == "pipe") and piped_reach(i):
                         unresolved_reach = Hit("S-DEL-UNRESOLVED", "")
-                    elif src is not UNRESOLVED and raw_reaches(src, mcwd, e.dialect, roots):
+                    elif src is not UNRESOLVED and (raw_reaches(src, mcwd, e.dialect, roots)
+                                                    or in_known_folder(src, mcwd, e.dialect)):
                         unresolved_reach = Hit("S-DEL-UNRESOLVED", "")
                     continue
                 kind, b = place(a)
@@ -1102,6 +1117,8 @@ def scan(command: str, parsed, roots, cwd: str = "", env: Optional[Mapping[str, 
             if w is UNRESOLVED:
                 continue
             if raw_reaches(w, lit_base, e.dialect, roots) and unresolved_reach is None:
+                unresolved_reach = Hit("S-DEL-UNRESOLVED", "")
+            if unresolved_reach is None and in_known_folder(w, ecwd, e.dialect):
                 unresolved_reach = Hit("S-DEL-UNRESOLVED", "")
             if cd_lost and unknown_dir is None and _everything(w):
                 unknown_dir = Hit("S-DEL-UNKNOWN-DIR", "")
