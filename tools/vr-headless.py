@@ -934,7 +934,7 @@ def restore_authority(context, owner):
         ledger, configured = launch_ledger()
         book = sc.Ledger(ledger)
         foreign = sorted({book.value.get(slot) for slot in sc.SLOTS} - {None, owner}) + (
-            [] if configured else sc.older_claims(owner))
+            [] if configured else sc.older_claims(except_for=owner))
         if foreign:
             raise Refused("{}; another owner ({}) holds a slot now, so this run's files are not restored under "
                           "it. Run `off` again once that turn ends".format(lost, ", ".join(foreign)))
@@ -1537,7 +1537,7 @@ def refuse_foreign_claims(owner) -> None:
         value = shared_claims.Ledger(ledger).value
         held = ["{} = {!r}".format(slot, value.get(slot)) for slot in shared_claims.SLOTS
                 if value.get(slot) not in (None, owner)]
-        held += [] if configured else shared_claims.older_claims(owner)
+        held += [] if configured else shared_claims.older_claims()
     except (OSError, ValueError) as e:
         raise Refused("the shared-claims ledger cannot be read ({}); not launching".format(e))
     if held:
@@ -1577,7 +1577,10 @@ def claim_live_test(owner):
     the slot was already this owner's (then that claim is only touched, never released)."""
     import shared_claims
     name = owner or "vr-headless"
-    ledger, _ = launch_ledger(name)
+    ledger, configured = launch_ledger(name)
+    older = [] if configured else shared_claims.older_claims()
+    if older:
+        raise Refused("cannot start from a turn that other toolkits do not see: " + "; ".join(older))
     slot = shared_claims.SLOTS[1]
     held = False
     try:

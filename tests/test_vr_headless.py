@@ -1859,6 +1859,9 @@ def test_a_run_from_before_the_update_is_ended_in_its_own_ledger_by_the_launcher
     listed.write_text("changed", encoding="utf-8")
     with pytest.raises(mod.Refused, match="older ledger"):
         mod.refuse_foreign_claims("new")
+    for start in (mod.refuse_foreign_claims, mod.claim_live_test):       # a turn kept with --hold: X4 cannot see it there
+        with pytest.raises(mod.Refused, match="older ledger"):
+            start("old")
     monkeypatch.setattr(sc, "running_games", lambda: [])
     mod.seal_test_files("old")
     assert mod.restore_test_files("old") is True and listed.read_text(encoding="utf-8") == "original"
