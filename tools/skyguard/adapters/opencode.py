@@ -13,9 +13,10 @@ def handle(raw, project, event="pre"):
         action = transport.normalize("opencode", raw, shell_patch=patch_paths.shell_patch)
         if event == "notice":
             # The once-per-version "a newer toolkit release is out" line (and a failed update's warning), as Claude
-            # Code and Codex get it at session start; the shared plugin asks once per session and keeps it.
-            from .. import update_check
-            text = update_check.session_note(project)
+            # Code and Codex get it at session start, and their warning about an agent-mailbox entry that is not what setup
+            # writes; the shared plugin asks once per session and keeps it.
+            from .. import session, update_check
+            text = "\n".join(t for t in (update_check.session_note(project), session._mailbox_drift(project)) if t)
             return {"v": 1, "decision": "advise" if text else "allow", "inert": False,
                     "reason": None, "context": text or None}
         if event == "session":

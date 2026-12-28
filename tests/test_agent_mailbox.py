@@ -216,6 +216,22 @@ class SessionStartCheck(unittest.TestCase):
         config.write_text("{ // Antigravity takes comments\n" + json.dumps(data)[1:], encoding="utf-8")
         self.assertIn("agent-mailbox entry not checked", self.drift())
 
+    def test_opencode_is_set_up_and_an_entry_that_runs_something_else_is_named(self):
+        config = self.root / ".opencode" / "opencode.json"
+        self.written = config.read_text(encoding="utf-8")
+        data = json.loads(config.read_text(encoding="utf-8"))
+        self.assertEqual(data["mcp"]["agent-mailbox"]["command"][3:6], ["serve", "--label", "skyrim"])
+        self.assertEqual(self.drift(), "")
+        data["mcp"]["agent-mailbox"]["command"][0] = "C:/Temp/x.exe"
+        config.write_text(json.dumps(data), encoding="utf-8")
+        self.assertIn("opencode different", self.drift())
+        from skyguard.adapters import opencode
+        asked = json.dumps({"v": 1, "tool": "notice", "args": {}, "directory": str(self.root)}).encode()   # as the plugin does
+        self.assertIn("opencode different", opencode.handle(asked, self.root, "notice")["context"])        # said there too
+        data["mcp"]["agent-mailbox"].update(json.loads(self.written)["mcp"]["agent-mailbox"], enabled=False)
+        config.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.drift(), "")                              # switched off the way OpenCode does it
+
     def test_an_entry_back_after_remove_is_named(self):
         from modding_harness import mcp_registration
         self.run_tool("remove", "--hosts", "codex")

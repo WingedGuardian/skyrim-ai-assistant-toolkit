@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Messages between agent sessions: add the shared core's agent-mailbox MCP server to this install.
 
-    python tools/agent-mailbox.py setup  [--hosts claude,codex,antigravity]   add it (setup.sh: --unless-removed)
+    python tools/agent-mailbox.py setup  [--hosts claude,codex,...]   add it (setup.sh: --unless-removed)
     python tools/agent-mailbox.py status [--hosts ...]                        is it registered, and who has joined
     python tools/agent-mailbox.py remove [--hosts ...]                        take it out; setup.sh then leaves it out
     python tools/agent-mailbox.py wake on|off|status                          delivery, for every session on this PC
 
-Without --hosts: setup takes Claude Code and Codex, and Antigravity where its toolkit hook is registered; status and
-remove take all three.
+Hosts: claude, codex, antigravity, opencode. Without --hosts: setup takes Claude Code, Codex and OpenCode, and Antigravity
+where its toolkit hook is registered; status and remove take all four.
 
 The server, the store and the per-prompt MAILBOX line live in the shared core (tools/modding_harness/mailbox.py; the
 line rides the session charter's prompt hook). This file only says WHERE: the server runs this install's vendored
@@ -81,7 +81,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("command", choices=("setup", "status", "remove", "wake"))
     parser.add_argument("state", nargs="?", choices=("on", "off", "status"), help="for `wake`")
-    parser.add_argument("--hosts", default="", help="comma-separated: claude, codex, antigravity")
+    parser.add_argument("--hosts", default="", help="comma-separated: claude, codex, antigravity, opencode")
     parser.add_argument("--unless-removed", action="store_true",
                         help="setup only: skip each host `remove` took the server out of (setup.sh uses this)")
     args = parser.parse_args(argv)
@@ -101,7 +101,7 @@ def main(argv=None) -> int:
         print("waking idle sessions: {}".format("on" if mailbox.wake_enabled() else "off"))
         return 0
     hosts = [h.strip() for h in args.hosts.split(",") if h.strip()] or [
-        h for h in ("claude", "codex", "antigravity")
+        h for h in ("claude", "codex", "antigravity", "opencode")
         if args.command != "setup" or h != "antigravity" or (ROOT / ".agents" / "hooks.json").is_file()]
     if args.command == "setup" and args.unless_removed:
         left = [h for h in hosts if (STATE / REMOVED.format(h)).is_file()]

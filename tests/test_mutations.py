@@ -5922,7 +5922,7 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
     ("tools/skyguard/session.py", '            if (state / ("REMOVED-" + host)).exists() and st != "missing":',
      '            if (state / ("REMOVED-" + host)).exists() and st not in ("missing", "ok"):',
      "tests/test_agent_mailbox.py::SessionStartCheck::test_an_exact_re_add_after_remove_is_named", "session-mailbox-exact-re-add"),
-    ("tools/skyguard/session.py", '            servers = json.loads(raw.decode("utf-8-sig")).get("mcpServers")\n'
+    ("tools/skyguard/session.py", '            servers = json.loads(raw.decode("utf-8-sig")).get("mcp" if host == "opencode" else "mcpServers")\n'
      '            if isinstance(servers, dict) and "agent-mailbox" in servers:',
      '            servers = None\n            if b"agent-mailbox" in raw:',
      "tests/test_agent_mailbox.py::SessionStartCheck::test_an_escaped_or_far_off_key_is_still_read", "session-mailbox-parses-mcp-json"),
@@ -5942,6 +5942,14 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
     ("tools/skyguard/session.py", '("antigravity", ".agents/mcp_config.json")', '("claude", ".mcp.json")',
      "tests/test_agent_mailbox.py::SessionStartCheck::test_an_antigravity_entry_that_runs_something_else_is_named",
      "session-mailbox-reads-antigravity"),
+    ("tools/skyguard/session.py", '("opencode", ".opencode/opencode.json")', '("claude", ".mcp.json")',
+     "tests/test_agent_mailbox.py::SessionStartCheck::test_opencode_is_set_up_and_an_entry_that_runs_something_else_is_named",
+     "session-mailbox-reads-opencode"),
+    ("tools/skyguard/adapters/opencode.py", "session._mailbox_drift(project)", '""',
+     "tests/test_agent_mailbox.py::SessionStartCheck::test_opencode_is_set_up_and_an_entry_that_runs_something_else_is_named",
+     "opencode-notice-names-a-changed-mailbox-entry"),
+    ("setup.sh", 'MBX_HOSTS="${MBX_HOSTS:+$MBX_HOSTS,}opencode"', "true",
+     "tests/test_setup_agent_mailbox.py::test_opencode_gets_the_server_its_plugin_looks_for", "setup-mailbox-for-opencode"),
     ("setup.sh", "    register_mailbox antigravity\n", "    true\n",
      "tests/test_setup_agent_mailbox.py::test_antigravity_gets_the_server_once_its_own_hook_is_registered",
      "setup-mailbox-for-antigravity"),
