@@ -8,8 +8,10 @@ inside VS Code's terminal). Every Codex config used lives in tmp_path -- the use
 """
 from __future__ import annotations
 
+import datetime
 import io
 import json
+import os
 import subprocess
 import sys
 import time
@@ -32,6 +34,14 @@ EXEC_PATCH = CODEX_FX / "rollout-exec-apply-patch.jsonl"  # 5 FileChange items
 CLAUDE_P = FX / "claude" / "transcript-p.jsonl"        # 1 Bash tool_use
 TEMPLATE = (REPO / "agent" / "targets" / "codex" / "hooks.json").read_text(encoding="utf-8")
 SID = "019a0000-aaaa-bbbb-cccc-000000000001"
+
+
+T0 = 1_790_000_000.0            # a little before the excerpts' own times: the log began before their calls
+
+
+def _first_time(path):
+    row = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
+    return datetime.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
 
 
 # --------------------------------------------------------------------------------------------------
@@ -66,7 +76,7 @@ def _sessions(root: Path, agent: str) -> Path:
     return d
 
 
-def _session(root, agent, sid, transcript, calls, hook=None, start=True, t0=1_800_000_000.0):
+def _session(root, agent, sid, transcript, calls, hook=None, start=True, t0=T0):
     """Write a session file: a start line, then one line per (tool) in `calls`."""
     hook = hook or health.COUNTING_HOOKS[agent][0]
     f = _sessions(root, agent) / "sessions" / (sid + ".log")
@@ -241,10 +251,59 @@ def test_coverage_is_unmeasurable_without_a_start_line(tmp_path):
     assert _cov(tmp_path, "codex")[0][4] == "UNMEASURABLE"
 
 
+def _ran_in(tmp_path, agent, folder, name="there.jsonl", hours=0):
+    """The agent's transcript of a session in FOLDER, its lines HOURS later (or earlier) than the excerpt's."""
+    def fn(rows):
+        for r in rows:
+            (r["payload"] if r.get("type") == "session_meta" else r)["cwd"] = str(folder)
+            if r.get("timestamp"):
+                then = datetime.datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")) + datetime.timedelta(hours=hours)
+                r["timestamp"] = then.isoformat().replace("+00:00", "Z")
+    return _rewrite({"claude": CLAUDE_P, "codex": EXEC}[agent], tmp_path / name, fn)
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_a_session_log_copied_from_another_install_is_left_out_and_said(tmp_path, agent):
+    """Moving to a new install copies the old one's session logs; its sessions say nothing about this one."""
+    here, old = _codex_root(tmp_path, "new"), tmp_path / "old"
+    (here / "tools").mkdir()
+    (here / ".claude" / "hooks").mkdir(parents=True)
+    (here / ".claude" / "hooks" / "protect-bash.sh").write_text("", encoding="utf-8")
+    old.mkdir()
+    ours = _session(here, agent, "ours", _ran_in(tmp_path, agent, here / "tools", "here.jsonl"), [])
+    os.utime(ours, (T0, T0))                    # the copied log is the newer one
+    _session(here, agent, "copied", _ran_in(tmp_path, agent, old), [])
+    assert [(r[0], r[4]) for r in _cov(here, agent, last=1)] == [("ours", "DEGRADED")]      # and it takes no place
+    _, text = _report(here, tmp_path / "none.toml")
+    assert "1 session log(s) from another install left out" in text
+
+
+def test_a_folder_name_that_only_starts_like_the_install_is_another_one(tmp_path):
+    (tmp_path / "Skyrim").mkdir()
+    _session(tmp_path / "Skyrim", "claude", SID, _ran_in(tmp_path, "claude", tmp_path / "Skyrim old"), [])
+    assert _cov(tmp_path / "Skyrim", "claude") == []
+
+
+@pytest.mark.parametrize("hours, called, state", [(-1, 0, "NOT EXERCISED"), (1, 1, "DEGRADED")], ids=["before", "after"])
+def test_only_calls_after_the_logs_first_record_are_counted(tmp_path, hours, called, state):
+    """A session older than its log: no hook could record what ran before the log began."""
+    first = _first_time(CLAUDE_P)
+    _session(tmp_path, "claude", SID, _ran_in(tmp_path, "claude", tmp_path, hours=hours), [], t0=first)
+    row, = health._coverage_rows(tmp_path, "claude")
+    assert row[3:5] == (called, state)
+    assert ("1 earlier call" in row[5]) is (hours < 0)
+
+
+def test_a_degraded_session_names_the_tool_and_its_transcript(tmp_path):
+    _session(tmp_path, "claude", SID, CLAUDE_P, [])
+    row, = health._coverage_rows(tmp_path, "claude")
+    assert "Bash 0 of 1" in row[5] and str(CLAUDE_P) in row[5]
+
+
 def test_coverage_groups_by_surface(tmp_path):
     tui = _surface(tmp_path, "codex-tui", "vscode")
-    _session(tmp_path, "codex", "s-exec", EXEC, ["Bash", "apply_patch"], t0=1_800_000_000.0)
-    _session(tmp_path, "codex", "s-tui", tui, ["Bash"], t0=1_800_000_100.0)
+    _session(tmp_path, "codex", "s-exec", EXEC, ["Bash", "apply_patch"], t0=T0)
+    _session(tmp_path, "codex", "s-tui", tui, ["Bash"], t0=T0 + 100)
     rows = {r[0]: r for r in _cov(tmp_path, "codex")}
     assert rows["s-exec"][1:] == ("exec", 2, 2, "HEALTHY")
     assert rows["s-tui"][1:] == ("tui", 1, 2, "DEGRADED")      # the TUI twin ran two calls, one was seen
@@ -357,7 +416,7 @@ def test_session_records_round_trip_a_transcript_path_with_spaces(tmp_path):
     where = "C:/Users/Some One/.codex/sessions/rollout 1.jsonl"
     assert health.session_record(d, SID, "start", "startup", where)
     assert health.session_record(d, SID, "pre-tool", "Bash")
-    transcript, hooked = health._read_session(d / "sessions" / (SID + ".log"))
+    transcript, hooked, _ = health._read_session(d / "sessions" / (SID + ".log"))
     assert transcript == where and hooked == {"pre-tool": {"Bash": 1}}
 
 

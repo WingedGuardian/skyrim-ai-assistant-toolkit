@@ -2,6 +2,9 @@
 
 ## v4.7.0 — unreleased
 
+- **The hook check no longer reports false gaps** (#85). `hook-canary.sh` and `skydoctor` counted sessions whose logs were
+  copied over from an old install, and calls made before a session's log existed. Both read as "hooks missed calls". Now
+  they are left out and named, and a real gap says which tool it was and where the session's transcript is.
 - **Setup warns when Mod Organizer 2's Root Builder will move the toolkit away.** That plugin moves every file it does not
   know out of the game folder when the game closes, so only the toolkit's dot folders were left. Setup and `skydoctor`
   now find it, and `python tools/root_builder.py` prints the exclusions to add and which files were moved already.

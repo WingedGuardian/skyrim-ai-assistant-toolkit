@@ -154,8 +154,8 @@ def _build(root: Path, lock_it=True) -> Bed:
     b.cfg.write_text("\n".join(lines), encoding="utf-8")
     sessions = b.hb("codex") / "sessions"
     sessions.mkdir(parents=True)
-    (sessions / (SID + ".log")).write_text("1800000000.0 start startup {}\n1800000001.0 pre-tool Bash\n"
-                                           "1800000002.0 pre-tool apply_patch\n".format(EXEC), encoding="utf-8")
+    (sessions / (SID + ".log")).write_text("1790000000.0 start startup {}\n1790000001.0 pre-tool Bash\n"
+                                           "1790000002.0 pre-tool apply_patch\n".format(EXEC), encoding="utf-8")
     b.home.mkdir()
     b.manifest()
     if lock_it and WINDOWS:
@@ -593,7 +593,7 @@ def test_codex_a_missing_rules_file_is_not_live(bed):
 @needs_windows
 def test_codex_coverage_short_is_not_live_and_none_recorded_is_unknown(bed):
     log = bed.hb("codex") / "sessions" / (SID + ".log")
-    log.write_text("1800000000.0 start startup {}\n1800000001.0 pre-tool Bash\n".format(EXEC), encoding="utf-8")
+    log.write_text("1790000000.0 start startup {}\n1790000001.0 pre-tool Bash\n".format(EXEC), encoding="utf-8")
     r = [x for x in bed.rows() if x.section == "Layer 3 codex" and x.item.startswith("coverage")]
     assert len(r) == 1 and r[0].status == "not live" and "hooked 1 / called 2" in r[0].reason
     log.unlink()
@@ -607,11 +607,11 @@ def test_claude_coverage_short_is_not_live_like_the_canary_says(bed):
     transcript = REPO / "tests" / "fixtures" / "claude" / "transcript-p.jsonl"     # 1 Bash tool_use
     log = bed.hb("claude") / "sessions" / (SID + ".log")
     log.parent.mkdir(parents=True, exist_ok=True)
-    log.write_text("1800000000.0 start startup {}\n".format(transcript), encoding="utf-8")
+    log.write_text("1790000000.0 start startup {}\n".format(transcript), encoding="utf-8")
     r = [x for x in bed.rows() if x.section == "Layer 3 claude" and x.item.startswith("coverage")]
     assert len(r) == 1 and r[0].status == "not live" and "hooked 0 / called 1" in r[0].reason
     assert _doctor().exit_code(bed.rows()) == 1
-    log.write_text("1800000000.0 start startup {}\n1800000001.0 protect-bash Bash\n".format(transcript),
+    log.write_text("1790000000.0 start startup {}\n1790000001.0 protect-bash Bash\n".format(transcript),
                    encoding="utf-8")
     r = [x for x in bed.rows() if x.section == "Layer 3 claude" and x.item.startswith("coverage")]
     assert len(r) == 1 and r[0].status == "live" and "hooked 1 / called 1" in r[0].reason

@@ -348,8 +348,9 @@ def latency(d, hook, last=200):
 
 
 def _read_session(path):
-    """-> (transcript_path or None, {hook: {tool: n}}). Raises Unmeasurable on a line that does not parse."""
-    transcript, hooked = None, {}
+    """-> (transcript_path or None, {hook: {tool: n}}, time of the first record). Raises Unmeasurable on a line that
+    does not parse."""
+    transcript, hooked, began = None, {}, 0.0
     try:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
     except OSError as e:
@@ -360,37 +361,58 @@ def _read_session(path):
         f = line.split(None, 3)
         if len(f) < 3 or not _TIME.match(f[0]):
             raise Unmeasurable("{}: bad session line {!r}".format(Path(path).name, line[:60]))
+        began = began or float(f[0])
         if f[1] == "start":
             if len(f) == 4:
                 transcript = f[3]
         else:
             per = hooked.setdefault(f[1], {})
             per[f[2]] = per.get(f[2], 0) + 1
-    return transcript, hooked
+    return transcript, hooked, began
 
 
-def _coverage_rows(project, agent, last=5):
+def _of_another_install(project, agent, transcript) -> bool:
+    """The session was started in a folder outside PROJECT, so its log was copied here from another install: these
+    hooks run only for a session started in this one. False when the transcript does not say."""
+    from skyguard import transcripts
+    folder = transcripts.started_in(agent, transcript)
+    if not os.path.isabs(folder):           # none, or a path of another system (WSL reading a Windows session)
+        return False
+    here, there = (os.path.normcase(os.path.realpath(p)) for p in (str(project), folder))
+    return there != here and not there.startswith(here.rstrip(os.sep) + os.sep)
+
+
+def _coverage_rows(project, agent, last=5, others=None):
     """-> [(session, surface, hooked, called, state, why)], newest session first, at most `last`.
 
     `called` counts only the tools the installed matchers cover (Claude: CLAUDE_COVERED_TOOLS; Codex: every
     call). `hooked` is how many of those the guard recorded. HEALTHY hooked >= called, DEGRADED hooked <
     called (calls ran with no hook: the E24 shape; for Claude judged per tool), NOT EXERCISED no calls,
-    UNMEASURABLE the transcript is missing, has no start line, or is not a shape the parser knows."""
+    UNMEASURABLE the transcript is missing, has no start line, or is not a shape the parser knows.
+
+    Calls older than the log's first record are not counted: no hook could record them, and `why` says how many.
+    A session of another install (a log copied along with .claude/backups) has no row; OTHERS, a list, gets its name."""
     from skyguard import transcripts
     d = Path(project) / HB_REL / agent / "sessions"
     try:
         files = sorted((p for p in d.glob("*.log") if p.is_file()),
-                       key=lambda p: (p.stat().st_mtime, p.name), reverse=True)[:last]
+                       key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
     except OSError:
         return []
     rows = []
     for p in files:
+        if len(rows) == last:
+            break
         sid = p.stem
         try:
-            transcript, per_hook = _read_session(p)
+            transcript, per_hook, began = _read_session(p)
             if not transcript:
                 raise Unmeasurable("no start line: the transcript path was never recorded")
-            surface, counts = transcripts.count_calls(agent, transcript)
+            if _of_another_install(project, agent, transcript):
+                if others is not None:
+                    others.append(sid)
+                continue
+            surface, counts, earlier = transcripts.read_calls(agent, transcript, began)
         except (Unmeasurable, transcripts.Unmeasurable) as e:
             rows.append((sid, "?", 0, 0, "UNMEASURABLE", str(e)))
             continue
@@ -403,6 +425,8 @@ def _coverage_rows(project, agent, last=5):
             called = sum(counts.get(t, 0) for t in tools)
             # per tool: a guard line for one tool cannot make up for an unseen call of another
             hooked = sum(min(hooked_by.get(t, 0), counts.get(t, 0)) for t in tools)
+            missed = [(t, hooked_by.get(t, 0), counts[t]) for t in tools if hooked_by.get(t, 0) < counts[t]]
+            earlier = {t: n for t, n in earlier.items() if _claude_covered(t)}
         else:
             called = sum(counts.values())
             # A refused call is recorded by the hook but leaves no transcript item: exclude it from both sides.
@@ -423,9 +447,15 @@ def _coverage_rows(project, agent, last=5):
                 key = category(tool)
                 observed[key] = observed.get(key, 0) + max(0, n - refused.get(tool, 0))
             hooked = sum(min(n, observed.get(key, 0)) for key, n in expected.items())
+            missed = [(key, observed.get(key, 0), n) for key, n in expected.items() if observed.get(key, 0) < n]
         short = hooked < called
         state = "NOT EXERCISED" if called == 0 else "DEGRADED" if short else "HEALTHY"
-        rows.append((sid, surface, hooked, called, state, ""))
+        why = ["recorded " + ", ".join("{} {} of {}".format(*m) for m in missed)] if missed else []
+        if earlier:
+            why.append("{} earlier call(s), from before this log began, not counted".format(sum(earlier.values())))
+        if missed:
+            why.append("transcript: {}".format(transcript))
+        rows.append((sid, surface, hooked, called, state, "; ".join(why)))
     return rows
 
 
@@ -550,11 +580,11 @@ def report(root, stale_min=120, as_json=False, now=None, out=None, codex_config=
             n, p50, p95 = latency(d, h)
             rows.append({"agent": agent, "hook": h, "state": state, "detail": detail,
                          "latency_n": n, "p50_ms": p50, "p95_ms": p95})
-    coverage_rows = {}
+    coverage_rows, others = {}, {}
     for agent in installed:
         if not unreadable and agent in COUNTING_HOOKS:   # an adapted agent has no transcript reader: not measured
             coverage_rows[agent] = [dict(zip(("session", "surface", "hooked", "called", "state", "why"), r))
-                                    for r in _coverage_rows(root, agent, coverage_last)]
+                                    for r in _coverage_rows(root, agent, coverage_last, others.setdefault(agent, []))]
     legacy = []
     if hb.is_dir():
         try:
@@ -594,7 +624,7 @@ def report(root, stale_min=120, as_json=False, now=None, out=None, codex_config=
     if trust is not None:
         _print_trust(trust, rows, out)
     for agent, rs in coverage_rows.items():
-        _print_coverage(agent, rs, out)
+        _print_coverage(agent, rs, out, others.get(agent))
     adapted = [a for a in installed if a.startswith(ADAPTED_DIR + "/")]
     if adapted:
         print("-" * 62, file=out)
@@ -684,7 +714,7 @@ def _print_trust(trust, rows, out):
         print("    {:<10} {}".format(h["status"], ":".join(h["key"].rsplit(":", 3)[-3:])), file=out)
 
 
-def _print_coverage(agent, rs, out):
+def _print_coverage(agent, rs, out, others=None):
     print("-" * 62, file=out)
     print("COVERAGE, {} (last {} session(s): tool calls in the transcript vs calls a hook recorded)".format(
         agent, len(rs)), file=out)
@@ -694,6 +724,9 @@ def _print_coverage(agent, rs, out):
         extra = "  ({})".format(r["why"]) if r["why"] else ""
         print("  {:<13} {:<28} hooked {:>3} / called {:>3}  {}{}".format(
             r["session"][:13], r["surface"], r["hooked"], r["called"], r["state"], extra), file=out)
+    if others:
+        print("  {} session log(s) from another install left out: those sessions ran in another folder".format(
+            len(others)), file=out)
     if agent == "codex":
         print("  claimed surfaces: exec, tui (a surface is claimed only after a live probe; the desktop app and "
               "IDE extensions are not). Coverage lists only sessions the hook SAW: a surface whose hooks never "
