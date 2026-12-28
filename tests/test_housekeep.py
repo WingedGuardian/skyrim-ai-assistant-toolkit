@@ -1237,6 +1237,76 @@ def test_the_sweep_never_follows_a_link_out_of_temp(tmp_path, monkeypatch, alone
     assert result["rows"]["failed"] == 0, "a link is skipped at the candidate stage, not caught by a later check"
 
 
+def test_the_sweep_does_not_walk_a_dir_it_may_not_remove(tmp_path, monkeypatch):
+    """The background brake allows 400 disk operations a second: on a real machine 408 undeclared dirs with 12,510 files
+    kept the sweep busy for more than an hour, and the daily run behind it never started (2026-12-27)."""
+    undeclared = tmp_path / "skyrim-harness-undeclared"
+    (undeclared / "sub").mkdir(parents=True)
+    stale(undeclared)
+    young = tdir(tmp_path, "skyrim-harness-young01", days=0)
+    gone = tdir(tmp_path, "skyrim-harness-declared1")                      # twin: this one is walked, and goes
+    walked = []
+    real = hk._temp_members
+    monkeypatch.setattr(hk, "_temp_members", lambda p: walked.append(p) or real(p))
+    res = hk.sweep_temp(sweep_cfg(), temp=tmp_path, recycler=bin_for(tmp_path))
+    assert walked == [gone] and not gone.exists() and undeclared.exists() and young.exists()
+    assert res["rows"]["kept: disposability unverified"] == 1 and res["rows"]["kept: changed recently"] == 1
+
+
+def test_the_sweep_checks_the_way_to_a_dir_once_and_not_again_for_every_file(tmp_path, monkeypatch):
+    big = tdir(tmp_path, "skyrim-harness-big00001")
+    for i in range(40):
+        (big / "sub" / "{}.txt".format(i)).write_text("x", encoding="utf-8")
+    stale(big)
+    checked = []
+    real = hk.certainty.plain_path
+    monkeypatch.setattr(hk.certainty, "plain_path", lambda p: checked.append(p) or real(p))
+    hk.sweep_temp(sweep_cfg(), temp=tmp_path, recycler=bin_for(tmp_path))
+    assert not big.exists() and big in checked
+    assert len(checked) < 10, "one check per file costs dozens of disk operations each"
+
+
+@pytest.mark.parametrize("deep", ["sub/link", "link"])
+def test_the_sweep_keeps_a_declared_dir_with_a_link_anywhere_inside(tmp_path, deep):
+    temp, outside = tmp_path / "temp", tmp_path / "precious"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep", encoding="utf-8")
+    held = tdir(temp, "skyrim-harness-inner01")
+    link = held / deep
+    try:
+        if os.name == "nt":
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], check=True, capture_output=True)
+        else:
+            os.symlink(outside, link)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("cannot make a directory link here")
+    t = time.time() - 3 * DAY
+    for p in (held / "sub", held):
+        os.utime(p, (t, t))
+    if deep == "link":
+        os.utime(link, (t, t), follow_symlinks=False) if os.name != "nt" else None
+    fake = bin_for(tmp_path)
+    cfg = dict(sweep_cfg(), temp_after_hours=0)
+    result = hk.sweep_temp(cfg, temp=temp, now=time.time() + DAY, recycler=fake)
+    assert fake.got == [] and held.exists() and (outside / "keep.txt").exists()
+    assert result["rows"]["failed"] == 1 and "link" in result["failed"][0]
+
+
+def test_a_dir_whose_contents_cannot_be_listed_is_not_removed(tmp_path, monkeypatch):
+    held = tdir(tmp_path, "skyrim-harness-locked01")
+    real = os.scandir
+
+    def scandir(p="."):
+        if os.path.basename(str(p)) == "sub":
+            raise PermissionError(13, "denied", str(p))
+        return real(p)
+
+    monkeypatch.setattr(hk.os, "scandir", scandir)
+    fake = bin_for(tmp_path)
+    result = hk.sweep_temp(sweep_cfg(), temp=tmp_path, recycler=fake)
+    assert fake.got == [] and held.exists() and result["rows"]["failed"] == 1
+
+
 def test_session_writes_a_note_only_when_there_is_something_to_say(tmp_path, monkeypatch):
     monkeypatch.delenv("SKYGUARD_HOUSEKEEP_SWEEP", raising=False)   # conftest switches the sweep off for every test
     cfg = sweep_cfg()

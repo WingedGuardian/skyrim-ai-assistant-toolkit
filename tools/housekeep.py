@@ -2476,6 +2476,21 @@ def temp_candidates(cfg, temp: Path):
             yield Path(e.path), "toolkit temp"
 
 
+def _temp_members(folder: Path) -> list:
+    """Everything below FOLDER, whose own path was checked for links. A link inside, or a part that cannot be listed, is
+    an error: what was not seen is not offered to the bin."""
+    out, todo = [], [folder]
+    while todo:
+        with os.scandir(todo.pop()) as entries:
+            for e in entries:
+                if e.is_symlink() or getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0) & 0x400:
+                    raise OSError("link/reparse path: {}".format(e.path))
+                out.append(Path(e.path))
+                if e.is_dir(follow_symlinks=False):
+                    todo.append(e.path)
+    return out
+
+
 def sweep_temp(cfg, temp: Path | None = None, now: float | None = None, recycler=None) -> dict:
     """Recycle every candidate that passes the gates, in one batch. What the bin refuses stays where it is."""
     temp = Path(temp or tempfile.gettempdir())
@@ -2493,17 +2508,18 @@ def sweep_temp(cfg, temp: Path | None = None, now: float | None = None, recycler
         return {"rows": rows, "failed": [str(exc)], "temp": str(temp), "preflight_error": str(exc)}
     for p, _why in candidates:
         try:
-            members = [Path(dp)/n for dp, ds, fs in os.walk(p) for n in ds+fs]
-            for f in [p, *members]:
-                certainty.plain_path(f)
-            if any(certainty.rolling_protection(f, guard) for f in [p, *members]) or any('backup' in f.name.lower() for f in members if f.is_dir()):
-                rows['kept: protected'] += 1
+            # Cheapest first. The background brake allows a few hundred disk operations a second, so walking dirs that
+            # may not go anyway kept this sweep, and the daily run behind it, busy for over an hour (2026-12-27).
+            certainty.plain_path(p)
+            if _newest_shallow(p) > cutoff:
+                rows["kept: changed recently"] += 1
                 continue
             if not certainty.disposable_temp(p, cfg['root']) and certainty.obsolete_reason(p, cfg):
                 rows['kept: disposability unverified'] += 1
                 continue
-            if _newest_shallow(p) > cutoff:
-                rows["kept: changed recently"] += 1
+            members = _temp_members(p)
+            if any(certainty.rolling_protection(f, guard) for f in [p, *members]) or any('backup' in f.name.lower() for f in members if f.is_dir()):
+                rows['kept: protected'] += 1
                 continue
         except (OSError, ValueError) as exc:
             rows['failed'] += 1
