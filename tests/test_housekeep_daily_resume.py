@@ -682,14 +682,54 @@ def test_a_folder_used_since_its_facts_were_saved_is_not_planned(folders, monkey
     assert sorted(planned(cfg)) == ["b", "c", "d"]
 
 
-def test_facts_older_than_a_day_are_collected_again(folders, monkeypatch):
+def test_the_copy_that_is_kept_is_not_taken_from_a_folder_in_use_by_now(folders, monkeypatch):
+    """Both names of a linked file become read-only: the next write of whoever works there would fail."""
+    cfg, walked = folders
+    cfg.update(archive_enabled=False, min_bytes=1000)
+    let_go = stop_after(monkeypatch, walked, 4)
+    hd.run(cfg)
+    let_go()
+    (cfg["root"] / "out/a/deep/notes.txt").write_text("somebody works here again")
+    hd.run(cfg)
+    links = [a for a in json.loads(hd.f(cfg, "PLAN").read_text(encoding="utf-8"))["actions"] if a["class"] == "link"]
+    assert [Path(a["canonical"]).parts[-3] for a in links] == ["a", "a", "a"], "the saved facts still call it idle"
+    before = {name: (cfg["root"] / "out" / name / "deep/data.txt").stat().st_nlink for name in "abcd"}
+    reasons = {h.check(a, dict(cfg, active_hours=48), h.Guard(cfg), time.time()) for a in links}
+    assert len(reasons) == 1 and "kept copy" in reasons.pop()
+    h.apply({"actions": links}, dict(cfg, approved_sha256=h.cleanup_code_sha256()), recycler=lambda paths: {p: None for p in paths}, summary=True)
+    data = cfg["root"] / "out/a/deep/data.txt"
+    assert before == {name: 1 for name in "abcd"} and data.stat().st_nlink == 1 and os.access(data, os.W_OK)
+
+
+def test_an_entry_that_lags_behind_does_not_put_a_folder_off(folders, monkeypatch):
+    cfg, _ = folders
+    real = h._scan_task
+    monkeypatch.setattr(h, "_scan_task", lambda folder: dict(real(folder), wrote=time.time() - 60 * 86400))     # an entry that lags behind
+    hd.run(cfg)
+    assert sorted(planned(cfg)) == ["a", "b", "c", "d"], "judged by the exact reading, 40 days, and not put off for the difference"
+
+
+def test_a_size_that_turns_out_smaller_no_longer_counts_against_the_budget(folders, monkeypatch):
+    cfg, walked = folders
+    big = 3 * 1024 ** 3
+    for name in "abcd":
+        path = cfg["root"] / "out" / name / "deep/data.txt"
+        os.utime(path, (path.stat().st_atime, time.time() - 9 * 86400))         # idle for the budget, too young without it
+    real = h._scan_task
+    monkeypatch.setattr(h, "_scan_task", lambda folder: dict(real(folder), bytes=big))
+    cfg["budget_gib"] = 1
+    hd.run(cfg)
+    assert sorted(planned(cfg)) == ["a", "b", "c"], "by the time it gets to the last one, the rest is within the budget"
+
+
+def test_facts_older_than_three_days_are_collected_again(folders, monkeypatch):
     cfg, walked = folders
     let_go = stop_after(monkeypatch, walked, 4)
     hd.run(cfg)
     let_go()
     walked.clear()
     now = time.time()
-    monkeypatch.setattr(h.time, "time", lambda: now + 25 * 3600)
+    monkeypatch.setattr(h.time, "time", lambda: now + 73 * 3600)
     hd.run(cfg)
     assert sorted(walked) == ["a", "b", "c", "d"]
 

@@ -270,7 +270,7 @@ def _daily_task_activity(folder: Path) -> float:
     return _daily_task_facts(folder)["latest"]
 
 
-TASK_FACTS_GOOD_FOR = 86400         # a plan cut short goes on with them; an older one looks at the folder again
+TASK_FACTS_GOOD_FOR = 3 * 86400     # a plan cut short goes on with them the next day; an older one looks at the folder again
 
 
 def _daily_task_facts(folder: Path) -> dict:
@@ -825,9 +825,11 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
         planning_checkpoint()
         if (t / KEEP_PIN).exists() and fp[1] >= cfg["pin_warn_gib"] * GIB:
             pins.append((t, fp[1]))
-        # The budget lowers the bar for agent_output only; an archive_roots entry's own age is the user's number.
-        due = closed or idle >= days or (over and not from_root and idle >= cfg["min_idle_days"])
-        if not due or idle < cfg["min_idle_days"] and not closed:
+
+        def due():
+            # The budget lowers the bar for agent_output only; an archive_roots entry's own age is the user's number.
+            return closed or idle >= cfg["min_idle_days"] and (idle >= days or bool(over) and not from_root)
+        if not due():
             keep("kept: archive folder not due yet", fp[1], from_root)
             continue
         why = is_done(t, idle, tokens, cwds, guard)
@@ -835,12 +837,16 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
             keep("kept: archive folder not done ({})".format(why), fp[1], from_root)
             continue
         if hinted:                                              # the facts can be hours old, and apply compares exactly
+            size = fp[1]
             try:
                 fp, wrote, read = archive_facts(t)
             except OSError as exc:
+                inventory["candidates_held"] += 1
                 held.append({"path": str(t), "reason": str(exc), "bytes": None, "scope": "archive"})
                 continue
-            if wrote > now - idle * DAY + 1 or read > now - cfg["read_veto_hours"] * 3600:
+            total, idle = total + fp[1] - size, (now - wrote) / DAY
+            over = cfg["budget_gib"] and total > cfg["budget_gib"] * GIB
+            if not due() or read > now - cfg["read_veto_hours"] * 3600:
                 keep("kept: archive folder used while the plan was made", fp[1], from_root)
                 continue
         place = archive_place(cfg, t, fp[1])
@@ -1436,7 +1442,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
             hashed.setdefault(h or blake(f), []).append((f, task))
         for h, files in hashed.items():
             files.sort(key=lambda x: str(x[0]).lower())
-            canon = files[0][0]
+            canon, canon_task = files[0]
             count("kept: canonical copy of a duplicate set" if len(files) > 1
                   else "kept: below min_bytes / not duplicated", size)
             for f, task in files[1:]:
@@ -1448,7 +1454,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
                     count("kept: already hard-linked", size)
                     continue
                 act({"class": "link", "path": str(f), "bytes": size, "hash": h,
-                     "canonical": str(canon), "task": str(task)},
+                     "canonical": str(canon), "canonical_task": str(canon_task), "task": str(task)},
                     "plan: duplicate -> hard link (bytes freed)")
 
     # ---- launch logs
@@ -2080,6 +2086,10 @@ def check(action, cfg, guard: Guard, now: float, memo: _Memo | None = None) -> s
             return "canonical copy changed or gone"
         if guard.why_protected(c):
             return "canonical copy is protected"
+        # Both names become read-only, so nobody may be working beside the kept copy either.
+        if not action.get("canonical_task") or not _strictly_inside(_real(c), _real(Path(action["canonical_task"]))) or \
+                memo.task_newest(action["canonical_task"]) > now - cfg["active_hours"] * 3600:
+            return "the kept copy's task folder is in use (active)"
         if p.stat().st_nlink != 1 or c.stat().st_nlink != 1 + memo.links.get(_key(c), 0):
             return "hard-linked elsewhere since the plan (ownership unknown)"
     if action["class"] == "archive":

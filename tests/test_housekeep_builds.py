@@ -278,6 +278,17 @@ class NewestBuilds(Base):
         old = self.tree("old", 9, files=files)
         self.assertEqual(self.shop(old) & set(files), set(files), "an older build is not debugged any more")
 
+    def test_a_rule_about_files_that_stay_anyway_does_not_hold_the_workshop(self):
+        one = self.tree("one", 3, shop=True)
+        for held in (one / "CMakeFiles/core.dir/a.obj",):
+            self.held[str(held)] = "protected_globs"
+        plan = self.plan()
+        self.assertEqual(self.shop(one), self.SHOP)
+        done = hb.apply(plan, dict(self.cfg), protected=lambda p: self.held.get(str(p), ""), now=NOW)
+        self.assertEqual((done["files"], done["left"]), (2, []))
+        self.held[str(one / "vcpkg_installed/vcpkg/blds/zlib/z.obj")] = "protected_globs"
+        self.assertEqual(self.shop(one), set())
+
     def test_the_size_of_a_build_that_stays_is_all_a_compiler_would_make_again(self):
         self.tree("fresh", 1, shop=True)
         build = self.tree("one", 3)
@@ -445,6 +456,15 @@ class Deleting(Base):
         done = self.apply()
         self.assertEqual((done["files"], done["left"]), (4, []))
         self.assertFalse(path.exists())
+
+    def test_a_read_only_file_with_a_second_name_stays_as_it_is(self):
+        path, other = self.old / "vcpkg_installed/vcpkg/blds/zlib/z.obj", self.top / "kept-copy.obj"
+        os.link(path, other)
+        os.chmod(path, 0o444)
+        done = self.apply()
+        self.assertEqual((done["files"], len(done["left"])), (3, 1))
+        self.assertTrue(path.exists() and not os.access(other, os.W_OK))
+        os.chmod(path, 0o666)
 
     def test_each_build_is_recorded_as_it_is_done_also_when_the_run_breaks_off(self):
         seen = []

@@ -345,6 +345,8 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
         if not why:                                         # once more, just before: a build may have started meanwhile
             try:
                 build = _study(Path(row["path"]), roots[row["path"]], check)
+                if row.get("newest"):                       # the rules are asked about what may go, as for the list
+                    build["files"] = [f for f in build["files"] if _built_with(f[0], build)]
                 why = _why_kept(build, settings, protected, time.time() if now is None else now, live)
             except (OSError, KeyError) as error:
                 why = "could not be read ({})".format(error)
@@ -369,7 +371,8 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
                     try:
                         os.unlink(path)
                     except PermissionError:
-                        if os.name != "nt" or not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+                        # The attribute belongs to every name of the file: housekeep's own links are read-only on purpose.
+                        if os.name != "nt" or info.st_nlink != 1 or not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
                             raise
                         os.chmod(path, stat.S_IWRITE)
                         os.unlink(path)
