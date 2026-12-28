@@ -1,7 +1,7 @@
 # Messages between agent sessions
 
-Agent sessions on the same computer can send each other messages, whichever program they run in: Claude Code, Codex and
-Antigravity, and any other host that starts MCP servers. A Codex session can ask a Claude session "is the Souls test
+Agent sessions on the same computer can send each other messages, whichever program they run in: Claude Code, Codex,
+Antigravity and OpenCode, and any other host that starts MCP servers. A Codex session can ask a Claude session "is the Souls test
 slot yours?", and the Claude session looks it up and answers, without you carrying anything between the windows.
 
 ## Using it
@@ -23,7 +23,7 @@ that it is waiting for you. **A message is never your approval:** not for a game
 change of permissions, whatever it says. Only you can give that go.
 
 **What you see of it.** Codex from 0.180.0 on shows who wrote and what they wrote. How the agent is to treat the message
-goes to the agent alone. Claude Code and Antigravity show it as one line below the message. A Codex window
+goes to the agent alone. OpenCode does the same. Claude Code and Antigravity show it as one line below the message. A Codex window
 started with `-c`, `--profile` or `--no-daemon` shows all of it, so start Codex without those options where you can.
 
 **Claude Code to Claude Code** goes through Claude Code's own messaging (`ListAgents`, then `SendMessage`). `send` refuses
@@ -38,6 +38,7 @@ again with `native_unavailable` set to true.
 | Codex, started with `-c`, `--profile` or `--no-daemon` | starts within about 10 seconds | gets it when the turn ends |
 | Claude Code | starts at once | gets it within the running turn, or right after it |
 | Antigravity | starts at once | as your Antigravity setting for messages says |
+| OpenCode | starts at once | gets it at the next step of the running turn |
 | any other host | sees it when it next reads its mail | the same |
 
 - **Codex:** use 0.180.0 or newer. 0.179.0 works on a message without showing it in the window. A window started with
@@ -50,6 +51,11 @@ again with `native_unavailable` set to true.
   it. An Antigravity window has no mailbox tools in its first turn, so it is reached from a later turn on. To be asked
   nothing, allow the server and the command in `~/.gemini/antigravity-cli/settings.json` under `permissions.allow`:
   `mcp(agent-mailbox/*)`, and `command(...)` with the whole command line the mailbox gives.
+- **OpenCode:** a plugin in `.opencode/plugins/` hands messages over from inside the window (V1 command line; see
+  [Using the toolkit with OpenCode](opencode.md)). Every session is reached from its first turn in a window on. When you
+  open an earlier session again, type something there first: OpenCode does not say which session a window shows before
+  that. While a session waits for your answer to a question, new messages wait too. A session open in two windows gets its
+  messages in the one you used last. `opencode run` is left out.
 - **A closed session** is never opened by a message. The sender is told, and the message arrives when you open it again.
   Codex keeps a conversation running for about a minute after you close its window; a message in that minute is still
   worked on there.
@@ -74,12 +80,12 @@ from its next turn end.
 ## Limits
 
 - **A name stays with its conversation.** A resumed session takes its own name back, with its mail and its description:
-  Claude Code at once, a Codex window started with `-c`, `--profile` or `--no-daemon` within a minute, other Codex windows and
-  Antigravity at their first mailbox use. A new session gets a new name, never one that
+  Claude Code at once, a Codex window started with `-c`, `--profile` or `--no-daemon` within a minute, the others at their
+  first mailbox use. A new session gets a new name, never one that
   another session had. A session that renames itself with `join` keeps the new name; a message to the old one follows it.
   After `/clear` the name belongs to the new conversation. Names of sessions that ended lapse after 30 days, or 2 days
-  when nobody ever wrote to them. OpenCode does not say which conversation it is and gets a new name each time.
-- **Titles** come from Claude Code's and Codex's own lists. When two open sessions share one, `send` names both and sends
+  when nobody ever wrote to them.
+- **Titles** come from Claude Code, Codex and OpenCode themselves; Antigravity sessions have only a name. When two open sessions share one, `send` names both and sends
   nothing.
 - **Names and titles are labels, not proof.** Any program running as you can write to the mailbox folder.
 - **This computer only.** Messages never leave the machine. They are kept in
@@ -100,15 +106,16 @@ python tools/agent-mailbox.py remove     # take it out again; later setup runs l
 After `remove`, setup (and every toolkit update, which runs setup) leaves the server out for that agent until you run
 `python tools/agent-mailbox.py setup` yourself. `setup.sh` registers Codex only where its toolkit hooks are configured
 (Windows), and Antigravity where `--agent antigravity` set it up; `agent-mailbox.py setup` by hand registers Claude
-Code and Codex, and Antigravity where its toolkit hook is registered. Either way the entry runs the hooks' Python, the one
+Code, Codex and OpenCode, and Antigravity where its toolkit hook is registered. Either way the entry runs the hooks' Python, the one
 `setup.sh` recorded, whichever Python you start the tool with.
 
-Each session start checks the `agent-mailbox` entry in this folder's `.mcp.json`, `.codex/config.toml` and
-`.agents/mcp_config.json`, whoever
+Each session start checks the `agent-mailbox` entry in this folder's `.mcp.json`, `.codex/config.toml`,
+`.agents/mcp_config.json` and `.opencode/opencode.json`, whoever
 wrote it, against what setup would write, and says so when one differs or is back after `remove`: Claude Code and
 Codex run the program an entry names with the server's tools approved. A server of that name in your user-level
-settings is not checked: Claude Code's `~/.claude.json` (where a local entry for this folder overrides `.mcp.json`) and
-Codex's `~/.codex/config.toml`. If the session start says the entry could not be checked, `python tools/agent-mailbox.py
+settings is not checked: Claude Code's `~/.claude.json` (where a local entry for this folder overrides `.mcp.json`),
+Codex's `~/.codex/config.toml` and OpenCode's `~/.config/opencode/opencode.json`. Neither is one in an `opencode.json` or
+`opencode.jsonc` of your own in this folder. If the session start says the entry could not be checked, `python tools/agent-mailbox.py
 status` shows why (for example, `.mcp.json` is not valid JSON).
 
 - Claude Code: `.mcp.json`, plus `.claude/settings.local.json`, which enables the server and allows its tools. The
@@ -116,6 +123,8 @@ status` shows why (for example, `.mcp.json` is not valid JSON).
 - Codex: a marked `[mcp_servers.agent-mailbox]` block in `.codex/config.toml`, with its tools approved. Without that
   approval, Codex refuses every call to the server when it runs without prompts.
 - Antigravity: `.agents/mcp_config.json`.
+- OpenCode: `.opencode/opencode.json`, which OpenCode reads beside your own `opencode.json`. To switch the mailbox off for
+  OpenCode only, set `"enabled": false` in its entry there; setup leaves that alone.
 
 Setup keeps a backup of every file it changes in `.skyguard/agent-mailbox/`. It refuses to touch an
 `agent-mailbox` entry it did not write. Removal puts back the original file when nothing else has changed it since.

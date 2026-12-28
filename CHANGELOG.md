@@ -5,6 +5,7 @@
 - **The guard reads shell loops.** `for f in Data; do rm -rf "$f"; done` was allowed, although `rm -rf Data` is refused.
   A loop is now judged for each name it spells out, and an unknown name under a protected folder that the command names
   (`rm "Data/$f"`) is refused. Names that only the run knows (`ls | while read f; do rm "$f"; done`) are still not seen.
+- **A setup guide for OpenCode**, with a check that the guard really blocks: `docs/opencode.md` (#88).
 - **The session ledger starts by itself** (#96). It said nothing while it was empty, so no session ever started one. Now
   every session is told to set its mission and list what was agreed: at the start, and in Claude Code at every prompt
   until it has. The instructions for agents carry the rule.
@@ -20,7 +21,7 @@
   text or as a file, that writes or deletes a protected file under a name it spells out is refused like the same shell
   command. A name the script puts together itself still passes, as with `python -c`.
 - **Agent sessions can message each other, across programs.** Setup adds an `agent-mailbox` MCP server for Claude Code,
-  Codex and Antigravity. A message reaches the other session by itself, idle or working. That session treats it as a
+  Codex, Antigravity and OpenCode. A message reaches the other session by itself, idle or working. That session treats it as a
   teammate's request: it acts on it, answers the sender, and asks you when only you can decide. A message never counts
   as your approval. See `docs/agent-mailbox.md`.
 - **Sessions are addressed by name or by the title you see**, and listed with what each is doing: idle, busy,
@@ -55,7 +56,7 @@
   turn, are told it is not a queue wait, and are refused after five minutes with the file, its note and its age,
   instead of waiting out their timeout. Other games' launchers and a user's play session in the same queue do not
   get this check. Nothing in the toolkit clears a declared hold. Without the declaration file nothing changes.
-- Shared preservation core pinned to 6e85ddc (adds the agent mailbox, its MCP server, its registration and waking; the
+- Shared preservation core pinned to aa9537f (adds the agent mailbox, its MCP server, its registration and waking; the
   ledger's reminder; declared files are backed up and restored as a stream).
 
 ## v4.6.0 — 2026-12-23

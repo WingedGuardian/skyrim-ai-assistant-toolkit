@@ -1485,7 +1485,8 @@ fi
 # --- Messages between agent sessions (4.7): the shared core's agent-mailbox MCP server ---
 # Registered for the agents this run configures: Claude Code in .mcp.json and settings.local.json, Codex as one marked
 # block in .codex/config.toml (only where its hooks are configured: Codex is Windows-only here), Antigravity in
-# .agents/mcp_config.json (below, once its own hook is registered). It runs this install's
+# .agents/mcp_config.json (below, once its own hook is registered), OpenCode in .opencode/opencode.json, where its plugin
+# agent-mailbox.js finds it. It runs this install's
 # vendored core with the hooks' interpreter (docs/agent-mailbox.md). `python tools/agent-mailbox.py remove` takes it
 # out, and --unless-removed then keeps this step from adding it back. A refusal (an agent-mailbox entry this toolkit
 # did not write) is a warning, not a failed setup: nothing else depends on the mailbox.
@@ -1493,6 +1494,9 @@ MBX_HOSTS=""
 if [ -n "$DO_CLAUDE" ]; then MBX_HOSTS="claude"; fi
 if [ -n "$DO_CODEX" ] && [ "$CODEX_STATE" = "configured" ] && [ "$HOOKS_MISSING_CODEX" = 0 ]; then
     MBX_HOSTS="${MBX_HOSTS:+$MBX_HOSTS,}codex"            # its tools are auto-approved: only where its hooks are whole
+fi
+if [ -n "$DO_OPENCODE" ] && [ -f "$GAME_DIR/.opencode/plugins/agent-mailbox.js" ]; then
+    MBX_HOSTS="${MBX_HOSTS:+$MBX_HOSTS,}opencode"
 fi
 MBX_WARNING=""
 register_mailbox() {                                      # $1: the hosts

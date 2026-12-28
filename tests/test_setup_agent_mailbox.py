@@ -57,6 +57,15 @@ def test_codex_gets_no_block_when_one_of_its_hook_scripts_is_missing(tmp_path):
     assert MARK not in (game / ".codex" / "config.toml").read_bytes()
 
 
+def test_opencode_gets_the_server_its_plugin_looks_for(tmp_path):
+    game = make_game(tmp_path)
+    r = run_setup(game, args=("--agent", "opencode"))
+    assert "message each other" in _out(r), _out(r)[-3000:]
+    entry = json.loads((game / ".opencode" / "opencode.json").read_text(encoding="utf-8"))["mcp"]["agent-mailbox"]
+    assert entry["type"] == "local" and entry["enabled"] is True and entry["command"][3:6] == ["serve", "--label", "skyrim"]
+    assert "createMailbox" in (game / ".opencode" / "plugins" / "agent-mailbox.js").read_text(encoding="utf-8")
+
+
 def test_antigravity_gets_the_server_once_its_own_hook_is_registered(tmp_path):
     game = make_game(tmp_path)
     r = run_setup(game, args=("--agent", "antigravity"))

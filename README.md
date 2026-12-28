@@ -535,11 +535,17 @@ so delete old files whenever you like. Codex has the ledger, but no first-prompt
 
 ## Messages between agent sessions
 
-Claude Code, Codex and Antigravity sessions on the same computer can send each other messages through the
+Claude Code, Codex, Antigravity and OpenCode sessions on the same computer can send each other messages through the
 `agent-mailbox` MCP server that setup adds: "ask the Codex session which option it prefers". The other session gets the
 message by itself, idle or working, acts on it and answers (`python tools/agent-mailbox.py wake off` switches that
 off). A message is a teammate's request, never your approval for anything. Details, limits and removal:
 [docs/agent-mailbox.md](docs/agent-mailbox.md).
+
+## Using with OpenCode
+
+Run `bash setup.sh --agent opencode`, then start `opencode` (the V1 command line) in your Skyrim folder; it loads the
+toolkit's plugins by itself. [docs/opencode.md](docs/opencode.md) has the steps, a check that the guard really blocks,
+and which versions were checked. OpenCode Desktop and V2 are not supported.
 
 ## Using with Codex
 

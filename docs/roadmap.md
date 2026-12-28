@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 4.7 | CI and repository maintenance · #40, #44 (built) | The pre-push gate reuses a pass only for unchanged inputs. Skyrim and X4 use the same shared CI policy and keep their required jobs. |
 | 4.7 | Antigravity · #79–84 (built), #91 with pull request #93 | CLI and IDE tools, MCP calls and the code of workflow scripts reach the guard. Setup installs and updates the hook. The docs name what is not seen. |
-| 4.7 | Messages between agent sessions (Claude Code, Codex and Antigravity built; OpenCode next), with its setup guide · #88 | One machine-local mailbox. A message is a teammate's request and never the user's approval. Delivery, order and an unreachable recipient are verified in each host. |
+| 4.7 | Messages between agent sessions (built for Claude Code, Codex, Antigravity and OpenCode), with OpenCode's setup guide · #88 | One machine-local mailbox. A message is a teammate's request and never the user's approval. Delivery, order and an unreachable recipient are verified in each host. |
 | 4.7 | Test runs keep their queue turn · #95 (built) | A runner that holds the turn restores its files before the slots are free. One real game run confirms it. |
 | 4.7 | Mod Organizer 2's Root Builder (built) | Setup and `skydoctor` warn before it moves the toolkit out of the game folder, and name the exclusions to add. |
 | 4.7 | Reports from users · #85, #92 | The hook canary grades only this install's sessions, and only calls made since their log began. The docs say which common modding MCP servers the guard does not judge and why, each server's names checked against its own tool list. |
