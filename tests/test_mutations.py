@@ -5954,14 +5954,12 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
      "tests/test_setup_agent_mailbox.py::test_codex_gets_no_block_when_its_hooks_are_not_configured", "setup-mailbox-codex-only-when-configured"),
     ("setup.sh", "            setup --unless-removed --hosts", "            setup --hosts",
      "tests/test_setup_agent_mailbox.py::test_a_mailbox_removed_by_hand_stays_out_on_the_next_setup", "setup-mailbox-respects-removal"),
+    ("tools/session-charter.sh", '[ -n "$ROOT" ] || exit 0\n', '[ -n "$ROOT" ] || exit 0\n[ -e "$ROOT/.agent-sessions/$SID.ledger.jsonl" ] || exit 0\n',
+     "tests/test_session_charter.py::test_every_prompt_asks_for_the_ledgers_mission_until_it_is_set", "charter-hook-asks-a-session-without-a-ledger"),
+    ("tools/skyguard/session.py", '                extra += " " + ledger.REQUIRED', '                pass',
+     "tests/test_session_charter.py::test_the_start_text_asks_for_the_mission_also_when_it_is_cut_short[no room]", "session-start-cut-short-asks-for-the-mission"),
     ("setup.sh", 'SETUP_WARNINGS="$MBX_WARNING"', 'SETUP_WARNINGS=""',
      "tests/test_setup_agent_mailbox.py::test_a_foreign_mailbox_entry_is_a_warning_not_a_failed_setup", "setup-mailbox-refusal-warns"),
-    ("tools/session-charter.sh", "    [ ${#_PENDING[@]} -gt 0 ] || exit 0", "    exit 0",
-     "tests/test_session_charter.py::test_unread_mail_is_named_even_where_the_prompt_would_skip_python",
-     "charter-hook-unread-mail-starts-python"),
-    ("tools/session-charter.sh", "    [ ${#_PENDING[@]} -gt 0 ] || exit 0", "    true",
-     "tests/test_session_charter.py::test_first_prompt_records_the_origin_and_later_prompts_skip_python",
-     "charter-hook-no-mail-skips-python"),
     # A queue turn held by the parent process of a run is left to that parent when it asks (issue #95); every other
     # turn is handled as before, and a refused run's cleanup never frees a live holder's turn.
     ('tools/shared_claims.py', '        if parent_started is None or parent_started > child_started:',

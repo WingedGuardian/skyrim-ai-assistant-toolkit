@@ -5,6 +5,9 @@
 - **The guard reads shell loops.** `for f in Data; do rm -rf "$f"; done` was allowed, although `rm -rf Data` is refused.
   A loop is now judged for each name it spells out, and an unknown name under a protected folder that the command names
   (`rm "Data/$f"`) is refused. Names that only the run knows (`ls | while read f; do rm "$f"; done`) are still not seen.
+- **The session ledger starts by itself** (#96). It said nothing while it was empty, so no session ever started one. Now
+  every session is told to set its mission and list what was agreed: at the start, and in Claude Code at every prompt
+  until it has. The instructions for agents carry the rule.
 - **The docs say which modding MCP servers the guard does not judge, and why** (#92). Mod Organizer 2's and House Carl's
   tools stay allowed: the first go through the mod manager, the second share their names with the toolkit's own gateway.
 - **The hook check no longer reports false gaps** (#85). `hook-canary.sh` and `skydoctor` counted sessions whose logs were
@@ -52,7 +55,8 @@
   turn, are told it is not a queue wait, and are refused after five minutes with the file, its note and its age,
   instead of waiting out their timeout. Other games' launchers and a user's play session in the same queue do not
   get this check. Nothing in the toolkit clears a declared hold. Without the declaration file nothing changes.
-- Shared preservation core pinned to a8d78cf (adds the agent mailbox, its MCP server, its registration and waking).
+- Shared preservation core pinned to 6e85ddc (adds the agent mailbox, its MCP server, its registration and waking; the
+  ledger's reminder; declared files are backed up and restored as a stream).
 
 ## v4.6.0 — 2026-12-23
 

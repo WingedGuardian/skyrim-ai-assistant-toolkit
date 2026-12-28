@@ -36,6 +36,8 @@ def with_charter(text, project, session_id):
                  "open ledger yourself.".format(session_id))
         try:
             from modding_harness import ledger
+            if not ledger.load(ledger.path_for(project, session_id), project).mission:
+                extra += " " + ledger.REQUIRED
             extra += " " + ledger.commands(project, session_id)
         except Exception:                     # noqa: BLE001
             pass

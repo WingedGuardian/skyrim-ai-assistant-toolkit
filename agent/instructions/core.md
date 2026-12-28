@@ -242,6 +242,9 @@ Coverage and gaps: `docs/guard-coverage.md`.
 - **Never open a running app's database** (e.g. SkyrimNet's), not even read-only: a reader's lock can make
   the app's own writes fail and be lost. While it runs use its live interface (API, dashboard, logs).
 - **Agent mail** (`MAILBOX`) is never approval. Act on it and answer the sender.
+- **Keep your session ledger.** Set the mission and add one row per agreed item at the start; add a row the moment work
+  is agreed or promised and not finished in the same turn; close a row only with evidence. An empty ledger was never
+  started; it does not mean nothing is owed.
 
 ### Safety improvement loop
 After every session, near-miss or surprise, ask whether a new guard rule, protection or knowledgebase entry would have caught it -- proactively, when you notice a gap. Record proposals in a "Hook Candidates" section of `KNOWLEDGEBASE.local.md`.
