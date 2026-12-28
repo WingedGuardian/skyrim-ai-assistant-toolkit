@@ -44,6 +44,7 @@ Exit: 0 ok · 1 an action was refused or failed · 2 bad usage or config.
 from __future__ import annotations
 
 import fnmatch
+import functools
 import gzip
 import hashlib
 import json
@@ -68,6 +69,9 @@ _DESTINATION_SPEC = importlib.util.spec_from_file_location('housekeep_destinatio
 destination = importlib.util.module_from_spec(_DESTINATION_SPEC)
 _DESTINATION_SPEC.loader.exec_module(destination)
 _CONSENT_FILE = Path(__file__).with_name('housekeep_consent.py')
+_PACE_SPEC = importlib.util.spec_from_file_location('housekeep_pace', Path(__file__).with_name('housekeep_pace.py'))
+housekeep_pace = importlib.util.module_from_spec(_PACE_SPEC)
+_PACE_SPEC.loader.exec_module(housekeep_pace)
 consent = sys.modules.get('housekeep_consent')       # one copy for housekeep and its daily run, but never another toolkit's
 if consent is None or Path(consent.__file__) != _CONSENT_FILE:
     _CONSENT_SPEC = importlib.util.spec_from_file_location('housekeep_consent', _CONSENT_FILE)
@@ -132,6 +136,7 @@ DEFAULTS = {
     "limit_gib": 0,                   # all of them together (agent_output, builds.roots, temp, watched): soft, 0 = none
     "budget_gib": 0,                  # agent output above this: done folders idle >= min_idle_days go, oldest first
     "pin_warn_gib": 1,                # a .housekeep-keep folder this big is named in the session note
+    "fast_while_away_minutes": 10,    # nobody at the PC this long and no game: the background run works 10x faster; 0 = never
     "low_space_warn_gib": 25,         # the drive has less than this left: the user is told
     "loss_warn_gib": 30,              # the drive lost this much within three days: the user is told
     "growth_warn_gib": 5,             # agent output grew more than this since the previous daily run: session note
@@ -2739,15 +2744,7 @@ def session(cfg, state: Path) -> int:
         r = res["rows"]
         sweep_held = held_by_drive(BIN_HELD[held_from:])   # read before the daily run clears the list
     if daily_due:
-        try:                                      # first, so that a plan that fails below does not stop it as well
-            note = daily.clean_builds(cfg)
-            daily.worked(cfg, "build cleanup")
-            if note:
-                notes.append(note)
-        except Exception as e:
-            notes.append("housekeep: the build cleanup FAILED ({}: {})".format(type(e).__name__, e))
-            urgent.append(daily.failed(cfg, "build cleanup", e))
-        try:
+        try:                                      # first: the parts below can take an hour, and it saves what it did
             notes.append(daily.run(cfg))
             stuck = daily.never_finishes(cfg)
             if stuck:
@@ -2758,8 +2755,23 @@ def session(cfg, state: Path) -> int:
             notes.append("housekeep: today's run FAILED ({}: {}) -- {}".format(
                 type(e).__name__, e, daily.f(cfg, "LOG")))
             urgent.append(daily.failed(cfg, "daily run", e))
+        try:                                      # each part on its own: one that fails does not stop the next
+            note = daily.clean_builds(cfg)
+            daily.worked(cfg, "build cleanup")
+            if note:
+                notes.append(note)
+        except daily.DailyDeferred as e:
+            notes.append("housekeep: the build cleanup waits ({})".format(e))
+            urgent.append(daily.put_off(cfg, "build cleanup", e))
+        except Exception as e:
+            notes.append("housekeep: the build cleanup FAILED ({}: {})".format(type(e).__name__, e))
+            urgent.append(daily.failed(cfg, "build cleanup", e))
         try:
             urgent.append(daily.space_note(cfg))
+            daily.worked(cfg, "look at the work folders")
+        except daily.DailyDeferred as e:
+            notes.append("work folders not measured ({})".format(e))
+            urgent.append(daily.put_off(cfg, "look at the work folders", e))
         except Exception as e:
             notes.append("work folders not measured ({}: {})".format(type(e).__name__, e))
     if res.get("preflight_error"):
@@ -2943,8 +2955,10 @@ def main(argv, *, cli=False) -> int:
             # quietly when another worker is active.
             if sweep_switched_off():
                 return 0
-            from modding_harness.housekeep_budget import run
-            code = run(cfg["root"], lambda: _run(cmd, args, cfg), busy_code=0)
+            from modding_harness import housekeep_budget
+            games = functools.partial(_daily_module().running_games, cfg["pause_while_running"], strict=True)
+            with housekeep_pace.faster_while_away(cfg, housekeep_budget, games):
+                code = housekeep_budget.run(cfg["root"], lambda: _run(cmd, args, cfg), busy_code=0)
             if len(args) == 1:
                 add_bin_note(cfg, Path(args[0]))
             return code

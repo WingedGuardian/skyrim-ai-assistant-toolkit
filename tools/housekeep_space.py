@@ -50,9 +50,10 @@ def _entries(folder):
     return dirs, size, written
 
 
-def measure(roots) -> list:
+def measure(roots, check=lambda: None) -> list:
     """[{path, bytes, written}]: every folder directly in a root, and a root itself for the files lying loose in it. A root
-    inside another one is a root of its own and not counted twice; so is a folder that only collects repositories."""
+    inside another one is a root of its own and not counted twice; so is a folder that only collects repositories.
+    CHECK() is asked at every folder, from several threads, and stops it by raising."""
     tops = {_key(root): str(Path(os.path.normpath(root))) for root in roots if os.path.isdir(root)}
     for root in list(tops.values()):
         for sub in _entries(root)[0]:
@@ -63,6 +64,7 @@ def measure(roots) -> list:
 
     def look(item):
         folder, owner = item
+        check()
         return item, _entries(folder)
     with ThreadPoolExecutor(8) as pool:                     # waiting for the disk, not computing
         while level:
@@ -153,9 +155,19 @@ def failed(folder, part, reason, now) -> str:
         part, count, known[part]["reason"]) if count > 1 else ""
 
 
+def put_off(folder, part, reason, now) -> str:
+    """PART gave way to a game: no failure, until it has not been done for more than three days."""
+    known, name = _read(folder, FAILURE_FILE, dict), "put off: " + part
+    since = known[name].get("since", now) if isinstance(known.get(name), dict) else now
+    known[name] = {"since": since, "reason": str(reason)[:300]}
+    _write(folder, FAILURE_FILE, known)
+    days = (now - since) / 86400
+    return "Housekeep's {} has not been done for {:.0f} days: {}".format(part, days, known[name]["reason"]) if days > 3 else ""
+
+
 def worked(folder, part) -> None:
     known = _read(folder, FAILURE_FILE, dict)
-    if known.pop(part, None) is not None:
+    if [name for name in (part, "put off: " + part) if known.pop(name, None) is not None]:
         _write(folder, FAILURE_FILE, known)
 
 

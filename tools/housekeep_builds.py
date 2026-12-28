@@ -77,13 +77,15 @@ def _vcpkg_filled(folder) -> bool:
     return os.path.isfile(os.path.join(folder, "vcpkg", "status"))
 
 
-def find(roots) -> list:
+def find(roots, check=lambda: None) -> list:
     """[(build folder, root)]: every folder below ROOTS that holds a CMakeCache.txt, each once. Not searched inside one, nor
-    where vcpkg installs: it builds small CMake projects of its own there, which name the build they serve."""
+    where vcpkg installs: it builds small CMake projects of its own there, which name the build they serve. CHECK() is
+    asked at every folder, from several threads, and stops the search by raising."""
     found = {}
 
     def look(item):
         folder, root = item
+        check()
         try:
             dirs, files = _entries(folder)
         except OSError:                                     # a folder that vanished or is closed to us holds no build
@@ -124,7 +126,7 @@ def _names(text, folder) -> bool:
     return re.search(path + r"(?![\w.-])", text) is not None
 
 
-def _study(build, root) -> dict:
+def _study(build, root, check=lambda: None) -> dict:
     """What the rules ask of one build. Raises OSError when any of it cannot be read."""
     cache = (build / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
     source, name = _cached(cache, "CMAKE_HOME_DIRECTORY"), _cached(cache, "CMAKE_PROJECT_NAME")
@@ -148,6 +150,7 @@ def _study(build, root) -> dict:
         if _key(folder) in seen:
             continue
         seen.add(_key(folder))
+        check()
         dirs, files = _entries(folder)
         vcpkgs = any(_key(folder) == _key(shop) or _inside(folder, shop) for shop in out["workshop"])
         names = {file.lower() for file, _ in files}
@@ -233,16 +236,16 @@ def _why_kept(build, cfg, protected, now, live) -> str:
     return ""
 
 
-def plan(cfg, protected=lambda path: "", now=None) -> dict:
+def plan(cfg, protected=lambda path: "", now=None, check=lambda: None) -> dict:
     """{"clean": [{path, bytes, files}], "kept": [{path, bytes, why}]}. `bytes`: what CMake and vcpkg make again.
-    PROTECTED(path) gives a reason to keep a build because of one of its folders or files, or ""."""
+    PROTECTED(path) gives a reason to keep a build because of one of its folders or files, or "". CHECK() stops it by raising."""
     cfg, now = dict(DEFAULTS, **cfg), time.time() if now is None else now
-    places = find(cfg["roots"])
+    places = find(cfg["roots"], check)
 
     def study(item):
         path, root = item
         try:
-            return _study(path, root)
+            return _study(path, root, check)
         except OSError as error:
             return {"path": path, "files": [], "folders": [path], "newest": now, "unread": str(error)}
     with ThreadPoolExecutor(4) as pool:
@@ -281,7 +284,7 @@ def plan(cfg, protected=lambda path: "", now=None) -> dict:
     return out
 
 
-def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record=lambda row, done: None) -> dict:
+def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record=lambda row, done: None, check=lambda: None) -> dict:
     """Delete what DOC (a plan) names, if a fresh look at each build still agrees -> {files, bytes, left: [(path, why)]}.
     STOP is asked before each build and every CHECK_EVERY files; a reason ends the run there. RECORD(row, [deleted paths])
     is called as each build is done; DOC says what a run that was killed in the middle of one had in hand."""
@@ -289,11 +292,11 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
     if dict(DEFAULTS, **cfg)["mode"] != "delete":
         done["left"] = [(row["path"], "deleting is not switched on") for row in doc["clean"]]
         return done
-    settings, again = dict(DEFAULTS, **cfg), plan(cfg, protected, now)
+    settings, again = dict(DEFAULTS, **cfg), plan(cfg, protected, now, check)
     live = _installed(settings["installed"])
     old = {row["path"]: {f[0] for f in row["files"]} for row in again["clean"]}
     kept = {row["path"]: row["why"] for row in again["kept"]}
-    roots = dict((str(path), root) for path, root in find(cfg["roots"])) if old else {}
+    roots = dict((str(path), root) for path, root in find(cfg["roots"], check)) if old else {}
     for row in doc["clean"]:
         why = stop() or kept.get(row["path"], "" if row["path"] in old else "no longer an old build")
         if not why:                                         # once more, just before: a build may have started meanwhile

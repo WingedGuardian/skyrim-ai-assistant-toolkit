@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -55,7 +56,7 @@ def f(cfg, name) -> Path:
 GIB = 1024 ** 3
 CODE_FILES = ("housekeep.py", "housekeep_archive.py", "housekeep_archive_policy.py", "housekeep_daily.py",
               "housekeep_backups.py", "housekeep_builds.py", "housekeep_destination.py", "housekeep_space.py", "housekeep_consent.py",
-              "modding_harness/housekeep_budget.py", "modding_harness/windows_recycle.py")
+              "housekeep_pace.py", "modding_harness/housekeep_budget.py", "modding_harness/windows_recycle.py")
 
 
 class DailyDeferred(RuntimeError):
@@ -141,6 +142,25 @@ def running_games(names, *, strict=False):
         return list(names)
     out = got.stdout.lower()
     return [g for g in names if '"{}"'.format(g.lower()) in out]
+
+
+def game_check(cfg):
+    """A function that raises DailyDeferred once a game runs. It is called at every folder, from several threads, and asks
+    Windows at most every ten seconds."""
+    names, lock, state = cfg["pause_while_running"], threading.Lock(), {"next": float("-inf"), "why": ""}
+
+    def check():
+        with lock:
+            if not state["why"] and time.monotonic() >= state["next"]:
+                try:
+                    games = running_games(names, strict=True)
+                    state["why"] = "game or VR runtime running: " + ", ".join(games) if games else ""
+                except GameProbeUnavailable as exc:
+                    state["why"] = str(exc)
+                state["next"] = time.monotonic() + 10
+        if state["why"]:
+            raise DailyDeferred(state["why"])
+    return check
 
 
 def atomic_text(path, text):
@@ -613,7 +633,10 @@ def clean_builds(cfg, dry=False) -> str:
     guard, tokens = housekeep.Guard(cfg), housekeep.live_state_tokens(cfg)
     roots = sorted((Path(os.path.realpath(root)) for root in settings["roots"]), key=lambda root: len(root.parts))
 
+    check = game_check(cfg)
+
     def protected(path):
+        check()
         path = Path(path)
         if path.is_dir() and housekeep.names_build(tokens, path, next((r for r in roots if r == path or r in path.parents), path)):
             return "named in the Live state block"
@@ -632,7 +655,7 @@ def clean_builds(cfg, dry=False) -> str:
     def record(row, deleted):
         log(cfg, "old build {}: {} file(s) deleted\n{}".format(row["path"], len(deleted), "\n".join(deleted)))
     now = time.time()
-    doc = housekeep_builds.plan(settings, protected, now)
+    doc = housekeep_builds.plan(settings, protected, now, check)
     record_file = f(cfg, "BUILDS").with_suffix(".json")
     try:
         shown = json.loads(record_file.read_text(encoding="utf-8")).get("listed", [])
@@ -661,7 +684,7 @@ def clean_builds(cfg, dry=False) -> str:
             ' (only listed, because builds.mode is "report" in .claude/housekeep.json)' if asked_for else
             " (a folder is new here: the next run deletes them)" if allowed and not dry else "")
     end = time.monotonic() + cfg["daily_minutes"] * 60      # for deleting: the plan above took its own time
-    done = housekeep_builds.apply(doc, settings, protected, now, stop=busy, record=record)
+    done = housekeep_builds.apply(doc, settings, protected, now, stop=busy, record=record, check=check)
     note = "deleted {:.1f} GiB that compilers make again, from old builds (list: {})".format(done["bytes"] / GIB, f(cfg, "LOG"))
     return note + ("; {} left, first: {}: {}".format(len(done["left"]), *done["left"][0]) if done["left"] else "")
 
@@ -672,6 +695,10 @@ def _diag(cfg) -> Path:
 
 def failed(cfg, part, reason) -> str:
     return housekeep_space.failed(_diag(cfg), part, "{}: {}".format(type(reason).__name__, reason), time.time())
+
+
+def put_off(cfg, part, reason) -> str:
+    return housekeep_space.put_off(_diag(cfg), part, reason, time.time())
 
 
 def worked(cfg, part) -> None:
@@ -716,7 +743,7 @@ def space_note(cfg) -> str:
     """What the user has to hear about disk space, or "". Measures every folder our work writes to and remembers it."""
     given = cfg["builds"].get("roots", []) if isinstance(cfg["builds"], dict) else []
     roots = [housekeep._abs(cfg, p) for p in [*cfg["agent_output"], *cfg["nested_task_roots"], *given, *cfg["watched"]]]
-    items, now = housekeep_space.measure([*roots, Path(tempfile.gettempdir())]), time.time()
+    items, now = housekeep_space.measure([*roots, Path(tempfile.gettempdir())], game_check(cfg)), time.time()
     free = shutil.disk_usage(str(cfg["root"])).free
     low = "The drive has only {:.0f} GiB free (said below {:g}: low_space_warn_gib in .claude/housekeep.json).".format(
         free / GIB, cfg["low_space_warn_gib"]) if free < cfg["low_space_warn_gib"] * GIB else ""

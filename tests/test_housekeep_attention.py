@@ -30,7 +30,7 @@ def install(tmp_path, monkeypatch):
             (path / name).write_text(text)
         sizes[str(path)] = {"path": str(path), "bytes": int(gib * GIB), "written": NOW - days * DAY}
         return path
-    monkeypatch.setattr(hd.housekeep_space, "measure", lambda roots: list(sizes.values()))
+    monkeypatch.setattr(hd.housekeep_space, "measure", lambda roots, check=None: list(sizes.values()))
     monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=100 * GIB))
     return SimpleNamespace(cfg=cfg, folder=folder, sizes=sizes, tmp=tmp_path)
 
@@ -102,7 +102,7 @@ def test_fast_loss_is_said_also_below_the_limit(install, monkeypatch):
 
 def test_the_folders_looked_at_are_all_that_our_work_writes_to(install, monkeypatch):
     seen = []
-    monkeypatch.setattr(hd.housekeep_space, "measure", lambda roots: seen.extend(map(str, roots)) or [])
+    monkeypatch.setattr(hd.housekeep_space, "measure", lambda roots, check=None: seen.extend(map(str, roots)) or [])
     install.cfg.update(nested_task_roots=["out/deep"], watched=["C:/more"])
     hd.space_note(install.cfg)
     root, tmp = install.cfg["root"], install.tmp

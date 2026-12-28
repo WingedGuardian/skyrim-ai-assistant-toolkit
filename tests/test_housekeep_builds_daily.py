@@ -1,4 +1,5 @@
 """The build cleanup inside the daily run: when it only reports, when it deletes, and that no other failure stops it."""
+import itertools
 import json
 import os
 import subprocess
@@ -87,6 +88,14 @@ def test_a_dry_run_deletes_nothing(install):
 def test_nothing_is_deleted_while_a_game_runs(install, monkeypatch):
     cfg, old = install
     monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: ["SkyrimVR.exe"])
+    with pytest.raises(hd.DailyDeferred, match="SkyrimVR.exe"):
+        hd.clean_builds(cfg)
+    assert old.exists() and not hd.f(cfg, "BUILDS").exists()
+
+
+def test_a_game_that_starts_after_the_list_was_made_stops_the_deleting(install, monkeypatch):
+    cfg, old = install
+    monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: ["SkyrimVR.exe"] if hd.f(cfg, "BUILDS").exists() else [])
     assert "SkyrimVR.exe is running" in hd.clean_builds(cfg)
     assert old.exists()
 
@@ -139,7 +148,7 @@ def test_a_network_folder_behind_a_drive_letter_is_refused(install, monkeypatch)
 
 def test_the_time_limit_of_the_run_counts_for_it_too(install, monkeypatch):
     cfg, old = install
-    ticks = iter([0, 10_000, 10_000, 10_000, 10_000])
+    ticks = itertools.count(0, 10_000)
     monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: next(ticks)))
     assert "time for today is up" in hd.clean_builds(cfg)
     assert old.exists()
