@@ -1365,6 +1365,10 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
     planning_phase("file candidates and content proofs")
     for task, state in tasks:
         planning_checkpoint()
+        if state == "active" and not cfg["staging_roots"] and os.name == "nt" and daily_planning.get() is not None:
+            # Nothing in it is a candidate, and the walk that found it active also added up its size.
+            count("kept: task folder active (written within active_hours)", _daily_task_facts(task)["bytes"])
+            continue
         for f in walk_files(task):
             if wants("superseded") and any(not staging_root_refusal(_abs(cfg, r), cfg) and
                                            _strictly_inside(_real(f), _real(_abs(cfg, r)))

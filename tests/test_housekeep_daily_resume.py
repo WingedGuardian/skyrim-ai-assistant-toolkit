@@ -687,6 +687,23 @@ def test_a_folder_that_stays_is_not_walked_a_second_time_and_its_size_counts(fol
     assert total == sum(p.stat().st_size for p in (cfg["root"] / "out").rglob("*") if p.is_file())
 
 
+@pytest.mark.parametrize("staging", [False, True])
+def test_a_folder_in_use_counts_with_its_known_size_and_is_not_listed_again(folders, monkeypatch, staging):
+    """2026-12-28: planning listed 800,000 files of folders in use a second time, only to add up their sizes, and never
+    finished: five runs of 80 minutes ended in the same place."""
+    cfg, _ = folders
+    (cfg["root"] / "out/a/deep/notes.txt").write_text("somebody works here")
+    if staging:                                             # its folders are counted in a row of their own
+        cfg["staging_roots"] = ["out/a/deep"]
+    listed, real = [], h.walk_files
+    monkeypatch.setattr(h, "walk_files", lambda target, **kw: listed.append(Path(target).name) or real(target, **kw))
+    hd.run(cfg)
+    rows = json.loads(hd.f(cfg, "PLAN").read_text(encoding="utf-8"))["rows"]
+    size = sum(p.stat().st_size for p in (cfg["root"] / "out/a").rglob("*") if p.is_file())
+    assert ("a" in listed) is staging
+    assert rows.get("kept: task folder active (written within active_hours)", 0) == (0 if staging else size), rows
+
+
 def test_what_is_planned_carries_the_exact_state_of_the_folder_as_apply_reads_it(folders):
     cfg, _ = folders
     hd.run(cfg)
