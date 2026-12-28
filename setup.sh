@@ -787,6 +787,12 @@ if [ -n "$MO2_INSTANCE" ]; then
     echo "    Mods:     $MO2_MODS"
     echo "  NOTE: MO2 builds a VIRTUAL Data/ folder at launch -- there is no merged Data/ on disk."
     echo "        Your mods' real files live under the mods folder above, one folder per mod."
+    # Root Builder moves the toolkit out of the game folder when the game closes, and nothing else would say why.
+    if [ -n "$PYTHON_PATH" ] && [ -f "$GAME_DIR/tools/root_builder.py" ]; then
+        _rb="$("$PYTHON_PATH" -B "$GAME_DIR/tools/root_builder.py" --root "$GAME_DIR" --ini "$MO2_INI" 2>/dev/null)" || {
+            [ -z "$_rb" ] || printf '%s\n' "$_rb" | sed 's/^/  /; 1s/^  /  WARNING: /'
+        }
+    fi
 elif [ -d "$CONFIG_DIR" ]; then
     echo "  Mod manager: not MO2 (stock layout / Vortex -- mods deploy into the game's Data/)"
 fi

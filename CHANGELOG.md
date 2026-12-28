@@ -2,6 +2,9 @@
 
 ## v4.7.0 — unreleased
 
+- **Setup warns when Mod Organizer 2's Root Builder will move the toolkit away.** That plugin moves every file it does not
+  know out of the game folder when the game closes, so only the toolkit's dot folders were left. Setup and `skydoctor`
+  now find it, and `python tools/root_builder.py` prints the exclusions to add and which files were moved already.
 - **Agent sessions can message each other, across programs.** Setup adds an `agent-mailbox` MCP server for Claude Code,
   Codex and Antigravity. A message reaches the other session by itself, idle or working. That session treats it as a
   teammate's request: it acts on it, answers the sender, and asks you when only you can decide. A message never counts

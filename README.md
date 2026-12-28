@@ -174,6 +174,7 @@ follow [installing-tools.md](docs/installing-tools.md) for verification and inst
 3. **Extract the zip directly into that folder**
    - Right-click the downloaded zip > Extract All > paste your Skyrim folder path > Extract
    - The files blend in alongside your existing game files. ⚠ **Files the toolkit ships ARE replaced** -- on a fresh install that costs you nothing, but on an UPDATE it replaces `CLAUDE.md`, `KNOWLEDGEBASE.md` and the hooks. Keep your own notes in `KNOWLEDGEBASE.local.md`, which is never shipped.
+4. **Mod Organizer 2 with the Root Builder plugin: add exclusions before you start the game.** When the game closes, Root Builder moves files it does not know out of the Skyrim folder, this toolkit included. `python tools/root_builder.py` prints what to add; setup and `bash tools/skydoctor` say so too.
 
 ### Step 3: Open your agent in the Skyrim folder
 
@@ -621,6 +622,10 @@ A: Only for the optional headless render-verification loop. The core NIF authori
 
 **Q: Every command is refused with "GUARD INERT ... cannot run Python"**
 A: The safety hooks run on Python 3 and refuse everything when they cannot start it (that is deliberate: a guard that cannot run must not allow). Install Python 3 (for you to run: `winget install --id Python.Python.3.12 --exact --version 3.12.10 --no-upgrade`: inside the tested 3.10-3.13 range and the Python the optional tools were verified on; winget checks the installer's hash), then run `bash setup.sh` again so it records the interpreter's path in the hooks. `jq` is no longer needed by the hooks; it is optional and only prettifies `tools/devbench-cli.sh` and `tools/nexus.sh` output.
+
+**Q: The toolkit's files disappeared from my Skyrim folder; only the ones that start with a dot are left**
+A: Mod Organizer 2's Root Builder plugin moves unknown files out of the game folder when the game closes. They are in `overwrite\Root` in your MO2 folder. In MO2 open Settings > Plugins > Root Builder > exclusions, add the names below after the last entry (commas, no spaces, exactly as written), and move the files back with the game closed:
+`tools,agent,docs,scripts,examples,AGENTS.md,CLAUDE.md,KNOWLEDGEBASE.md,README.md,CHANGELOG.md,ADAPTING.md,SETUP_PROMPT.txt,LICENSE,BUILD-INFO,GUARD-FILES.sha256,setup.sh,devshell.sh,devshell-docker.sh,package.json,package-lock.json,requirements.txt,requirements.lock,ruff.toml,CLAUDE.local.md,KNOWLEDGEBASE.local.md,skyrim-paths.env,node_modules`
 
 **Q: How do I update the toolkit?**
 A: Ask your agent: say "update the toolkit". Updates come from the toolkit's GitHub releases (Nexus is where you
