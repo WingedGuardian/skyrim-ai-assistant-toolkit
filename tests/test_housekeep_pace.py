@@ -235,6 +235,11 @@ def test_a_game_is_no_failure_until_it_has_been_in_the_way_for_days(monkeypatch,
     assert "4 days" not in run_session(monkeypatch, tmp_path, look=game, clean_builds=game)
 
 
+def test_a_look_that_never_ends_reaches_the_user(monkeypatch, tmp_path):
+    monkeypatch.setattr(hd, "look_overdue", lambda cfg: "for 12 days without getting to the end")
+    assert "12 days" in run_session(monkeypatch, tmp_path).split("\n")[0]
+
+
 def test_a_game_during_the_measurement_does_not_take_the_warning_away(monkeypatch, tmp_path):
     def game(cfg):
         raise hd.DailyDeferred("game or VR runtime running: SkyrimVR.exe")

@@ -171,6 +171,23 @@ def test_a_search_before_deleting_that_takes_hours_gives_up_and_deletes_nothing(
     assert old.exists()
 
 
+def test_the_limit_of_the_search_does_not_cut_the_deleting_short(install, monkeypatch):
+    cfg, old = install
+    other, clock, real = second_old_build(cfg), [0.0], hd.housekeep_builds.find
+
+    def find(*args):
+        clock[0] += 7000                                 # of 7200
+        return real(*args)
+
+    def games(names, strict=False):                      # asked without STRICT before each build that is about to go
+        clock[0] += 0 if strict else 150
+        return []
+    monkeypatch.setattr(hd.housekeep_builds, "find", find)
+    monkeypatch.setattr(hd, "running_games", games)
+    monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: clock[0]))
+    assert "left" not in hd.clean_builds(cfg) and not old.exists() and not other.exists()
+
+
 def test_what_was_deleted_no_longer_counts_as_held(install, monkeypatch):
     cfg, old = install
     told = []
