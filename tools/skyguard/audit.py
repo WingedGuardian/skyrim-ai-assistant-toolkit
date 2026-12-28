@@ -53,6 +53,10 @@ class Audit:
         if self._held is None:
             self._held = []
 
+    @property
+    def holding(self) -> bool:
+        return self._held is not None
+
     def release(self) -> None:
         """Write every held line exactly as rule() would have, and stop holding. Idempotent."""
         held, self._held = self._held, None
