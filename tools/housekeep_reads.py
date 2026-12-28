@@ -10,13 +10,15 @@ may hide, an earlier read by a build or a program, is asked for directly: a fold
 or a scheduled task, a running program or an agent's settings do. Whatever cannot be asked keeps the folder.
 
 Not seen: a build made since the last walk through the work folders that used the folder before a search did; a program
-started with a relative path from inside the folder; one whose command line Windows does not show.
+started with a relative path from inside the folder; one whose command line Windows does not show; a folder with other than
+plain letters in its path that a build names in an old Windows code page.
 
 Only for a whole folder that goes to an archive, from which it can be put back. Rules that delete single files count every read.
 """
 from __future__ import annotations
 
 import collections
+import functools
 import html
 import os
 import re
@@ -54,10 +56,12 @@ def last_use(windows, searched, read) -> float:
 
 
 def plain(text) -> str:
-    """TEXT as paths in it are compared: small letters, single forward slashes, no XML escapes and no `\\ ` for a space."""
-    return re.sub(r"//+", "/", html.unescape(text).replace("\\ ", " ").replace("\\", "/")).lower()
+    """TEXT as paths in it are compared: small letters, single forward slashes, no XML escapes and no `\\ ` for a space (two
+    backslashes in a JSON file)."""
+    return re.sub(r"//+", "/", re.sub(r"\\+ ", " ", html.unescape(text)).replace("\\", "/")).lower()
 
 
+@functools.lru_cache(maxsize=None)
 def spellings(folder) -> set:
     """FOLDER as a text may name it: the path as it is configured, and where it really is."""
     return {plain(path).rstrip("/") for path in (os.path.abspath(folder), os.path.realpath(folder))}
@@ -122,7 +126,8 @@ class Users:
     each plan, and for each folder that is about to go."""
 
     def __init__(self, root, folders, builds, config_texts, check=lambda: None):
-        """BUILDS: the folders with a CMakeCache.txt that the last walk found, or None when none was finished yet.
+        """BUILDS: the folders with a CMakeCache.txt that the last walk found, or None when it cannot be relied on:
+        none was finished yet, it is too old, or it did not cover every folder.
         CONFIG_TEXTS(build) gives the texts that name what it uses, and raises OSError when they cannot be read."""
         self.root, self.builds, self.config_texts, self.check = root, builds, config_texts, check
         self.folders = {}
@@ -145,7 +150,7 @@ class Users:
     def building(self, folder) -> str:
         """The build outside FOLDER whose CMake or Ninja files name it, or ""."""
         if self.builds is None:
-            return "a build (the search for builds has not finished yet)"
+            return "a build (no recent and complete search for builds)"
         if self._built is None:
             self._built = {}
             for build in self.builds:

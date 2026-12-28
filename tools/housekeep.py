@@ -743,7 +743,11 @@ def _run_from(users, folder) -> str:
 def _folder_users(cfg, folders):
     """Who may be using one of FOLDERS without writing there: housekeep_reads.Users, with the builds the last walk found."""
     daily = _daily_module()
-    return housekeep_reads.Users(cfg["root"], folders, daily.known_builds(cfg), daily.housekeep_builds._config_texts,
+    builds = daily.known_builds(cfg)
+    if builds is None:
+        print("  NOTE every recent read keeps its folder, a search's too: the last walk through the work folders is missing, older than "
+              "3 days or did not cover them all, so builds that use them are not known")
+    return housekeep_reads.Users(cfg["root"], folders, builds, daily.housekeep_builds._config_texts,
                                  planning_checkpoint)
 
 
@@ -2304,8 +2308,9 @@ def _archive_module():
     global _ARCHIVE_MODULE
     if _ARCHIVE_MODULE is None:
         spec = importlib.util.spec_from_file_location("housekeep_archive", Path(__file__).with_name("housekeep_archive.py"))
-        _ARCHIVE_MODULE = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(_ARCHIVE_MODULE)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _ARCHIVE_MODULE = module                    # only when it is whole: several threads may ask at once
     return _ARCHIVE_MODULE
 
 

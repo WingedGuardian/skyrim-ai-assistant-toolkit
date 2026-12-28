@@ -4,7 +4,9 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -47,7 +49,8 @@ def test_an_escaped_name_in_a_scheduled_task_is_found():
     assert reads.names(reads.plain("<Arguments>C:\\Game\\out\\this &amp; that\\run.py"), Path("C:/Game/out/this & that"))
 
 
-@pytest.mark.parametrize("text", [r"bash C:/Game/out/my\ tool/run.sh", r"C:\Game\out\my tool"])
+@pytest.mark.parametrize("text", [r"bash C:/Game/out/my\ tool/run.sh", r"C:\Game\out\my tool",
+                                  json.dumps(r"bash C:/Game/out/my\ tool/run.sh")])
 def test_a_name_with_a_space_is_found_as_a_shell_writes_it(text):
     assert reads.names(reads.plain(text), Path("C:/Game/out/my tool"))
 
@@ -239,6 +242,7 @@ def test_what_a_build_elsewhere_names_goes_once_nobody_has_read_it_for_long(work
 def test_an_old_search_for_builds_or_one_of_other_folders_does_not_count(work, look):
     looked(work[0], [], **look)
     assert archived(work[0]) == {}
+    assert "every recent read keeps its folder" in hd.f(work[0], "LOG").read_text(encoding="utf-8"), "and the log says why"
 
 
 @windows_only
@@ -291,6 +295,18 @@ def test_a_plan_with_an_impossible_last_read_is_refused(work, value):
     cfg, _ = work
     action = dict(archived(cfg)["c"], searched=value)
     assert "makes no sense" in h.check(action, cfg, h.Guard(cfg), time.time())
+
+
+def test_the_archive_helper_can_be_loaded_from_several_threads_at_once(monkeypatch):
+    """The search for old builds reads through it from four threads; one got the module before it had any functions."""
+    monkeypatch.setattr(h, "_ARCHIVE_MODULE", None)
+    start = threading.Barrier(8)
+
+    def ask(_):
+        start.wait()
+        return callable(getattr(h._archive_module(), "open_unrecorded", None))
+    with ThreadPoolExecutor(8) as pool:
+        assert all(pool.map(ask, range(8)))
 
 
 @windows_only
