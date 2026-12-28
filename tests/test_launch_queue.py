@@ -840,6 +840,19 @@ def test_a_parents_turn_carries_one_run_at_a_time(L, tmp_path):
     assert config.read_bytes() == b"a: TEST\n" and _held_by(L) == {slot: ("t", ME) for slot in sc.SLOTS}
 
 
+def test_the_next_session_in_the_queue_gets_its_turn_only_once_the_parent_has_released(L, tmp_path):
+    """Issue #95, seen in a real run on 2026-12-27: the turn listed no files, the child freed the slots as the game closed,
+    and a waiting session took them while the parent still had its staged plugin installed."""
+    _parent_turn(L, tmp_path, files=False)
+    sc.enqueue("next", "another test", ME, "background", files=[])
+    child = _launcher_child("--parent-turn")
+    assert "refused" not in child and child["finished"] is True, child
+    assert not sc.take_turn("next", games=none).get("turn"), "the parent has not finished cleaning up"
+    for slot in sc.SLOTS:
+        sc.release(slot, "t")
+    assert sc.take_turn("next", games=none).get("turn")
+
+
 def test_a_refused_run_never_releases_the_turn_of_the_running_process_that_holds_it(L, tmp_path):
     """A turn with no listed files has nothing to restore, so only the release itself protects it: the cleanup of a
     run that was refused must leave the holder's slots alone (4.6.0 released them)."""
