@@ -166,7 +166,7 @@ def test_a_search_before_deleting_that_takes_hours_gives_up_and_deletes_nothing(
         clock[0] += 3 * 3600
         return real(roots, check)
     monkeypatch.setattr(hd.housekeep_builds, "find", find)
-    with pytest.raises(hd.DailyDeferred, match="120 minutes"):
+    with pytest.raises(hd.DailyDeferred, match="search for old builds took more than 120 minutes"):
         hd.clean_builds(cfg)
     assert old.exists()
 
@@ -194,6 +194,24 @@ def test_what_was_deleted_no_longer_counts_as_held(install, monkeypatch):
     monkeypatch.setattr(hd.housekeep_space, "freed", lambda folder, path, size: told.append((path, size)))
     hd.clean_builds(cfg)
     assert told == [(str(old.parents[1]), 1000)]
+
+
+def test_a_size_that_cannot_be_corrected_does_not_end_the_cleanup(install, monkeypatch):
+    cfg, old = install
+    monkeypatch.setattr(hd.housekeep_space, "freed", lambda *args: (_ for _ in ()).throw(PermissionError("held by a scanner")))
+    assert "deleted" in hd.clean_builds(cfg) and not old.exists()
+
+
+def test_a_command_of_the_user_has_no_time_limit(install, monkeypatch):
+    cfg, _ = install
+    clock, real = [0.0], hd.housekeep_builds.find
+
+    def find(roots, check):
+        clock[0] += 9 * 3600
+        return real(roots, check)
+    monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: clock[0]))
+    monkeypatch.setattr(hd.housekeep_builds, "find", find)
+    assert "would free" in hd.clean_builds(cfg, dry=True)
 
 
 def test_the_list_says_when_and_by_which_code_it_was_made(install):

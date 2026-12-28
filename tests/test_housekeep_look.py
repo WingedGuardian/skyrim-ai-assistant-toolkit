@@ -187,10 +187,10 @@ def test_a_look_that_goes_on_for_many_days_is_told(monkeypatch, cfg, work, tmp_p
     assert hd.look_overdue(cfg) == ""
     now[0] += 11 * DAY
     hd.look(cfg)
-    assert "for 11 days" in hd.look_overdue(cfg) and "look_minutes" in hd.look_overdue(cfg)
+    assert "11 days ago" in hd.look_overdue(cfg) and "look_minutes" in hd.look_overdue(cfg)
     now[0] += 25 * DAY                                   # too old to go on with: it starts over, and that is no fresh start
     hd.look(cfg)
-    assert "for 36 days" in hd.look_overdue(cfg)
+    assert "36 days ago" in hd.look_overdue(cfg)
     monkeypatch.setattr(hs, "SLICE", 256)
     while not hs.look(hd._diag(cfg), [work, tmp_path / "temp"], now[0]):
         pass
@@ -215,6 +215,33 @@ def test_a_folder_emptied_since_the_look_is_not_brought_up(monkeypatch, cfg, tmp
     assert "cleared" not in text and "archived" not in text and "full (45.0 GiB" in text and "hold 45.0 GiB" in text
     assert time.strftime("%Y-%m-%d", time.localtime(began)) in text, "sizes of an older look carry its date"
     assert hd.space_note(dict(cfg, limit_gib=50)) == "", "within the limit by now"
+
+
+def test_one_large_folder_does_not_use_up_the_time_for_the_others(monkeypatch, cfg, tmp_path):
+    clock, items = [0.0], []
+    for gib, name in ((90, "large"), (50, "archived"), (40, "cleared")):
+        (tmp_path / name).mkdir()
+        items.append({"path": str(tmp_path / name), "bytes": gib * 1024 ** 3, "written": 0.0})
+    (tmp_path / "archived" / "ARCHIVED.md").write_text("moved")
+
+    def bytes_now(look, path, check, over):
+        clock[0] += 0 if path.endswith("cleared") else 3600     # no end in sight, for the archived one either
+        return None if over() else 0
+    monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: clock[0]))
+    monkeypatch.setattr(hs, "bytes_now", bytes_now)
+    monkeypatch.setattr(hs, "last_look", lambda folder: {"began": NOW, "items": items, "cmake": [], "vcpkg": []})
+    text = hd.space_note(dict(cfg, limit_gib=20))
+    assert "large (90.0 GiB" in text and "cleared" not in text and "archived" not in text
+
+
+def test_a_link_in_the_place_of_a_folder_holds_nothing_here(monkeypatch, tmp_path, work):
+    assert hs.look(tmp_path / "diag", [work], NOW)
+    look = hs.last_look(tmp_path / "diag")
+    monkeypatch.setattr(hs, "_is_link", lambda path: True)
+    assert hs.bytes_now(look, str(work / "t0")) == 0
+    assert hs.bytes_now(look, str(work)) == 0, "a root itself: only its loose files, and it has none"
+    (work / "loose").write_text("12345")
+    assert hs.bytes_now(look, str(work)) == 5, "a root given through a link is looked into"
 
 
 def test_a_folder_deleted_since_the_look_is_not_brought_up(monkeypatch, cfg, tmp_path):
@@ -272,6 +299,11 @@ def test_a_folder_the_look_did_not_cover_is_not_taken_for_listed(monkeypatch, cf
     monkeypatch.setattr(hb, "apply", lambda *a, **k: applied.append(1) or {"files": 1, "bytes": 1, "left": []})
     applied = []
     hd.clean_builds(cfg)                                 # nothing found there, because nobody has looked there
+    old = dict(row, path=str(tmp_path / "known" / "b"), root=str(tmp_path / "known"))
+    monkeypatch.setattr(hb, "plan", lambda *a, **k: {"clean": [old], "kept": []})
+    note = hd.clean_builds(cfg)
+    assert str(tmp_path / "new") in note and "next run" not in note, "no promise for tomorrow"
+    monkeypatch.setattr(hb, "plan", lambda *a, **k: {"clean": [row] if len(seen["roots"]) > 1 else [], "kept": []})
     seen["roots"].append(hs._key(tmp_path / "new"))
     assert "next run" in hd.clean_builds(cfg) and not applied
     assert "deleted" in hd.clean_builds(cfg) and applied

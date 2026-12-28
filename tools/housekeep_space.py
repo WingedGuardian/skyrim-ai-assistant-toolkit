@@ -63,6 +63,14 @@ def _is_number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
+def _is_link(path) -> bool:
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & REPARSE_POINT)
+
+
 def _root_keys(roots) -> list:
     return sorted({_key(root) for root in roots if os.path.isdir(root)})
 
@@ -182,6 +190,8 @@ def bytes_now(look, path, check=lambda: None, over=lambda: False):
     tops = look.get("tops", [])
     if _key(path) in tops:                                  # a root: only the files lying loose in it
         return _entries(path)[1]
+    if _is_link(path):                                      # moved elsewhere since; the look does not follow links either
+        return 0
     walk = {"left": [[path, None]], "tops": tops, "folders": 0, "found": {}, "cmake": [], "vcpkg": []}
     _go_on(walk, check, over)
     return None if walk["left"] else sum(item["bytes"] for item in walk["found"].values())
