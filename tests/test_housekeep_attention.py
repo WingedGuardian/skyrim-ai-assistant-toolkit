@@ -32,6 +32,7 @@ def install(tmp_path, monkeypatch):
         return path
     monkeypatch.setattr(hd.housekeep_space, "last_look", lambda folder: {"began": hd.time.time(), "items": list(sizes.values())})
     monkeypatch.setattr(hd.housekeep_space, "look", lambda *args: True)
+    monkeypatch.setattr(hd.housekeep_space, "bytes_now", lambda look, path, check, over: sizes[path]["bytes"])
     monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=100 * GIB))
     return SimpleNamespace(cfg=cfg, folder=folder, sizes=sizes, tmp=tmp_path)
 

@@ -43,7 +43,7 @@ def full_screen() -> bool:
 def away(cfg, games) -> bool:
     """In VR nobody touches mouse or keyboard for hours, so a running game counts as somebody being there."""
     minutes = cfg["fast_while_away_minutes"]
-    if not isinstance(minutes, (int, float)) or minutes <= 0 or idle_seconds() < minutes * 60 or full_screen():
+    if not isinstance(minutes, (int, float)) or not minutes > 0 or idle_seconds() < minutes * 60 or full_screen():
         return False
     try:
         return not games()

@@ -2759,6 +2759,7 @@ def session(cfg, state: Path) -> int:
         try:                                      # each part on its own: one that fails does not stop the next
             note = daily.look(cfg)
             daily.worked(cfg, "look at the work folders")
+            urgent.append(daily.look_overdue(cfg))
             if note:
                 notes.append(note)
         except daily.DailyDeferred as e:

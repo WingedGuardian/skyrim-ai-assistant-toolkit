@@ -59,6 +59,10 @@ LOOK_EVERY_S = 20 * 3600
 WALK_DAYS = 30                      # a walk that took longer tells about folders as they were a month ago: start over
 
 
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _root_keys(roots) -> list:
     return sorted({_key(root) for root in roots if os.path.isdir(root)})
 
@@ -131,28 +135,35 @@ def look(folder, roots, now, over=lambda: False, check=lambda: None) -> bool:
     A million folders take hours at the speed of the background run, more than one day may have for it."""
     walk = _read(folder, WALK_FILE, dict)
     if not _resumable(walk, roots, now):
+        first = walk.get("first")
         last = last_look(folder)
         if last and last["roots"] == _root_keys(roots) and 0 <= now - last["began"] < LOOK_EVERY_S:
             return True
-        walk = _start(roots, now)
+        walk = dict(_start(roots, now), first=first if _is_number(first) else now)
     try:
         _go_on(walk, check, over, lambda: _write(folder, WALK_FILE, walk))
-    finally:
-        if walk["left"]:
-            _write(folder, WALK_FILE, walk)
+    except (TypeError, ValueError, LookupError, AttributeError):
+        (Path(folder) / WALK_FILE).unlink(missing_ok=True)      # a damaged file: it would stop every later run as well
+        raise
+    except BaseException:
+        _write(folder, WALK_FILE, walk)
+        raise
     if walk["left"]:
+        _write(folder, WALK_FILE, walk)
         return False
-    _write(folder, LOOK_FILE, {"roots": walk["roots"], "began": walk["began"], "items": _items(walk),
+    _write(folder, LOOK_FILE, {"roots": walk["roots"], "began": walk["began"], "tops": walk["tops"], "items": _items(walk),
                                "cmake": walk["cmake"], "vcpkg": walk["vcpkg"]})
     (Path(folder) / WALK_FILE).unlink(missing_ok=True)
     return True
 
 
 def last_look(folder):
-    """The last walk that was finished: {roots, began, items, cmake: [folder with a CMakeCache.txt], vcpkg}, or None."""
+    """The last walk that was finished: {roots, began, tops, items, cmake: [folder with a CMakeCache.txt], vcpkg}, or None."""
     last = _read(folder, LOOK_FILE, dict)
-    return last if all(isinstance(last.get(name), list) for name in ("roots", "items", "cmake", "vcpkg")) and \
-        isinstance(last.get("began"), (int, float)) else None
+    return last if all(isinstance(last.get(name), list) for name in ("roots", "tops", "items", "cmake", "vcpkg")) and \
+        _is_number(last.get("began")) and all(
+            isinstance(item, dict) and isinstance(item.get("path"), str) and _is_number(item.get("bytes")) and _is_number(item.get("written"))
+            for item in last["items"]) else None
 
 
 def folders_so_far(folder) -> int:
@@ -160,9 +171,36 @@ def folders_so_far(folder) -> int:
     return count if isinstance(count, int) else 0
 
 
-def over_limit(items, limit_gib, why, accepted) -> str:
+def days_under_way(folder, now) -> float:
+    """How long the present walk has been going on, also when it had to start over."""
+    first = _read(folder, WALK_FILE, dict).get("first")
+    return (now - first) / 86400 if _is_number(first) else 0
+
+
+def bytes_now(look, path, check=lambda: None, over=lambda: False):
+    """What the item PATH of LOOK holds now, counted as the look did; None when OVER() came first."""
+    tops = look.get("tops", [])
+    if _key(path) in tops:                                  # a root: only the files lying loose in it
+        return _entries(path)[1]
+    walk = {"left": [[path, None]], "tops": tops, "folders": 0, "found": {}, "cmake": [], "vcpkg": []}
+    _go_on(walk, check, over)
+    return None if walk["left"] else sum(item["bytes"] for item in walk["found"].values())
+
+
+def freed(folder, path, size) -> None:
+    """SIZE bytes below PATH are gone since the last look."""
+    last = last_look(folder)
+    held = [item for item in last["items"] if (_key(path) + os.sep).startswith(_key(item["path"]) + os.sep)] if last else []
+    if held:
+        item = max(held, key=lambda item: len(item["path"]))
+        item["bytes"] = max(0, item["bytes"] - size)
+        _write(folder, LOOK_FILE, last)
+
+
+def over_limit(items, limit_gib, why, accepted, fresh=lambda item: item["bytes"], seen="") -> str:
     """One paragraph, or "" when the work folders are within the limit or nothing is left for the user to decide. WHY(item):
-    the reason it stays, IN_USE, or "" when housekeep will take care of it."""
+    the reason it stays, IN_USE, or "" when housekeep will take care of it. FRESH(item): its size now, asked before it is
+    named, because the user may have cleared it since. SEEN: words for when the other sizes were taken, if not today."""
     total = sum(item["bytes"] for item in items)
     if not limit_gib or total <= limit_gib * GIB:
         return ""
@@ -172,12 +210,17 @@ def over_limit(items, limit_gib, why, accepted) -> str:
         if reason == IN_USE:
             busy += item["bytes"]
         elif reason and item["bytes"] > accepted.get(item["path"], 0) * GROWN:
+            if len(left) < NAMED:
+                before, item["bytes"] = item["bytes"], fresh(item)
+                total += item["bytes"] - before
+                if item["bytes"] < WORTH_NAMING or item["bytes"] <= accepted.get(item["path"], 0) * GROWN:
+                    continue
             left.append("{} ({:.1f} GiB, {})".format(item["path"], item["bytes"] / GIB, reason))
-    if not left:
+    if not left or total <= limit_gib * GIB:
         return ""
-    return "The work folders hold {:.1f} GiB, over the {:g} GiB limit (soft: nothing is stopped). Housekeep did what it may. For " \
+    return "The work folders hold {:.1f} GiB{}, over the {:g} GiB limit (soft: nothing is stopped). Housekeep did what it may. For " \
            "the user to decide, delete, move away or keep: {}{}.{}".format(
-               total / GIB, limit_gib, "; ".join(left[:NAMED]),
+               total / GIB, seen, limit_gib, "; ".join(left[:NAMED]),
                "; and {} more".format(len(left) - NAMED) if len(left) > NAMED else "",
                " {:.1f} GiB more is in use, and housekeep looks at it again later.".format(busy / GIB) if busy else "")
 
@@ -193,7 +236,8 @@ def fast_loss(records, warn_gib, now) -> str:
         return ""
     grew = sorted(((size - best["items"].get(path, 0), path) for path, size in last["items"].items()), reverse=True)
     named = ", ".join("{} +{:.0f}".format(path, more / GIB) for more, path in grew[:NAMED] if more >= WORTH_NAMING)
-    if last.get("look", last["at"]) == best.get("look", best["at"]):
+    looks = [record.get("look", record["at"]) for record in (last, best)]          # None: no look was finished by then
+    if None in looks or looks[0] == looks[1]:
         named = "not known yet, the next look at the work folders will tell"
     return "The drive lost {:.0f} GiB in {:.0f} day(s). Grew most (GiB): {}".format(
         lost / GIB, max(1, (last["at"] - best["at"]) / 86400), named or "nothing in the work folders")

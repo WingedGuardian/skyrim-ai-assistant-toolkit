@@ -304,6 +304,6 @@ def test_a_running_game_stops_the_judging_of_large_folders(monkeypatch, tmp_path
 def test_a_running_game_stops_the_look_at_each_file_of_a_build(monkeypatch, tmp_path):
     cfg = game_runs(monkeypatch, tmp_path)
     monkeypatch.setattr(hd.housekeep_builds, "plan", lambda settings, protected, now, check, places: protected(tmp_path / "a.obj"))
-    monkeypatch.setattr(hd.housekeep_space, "last_look", lambda folder: {"cmake": [], "vcpkg": []})
+    monkeypatch.setattr(hd.housekeep_space, "last_look", lambda folder: {"roots": [], "cmake": [], "vcpkg": []})
     with pytest.raises(hd.DailyDeferred, match="SkyrimVR.exe"):
         hd.clean_builds(cfg)

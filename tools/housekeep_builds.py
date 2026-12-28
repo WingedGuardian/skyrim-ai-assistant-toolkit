@@ -310,11 +310,11 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
 
 
 def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record=lambda row, done: None, check=lambda: None, gives_way=()) -> dict:
-    """Delete what DOC (a plan) names, if a fresh look at each build still agrees -> {files, bytes, left: [(path, why)]}.
+    """Delete what DOC (a plan) names, if a fresh look at each build still agrees -> {files, bytes, left: [(path, why)], "gave way"}.
     STOP is asked before each build and every CHECK_EVERY files; a reason ends the run there. RECORD(row, [deleted paths])
     is called as each build is done; DOC says what a run that was killed in the middle of one had in hand.
     A GIVES_WAY error of CHECK or PROTECTED while it looks at one ends the run like STOP does."""
-    done = {"files": 0, "bytes": 0, "left": []}
+    done = {"files": 0, "bytes": 0, "left": [], "gave way": ""}
     if dict(DEFAULTS, **cfg)["mode"] != "delete":
         done["left"] = [(row["path"], "deleting is not switched on") for row in doc["clean"]]
         return done
@@ -332,7 +332,7 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
             except (OSError, KeyError) as error:
                 why = "could not be read ({})".format(error)
             except gives_way as error:
-                why = str(error)
+                why = done["gave way"] = str(error)
         if why:
             done["left"].append((row["path"], why))
             continue

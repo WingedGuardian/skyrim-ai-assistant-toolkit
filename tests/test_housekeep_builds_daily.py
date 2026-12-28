@@ -1,5 +1,4 @@
 """The build cleanup inside the daily run: when it only reports, when it deletes, and that no other failure stops it."""
-import itertools
 import json
 import os
 import shutil
@@ -37,7 +36,7 @@ def install(tmp_path, monkeypatch):
         """The last look, as if it had ended this moment: these tests make and move builds after the start."""
         walk = hd.housekeep_space._start([h._abs(cfg, root) for root in cfg["builds"]["roots"]], NOW)
         hd.housekeep_space._go_on(walk, lambda: None)
-        return walk
+        return dict(walk, items=hd.housekeep_space._items(walk))
     monkeypatch.setattr(hd.housekeep_space, "last_look", look_now)
     return cfg, tmp_path / "projects/old/build/CMakeFiles/a.obj"
 
@@ -148,6 +147,44 @@ def test_a_game_noticed_while_looking_at_the_next_build_does_not_hide_what_was_d
     assert "deleted" in note and "SkyrimVR.exe" in note and old.exists() != other.exists()
 
 
+def test_a_game_noticed_only_while_looking_at_the_only_build_is_no_cleanup_done(install, monkeypatch):
+    cfg, old = install
+    real, started = hd.housekeep_builds._installed, []
+    monkeypatch.setattr(hd.housekeep_builds, "_installed", lambda folders: started.append(1) or real(folders))
+    monkeypatch.setattr(hd, "game_check", lambda cfg: lambda: (_ for _ in ()).throw(hd.DailyDeferred("game: SkyrimVR.exe")) if len(started) > 2 else None)
+    with pytest.raises(hd.DailyDeferred, match="SkyrimVR.exe"):
+        hd.clean_builds(cfg)
+    assert old.exists()
+
+
+def test_a_search_before_deleting_that_takes_hours_gives_up_and_deletes_nothing(install, monkeypatch):
+    cfg, old = install
+    clock, real = [0.0], hd.housekeep_builds.find
+    monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: clock[0]))
+
+    def find(roots, check):
+        clock[0] += 3 * 3600
+        return real(roots, check)
+    monkeypatch.setattr(hd.housekeep_builds, "find", find)
+    with pytest.raises(hd.DailyDeferred, match="120 minutes"):
+        hd.clean_builds(cfg)
+    assert old.exists()
+
+
+def test_what_was_deleted_no_longer_counts_as_held(install, monkeypatch):
+    cfg, old = install
+    told = []
+    monkeypatch.setattr(hd.housekeep_space, "freed", lambda folder, path, size: told.append((path, size)))
+    hd.clean_builds(cfg)
+    assert told == [(str(old.parents[1]), 1000)]
+
+
+def test_the_list_says_when_and_by_which_code_it_was_made(install):
+    cfg, _ = install
+    hd.clean_builds(cfg)
+    assert hd.code_sha256()[:12] in hd.f(cfg, "BUILDS").read_text(encoding="utf-8")
+
+
 def test_the_time_for_deleting_starts_after_the_search_right_before_it(install, monkeypatch):
     cfg, old = install
     clock, looks = [0.0], []
@@ -211,8 +248,13 @@ def test_a_network_folder_behind_a_drive_letter_is_refused(install, monkeypatch)
 
 def test_the_time_limit_of_the_run_counts_for_it_too(install, monkeypatch):
     cfg, old = install
-    ticks = itertools.count(0, 10_000)
-    monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: next(ticks)))
+    clock = [0.0]
+
+    def games(names, strict=False):                      # asked without STRICT before each build that is about to go
+        clock[0] += 0 if strict else 10_000
+        return []
+    monkeypatch.setattr(hd, "running_games", games)
+    monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: clock[0]))
     assert "time for today is up" in hd.clean_builds(cfg)
     assert old.exists()
 
@@ -222,7 +264,7 @@ def test_a_slow_plan_does_not_use_up_the_time_for_deleting(install, monkeypatch)
     clock, plan = SimpleNamespace(now=0), hd.housekeep_builds.plan
 
     def slow(*args, **kwargs):
-        clock.now += 10_000
+        clock.now += 5_000
         return plan(*args, **kwargs)
     monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: clock.now))
     monkeypatch.setattr(hd.housekeep_builds, "plan", slow)
