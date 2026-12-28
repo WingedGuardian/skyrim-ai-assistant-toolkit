@@ -853,6 +853,18 @@ def test_the_next_session_in_the_queue_gets_its_turn_only_once_the_parent_has_re
     assert sc.take_turn("next", games=none).get("turn")
 
 
+def test_a_run_after_hold_puts_the_staged_files_back_before_it_frees_the_slots(L, tmp_path):
+    """`--queue --hold`, then the runner stages, then `run`: no live process holds that turn, so the run itself must
+    restore what was listed. The next session in the queue may never start among the staged files (issue #95)."""
+    config = _parent_turn(L, tmp_path, pid=ME + 100000, start="gone")      # the --hold process has exited
+    sc.enqueue("next", "another test", ME, "background", files=[])
+    assert not sc.take_turn("next", games=none).get("turn")
+    child = _launcher_child()
+    assert child.get("finished") is True, child
+    assert config.read_bytes() == b"a: 1\n"
+    assert sc.take_turn("next", games=none).get("turn")
+
+
 def test_a_refused_run_never_releases_the_turn_of_the_running_process_that_holds_it(L, tmp_path):
     """A turn with no listed files has nothing to restore, so only the release itself protects it: the cleanup of a
     run that was refused must leave the holder's slots alone (4.6.0 released them)."""
