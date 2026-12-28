@@ -103,7 +103,6 @@ from __future__ import annotations
 import base64
 import fnmatch
 import functools
-import itertools
 import re
 from typing import List, NamedTuple, Optional, Tuple
 
@@ -133,6 +132,17 @@ class Exec(NamedTuple):
     segment: str
     stdin_body: str = ""
     subst: Tuple[Tuple[str, str], ...] = ()
+
+
+class Loop:
+    """One `for NAME in WORDS; do BODY; done` of a bash command, as offsets into its text (see loops.py)."""
+    __slots__ = ("start", "name", "words", "body", "done", "end")
+
+    def __init__(self, start: int):
+        self.start = start
+        self.name = ""
+        self.words: Tuple[Tuple[str, str, bool], ...] = ()      # (as written, its value, holds an expansion)
+        self.body = self.done = self.end = 0                    # after `do`; `done`; after it. 0: not seen
 
 
 class Parsed(NamedTuple):
@@ -348,7 +358,7 @@ def ps_param(ex: Exec, name: str, position: Optional[int] = None, slot: Tuple[st
 class _Ctx:
     __slots__ = ("tokens", "out", "frame_ids", "via_xargs", "root", "counts", "subst", "dialect", "poison", "unread",
                  "aliases", "codes", "xargs", "unnamed", "lits", "evals", "location_ambiguous", "functions",
-                 "fn_depth", "fn_tokens", "src", "origin")
+                 "fn_depth", "fn_tokens", "src", "origin", "loops")
 
     def __init__(self, root: str = "", dialect: str = ""):
         self.unread = False             # decoded code or location ambiguity prevents a complete scope proof
@@ -372,6 +382,7 @@ class _Ctx:
         self.counts: Optional[dict] = None
         self.subst: Tuple[Tuple[str, str], ...] = ()     # the Exec.subst of the simple command being resolved
         self.src = root                 # the code text being read now (the root, or a -c / decoded / block text)
+        self.loops: List[Loop] = []     # the `for` loops of the command's own text, outer ones first
         self.origin: dict = {}          # id(mover exec) -> (depth, the code text it came from): splat reading
 
     def writes(self, name: str) -> int:
@@ -422,7 +433,7 @@ class _Cmd:
     __slots__ = ("words", "redirs", "heredocs", "start", "end", "cd", "key", "stage", "skip", "redir_op",
                  "drop_next", "call", "frame", "after_time", "coproc", "kv", "lst", "seq", "valid", "redir_words",
                  "parent_frame", "carry_cd", "cd_change", "conditional", "record_index", "piped_from",
-                 "ascend_loop", "loop_head", "loops")
+                 "ascend_loop", "loop")
 
     def __init__(self, f, start: int):
         self.words: List[_Word] = []
@@ -446,8 +457,7 @@ class _Cmd:
         self.carry_cd = False
         self.cd_change = None
         self.conditional = f.last_sep in ("&&", "||")
-        self.loop_head = False      # `for NAME in WORDS`, itself never run
-        self.loops = ()             # the loops around it that spell out their words: (NAME, words, where the head ends)
+        self.loop: Optional[Loop] = None        # it is the `for NAME in WORDS` of this loop
         self.ascend_loop = False    # a `cd ..` (only ..) inside a loop: any ancestor of its start is a location
         self.record_index = None
         self.after_time = False
@@ -460,7 +470,7 @@ class _Frame:
     __slots__ = ("kind", "cmd", "word", "mode", "cd", "pipe", "stage", "case", "dbr", "start", "id", "last_sep",
                  "io", "rec_mark", "ctl", "kv", "lst", "seq", "chain_ok", "pend", "opq", "parent",
                  "location_controls", "location_depth", "function_pending", "brace_marks", "andor",
-                 "piped_from", "brace_pipe", "function_name", "loop_vars")
+                 "piped_from", "brace_pipe", "function_name", "loops")
 
     def __init__(self, kind: str, cd: str, mode: str, fid: int, start: int = 0):
         self.kind = kind
@@ -476,7 +486,7 @@ class _Frame:
         self.id = fid
         self.parent = ()
         self.location_controls = []
-        self.loop_vars = []         # beside location_controls: (NAME, words, end) of a `for`, None for anything else
+        self.loops: List[Optional[Loop]] = []   # beside location_controls: the `for` it stands for, else None
         self.location_depth = 0
         self.function_pending = False
         self.brace_marks = []
@@ -660,9 +670,9 @@ class _Scanner:
             if cmd.redir_op is not None:
                 raise ParseError("a redirection without a target")
             cmd.end = self.i
-            if cmd.loop_head and f.loop_vars and len(cmd.words) > 2 and "".join(cmd.words[1].b) == "in":
-                f.loop_vars[-1] = ("".join(cmd.words[0].b), cmd.words[2:], self.i)
-            cmd.loops = tuple(loop for frame in self.frames for loop in frame.loop_vars if loop)
+            if cmd.loop is not None and len(cmd.words) > 2 and "".join(cmd.words[1].b) == "in":
+                cmd.loop.name = "".join(cmd.words[0].b)
+                cmd.loop.words = tuple((w.raw, "".join(w.b), w.dyn) for w in cmd.words[2:])
             # A cd inside a group that is a pipe stage carries to the group's later commands; the group itself is
             # isolated from the caller (scope_brace / its own paren frame).
             cmd.carry_cd = sep not in ("|", "|&", "&") and (cmd.stage == 0 or bool(cmd.piped_from))
@@ -872,12 +882,14 @@ class _Bash(_Scanner):
             cmd.coproc = True
             return True
         if v in _BASH_DROP:
+            if v == "do" and f.loops and f.loops[-1] is not None:
+                f.loops[-1].body = self.i
             if v in _BASH_OPEN:
                 f.ctl += 1
                 kind = ("function" if f.function_pending else "coproc" if coproc else
                         "conditional-brace" if cmd.conditional else "brace") if v == "{" else v
                 f.location_controls.append(kind)
-                f.loop_vars.append(None)
+                f.loops.append(None)
                 f.location_depth += kind != "brace"
                 if v == "{":
                     if kind == "function" and f.function_name:
@@ -891,7 +903,9 @@ class _Bash(_Scanner):
                 f.ctl -= 1
                 if f.location_controls:
                     f.location_depth -= f.location_controls.pop() != "brace"
-                    f.loop_vars.pop()
+                    loop = f.loops.pop()
+                    if loop is not None:
+                        loop.done, loop.end = w.start, self.i
                 piped_brace = f.brace_pipe.pop() if v == "}" and f.brace_pipe else None
                 if v == "}" and f.brace_marks:
                     kind, mark, before = f.brace_marks.pop()
@@ -919,8 +933,10 @@ class _Bash(_Scanner):
         if v in ("for", "select"):
             f.ctl += 1                                          # closed by `done`
             f.location_controls.append("loop")
-            f.loop_vars.append(None)
-            cmd.loop_head = v == "for"
+            cmd.loop = Loop(w.start) if v == "for" else None
+            f.loops.append(cmd.loop)
+            if cmd.loop is not None and self.depth == 0:
+                self.ctx.loops.append(cmd.loop)
             f.location_depth += 1
             cmd.skip = True
             return True
@@ -3292,52 +3308,6 @@ def _subst(sc: _Scanner, rec: _Cmd, ws, vals) -> Tuple[Tuple[str, str], ...]:
     return tuple((k, v) for k, v in got.items() if v is not None and v != k)
 
 
-MAX_LOOP_READINGS = 256
-
-
-def _loop_readings(sc: _Scanner, rec: _Cmd, ws, vals, dyn):
-    """`for f in Data a.txt; do rm "$f"; done` runs `rm Data` and `rm a.txt`: (words, dynamic, redirects) of the command for
-    each word its loops spell out, read beside the command as written, so that a rule sees what the text says. A glob
-    stays a glob. Not read: a word that is only known when the command runs (`$(ls)`), a name the loop's body assigns
-    first, a loop outside a "$( )" in quotes, and words past MAX_LOOP_READINGS."""
-    sure = not (sc.unsure or sc.ctx.poisoned())
-    split_safe = sc.ctx.writes("IFS") == 0
-
-    def known(name):
-        return sc.lookup(rec, name) if sure else None
-    every = "".join(w.raw + " " for w in list(ws) + rec.redir_words)
-    loops = {}
-    for name, words, end in rec.loops:                              # an inner loop's name hides an outer one
-        loops.pop(name, None)
-        if re.search(r"\$\{?%s\b" % re.escape(name), every) and not re.search(
-                r"(?<![\w$])%s\+?=" % re.escape(name), sc.t[end:rec.start]):
-            texts = ["".join(w.b) if not w.dyn else assign.expand_word(w.raw, "bash", known, split_safe) for w in words]
-            texts = [text for text in texts if text is not None]
-            if texts:
-                loops[name] = texts
-    if not loops:
-        return
-    for values in itertools.islice(itertools.product(*loops.values()), MAX_LOOP_READINGS):
-        here = dict(zip(loops, values))
-
-        def read(w, val):
-            # As in quotes: a loop's value is one word, whatever it holds.
-            new = _loop_word(w.raw, here, known) if "$" in val else None
-            return (val, w.dyn) if new is None else (new, "$" in new)
-        words = [read(w, val) for w, val in zip(ws, vals)]
-        redirs = [(op, read(w, target)[0]) for (op, target), w in zip(rec.redirs, rec.redir_words)] \
-            if len(rec.redirs) == len(rec.redir_words) else rec.redirs
-        yield [val for val, _ in words], [dynamic for _, dynamic in words], redirs
-
-
-def _loop_word(raw: str, here: dict, known) -> Optional[str]:
-    """RAW with the loops' names replaced, or None when it names none of them. A name that is not known stays in it:
-    `$d/$f` of an outer loop over `Data` and an inner one over `$(ls)` is `Data/${f}`."""
-    if not any(name in here for name in _BARE_VAR.findall(raw)):
-        return None
-    return assign.expand_word(raw, "bash", lambda name: here[name] if name in here else known(name) or "${%s}" % name)
-
-
 _EVAL_WORD = re.compile(r"""["']?\$\{?[A-Za-z_][A-Za-z0-9_]{0,255}\}?["']?""")
 _PS_EVALS = frozenset(("iex", "invoke-expression"))
 
@@ -3480,10 +3450,6 @@ def _records_to_execs(sc: _Scanner, recurse: bool = True) -> None:
             for location in alternatives:
                 made += _Resolver(d, ["".join(w.l) for w in ws], quoted, dyn, rec.redirs, location, stdin, seg,
                                   bodies, sc.depth, ctx, False, rec.call).run()
-        for lvals, ldyn, lredirs in _loop_readings(sc, rec, ws, vals, dyn) if rec.loops else ():
-            for location in (rec.cd,) + alternatives:
-                made = made + _Resolver(d, lvals, quoted, ldyn, lredirs, location, stdin, seg, bodies, sc.depth, ctx, recurse,
-                                        rec.call).run()
         ctx.subst, ctx.lits = saved, saved_lits
         groups.setdefault(rec.piped_from or rec.key, []).append((rec, made))
     if d == "bash":
@@ -3845,6 +3811,16 @@ def _parse_one(command: str, dialect: str) -> Parsed:
     except Exception as e:  # a bug here must read as "could not parse", never as an allow
         return Parsed(tuple(ctx.out), False, "internal error: %s: %s" % (type(e).__name__, e), ctx.unread,
                       tuple(ctx.codes), tuple(ctx.xargs), tuple(ctx.unnamed))
+
+
+def loops_of(command: str) -> Tuple[Loop, ...]:
+    """The finished `for NAME in WORDS` loops in a bash command's own text, outer ones first; () when it cannot be read."""
+    ctx = _Ctx(command, "bash")
+    try:
+        _sub(command, "bash", 0, "", ctx)
+    except Exception:  # noqa: BLE001 -- the command as written was judged already; there is only nothing to add
+        return ()
+    return tuple(loop for loop in ctx.loops if loop.words and loop.body and loop.end)
 
 
 def parse(command: str, shell: str = "") -> Parsed:

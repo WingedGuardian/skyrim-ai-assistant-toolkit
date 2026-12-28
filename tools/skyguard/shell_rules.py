@@ -14,6 +14,7 @@ from . import anchored
 from . import audit as _audit
 from . import deletes
 from . import lift_rules
+from . import loops
 from . import mcp_rules
 from . import paths
 from . import rules
@@ -95,8 +96,34 @@ def resaver_native_direct(command: str, parsed) -> str:
     return ""
 
 
+# What a loop does with each of its names counts for these: files that go, or a plugin that is written over. Not for the
+# rules about tools, whose limits were priced on commands as written (a loop of Champollion runs into a scratch folder).
+LOOP_RULES = frozenset(("S-DEL-INSTALL", "S-DEL-CONFIG", "S-DEL-MO2", "S-DEL-UNRESOLVED", "S-MOVE-ROOT", "S-WRITE-PLUGIN",
+                        "S-WRITE-ARCHIVE", "S-SAVE-STORE", "S-SAVE-LOCK", "S-SELF-STATE", "S-SELF-TRANSCRIPT"))
+
+
 def decide(command: str, roots: paths.Roots, audit: _audit.Audit, cwd: str = "", shell: str = "",
            env=None, parsed=None, transcript: str = "") -> Verdict:
+    """The verdict on COMMAND as written and, unless that is a refusal, on what its `for` loops run (loops.py)."""
+    verdict = _decide(command, roots, audit, cwd, shell, env, parsed, transcript)
+    if verdict.decision == "deny" or shell not in ("", "bash"):
+        return verdict
+    for text in loops.written_out(command):
+        read = shellparse.parse(text, "bash")
+        if not read.ok:
+            continue
+        quiet = _audit.Audit("")
+        quiet.raw = lambda line: None
+        found = _decide(text, roots, quiet, cwd, "bash", env, read, transcript)
+        rule = next((rule for rule, decision in quiet.fired if decision == "deny"), "")
+        if found.decision == "deny" and rule in LOOP_RULES:
+            audit.rule(HOOK, rule, "deny", found.reason)
+            return found if verdict.never is None else found._replace(never=verdict.never)
+    return verdict
+
+
+def _decide(command: str, roots: paths.Roots, audit: _audit.Audit, cwd: str = "", shell: str = "",
+            env=None, parsed=None, transcript: str = "") -> Verdict:
     """cwd: the payload's working directory, RAW (any spelling; targets normalises it). shell: "bash",
     "powershell", "cmd", or "" for unknown (parsed as bash AND PowerShell, R5). Both default so every existing
     caller stays valid (Plan 4 handshake). env: where `~`, $HOME and %USERPROFILE% resolve from (os.environ).
