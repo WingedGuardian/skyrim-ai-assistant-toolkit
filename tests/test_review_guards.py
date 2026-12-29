@@ -11,6 +11,8 @@ from skyguard import deletes, paths, shell_rules, shellparse
 
 
 class Audit:
+    holding = False             # no `guards off` is on record
+
     def rule(self, *args, **kwargs):
         pass
 
