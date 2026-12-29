@@ -63,8 +63,8 @@ again with `native_unavailable` set to true.
 - **A message may come twice**, marked "it may be a repeat", when the mailbox could not see whether it arrived.
 
 A message starts an ordinary turn: it uses your plan like any other, and runs with the permissions that session already
-has. So that two agents cannot go on answering each other without end, one session gets at most 20 deliveries an hour
-and 100 a day; past that, messages wait.
+has. So that two agents cannot go on answering each other without end, one session gets at most 60 deliveries an hour
+and 500 a day. Past that, messages wait, and the sender is told which limit it is and when the next one goes.
 
 To stop messages from starting sessions, on this whole computer and at once:
 

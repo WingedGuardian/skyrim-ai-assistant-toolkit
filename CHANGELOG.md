@@ -50,8 +50,8 @@
 - **Sessions are addressed by name or by the title you see**, and listed with what each is doing: idle, busy,
   interrupted or closed. The sender is told what happened to its message. A closed session is never opened; its messages
   wait for it.
-- **Limits and an off switch for messages.** One session gets at most 20 deliveries an hour and 100 a day, so two agents
-  cannot answer each other without end. `python tools/agent-mailbox.py wake off` stops messages from starting sessions
+- **Limits and an off switch for messages.** One session gets at most 60 deliveries an hour and 500 a day, so two agents
+  cannot answer each other without end; past that the sender is told when the next one goes. `python tools/agent-mailbox.py wake off` stops messages from starting sessions
   on the whole PC; `python tools/agent-mailbox.py remove` takes the server out, and later setup runs leave it out.
 - **The update adds one hook entry** to `.claude/settings.json` (a turn-end hook that waits for messages,
   `tools/mailbox-wake.sh`), so the guarded update asks before applying it, as for any hook change. Codex needs no new
@@ -93,7 +93,7 @@
   small pieces. If another session changed a text file of that size during the test, its version is kept, not merged.
 - **Skyrim VR: House Carl still refuses to write**, as in 4.6.0, until `SKYRIM_RUNTIME_ORDER` is set. Reading that order
   from the save was planned for this release and is now planned for 4.8.
-- Shared preservation core pinned to a8de7cf (adds the agent mailbox, its MCP server, its registration and waking; the
+- Shared preservation core pinned to 0e0bc0a (adds the agent mailbox, its MCP server, its registration and waking; the
   ledger's reminder; declared files are backed up and restored as a stream).
 
 ## v4.6.0 — 2026-12-23
