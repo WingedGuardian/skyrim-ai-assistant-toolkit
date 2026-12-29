@@ -10446,6 +10446,16 @@ _R432_DB = [
      _DBT + 'test_an_orderly_stop_records_a_sighting_before_and_after_the_quit', 'db-stop-sighting-before'),
     ('tools/skyrimnet_db_guard.py', '    idle()  # a game that started while this copied', '    pass  #',
      _DBT + 'test_a_game_that_starts_during_the_backup_starts_nothing', 'db-second-idle-in-take'),
+    (_VH, '    if keep_refused:\n', '    if False:\n',
+     _DBT + 'test_a_test_never_keeps_its_history_even_when_asked', 'db-refused-keep-is-said'),
+    (_VH, '        if (group["label"] not in {label', '        if False and (group["label"] not in {label',
+     _DBT + 'test_a_pending_decision_cannot_name_an_add_on_folder_elsewhere', 'db-pending-add-on-checked'),
+    ('tools/skyrimnet_db_guard.py', '              ("SkyrimNet/config", "SkyrimNet.yaml")]', '              ]',
+     _DBT + 'test_the_add_ons_files_and_skyrimnets_settings_come_back', 'db-settings-covered'),
+    ('tools/skyrimnet_db_guard.py', '("IntelEngine", "*_state.json")', '("IntelEngine", "*")',
+     _DBT + 'test_the_add_ons_files_and_skyrimnets_settings_come_back', 'db-installed-files-left-alone'),
+    ('tools/skyrimnet_db_guard.py', 'p.name[:-len(PART)] if p.name.endswith(PART) else p.name', 'p.name',
+     _DBT + 'test_a_staged_settings_copy_left_beside_restored_settings_is_cleared', 'db-staged-settings-found'),
 ]
 MUTATIONS += [pytest.param(*m[:4], id="r432-" + m[4]) for m in _R432_DB]
 
@@ -10706,10 +10716,10 @@ _DBG = "tools/skyrimnet_db_guard.py"
 _R432_DBREVIEW = [
     (_DBG, "    shutil.move(str(src), str(dst))\n", "    os.replace(src, dst)\n",
      _DBT + "test_what_the_run_left_is_moved_aside_across_drives", "cross-drive-move"),
-    (_DBG, "                if not n.endswith(PART) and (folder / n).is_file()\n", "                if (folder / n).is_file()\n",
+    (_DBG, "            if name.endswith(PART):\n                continue  # a staged", "            if False:\n                continue  # a staged",
      _DBT + "test_a_staged_copy_left_by_an_interrupted_restore_is_never_a_late_change", "part-is-never-late"),
-    (_DBG, "    for name in extra:  # a staged copy an interrupted restore left is this tool's, not SkyrimNet's",
-     "    for name in []:  # a staged copy an interrupted restore left is this tool's, not SkyrimNet's",
+    (_DBG, "    for k in extra:  # a staged copy an interrupted restore left is this tool's, not the mod's",
+     "    for k in []:  # a staged copy an interrupted restore left is this tool's, not the mod's",
      _DBT + "test_keep_moves_a_leftover_staged_copy_out_of_skyrimnets_folder", "keep-moves-part"),
     (_DBG, "        except PermissionError:\n            if i == tries - 1:\n",
      "        except PermissionError:\n            if True:\n",

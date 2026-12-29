@@ -54,10 +54,11 @@ What `on` changes, and nothing else:
     by SteamVR's own openvr_api.dll. A Valve openvr_api.dll is left alone.
   * --park: OpenComposite's own SKSE plugins (Data/SKSE/Plugins/OCUnleashedSKSE.dll, OpenCompositeInput.dll),
     which expect OpenComposite, are moved into the run's backup folder for the session.
-  * Nothing of SkyrimNet's is changed, but when it is installed its database folder is COPIED (never opened) into
-    <state>/skyrimnet-db-store (content-addressed; it grows by one copy of each database the user changed between
-    runs, and nothing prunes it), so `off` can put the test's changes back. A change made after the test game was
-    last seen running is held for the user (`off --skyrimnet-db restore|keep`; exit 4). A manual on / launch / off
+  * Nothing of SkyrimNet's is changed, but when it is installed its database folder, SkyrimNet.yaml and the state files of
+    IntelEngine, RumourEngine and STFU are COPIED (never opened) into
+    <state>/skyrimnet-db-store (content-addressed; it grows by one copy of each file the user changed between
+    runs, and nothing prunes it), so `off` can put the test's changes back; a test never keeps them. A change made after
+    the test game was last seen running is held for the user (`off --skyrimnet-db restore|keep`; exit 4). A manual on / launch / off
     records no sightings, so any SkyrimNet write more than 2 min after `on` is held for that decision.
 After the queue turn, `on` captures the ordinary inputs and records the journal before changing them.
 It refuses a configuration that already enables the null driver. Immediately before starting SteamVR
@@ -1115,26 +1116,18 @@ def skyrimnet_db_step(st, choice=None):
         return result
     if not db or "skyrimnet_db_result" in st:
         return cached
-    if choice == "keep" and st.get("skyrimnet_db_restoring"):
-        # A result, not a refusal: the VR files are restored whatever happens here (release review).
-        result = {"held": True, "reason": "an earlier restore of SkyrimNet's database was interrupted, so its files "
-                  "may not belong together; run `off --skyrimnet-db restore`"}
-        _write_db_pending(st, result["reason"], True)
-        st["skyrimnet_db_result"] = result
-        save_state(st)
-        return result
+    # Test scenes kept this way became memories in a real playthrough (2026-12-22). `keep` answers a held restore only,
+    # when the user's own play may be in the files.
+    keep_refused = choice == "keep"
     kept = state_dir() / st["since"] / ("skyrimnet-db-after-" + _stamp())
 
     def mark():
         st["skyrimnet_db_restoring"] = True
         save_state(st)
     try:
-        if choice == "keep":
-            result = skyrimnet_db_guard.keep(db, kept, game_idle)
-        else:
-            result = skyrimnet_db_guard.restore(db, kept, game_idle, last_seen=game_last_seen(st),
-                                                force=(choice == "restore"), session_intact=session_intact(st),
-                                                on_first_change=mark)
+        result = skyrimnet_db_guard.restore(db, kept, game_idle, last_seen=game_last_seen(st),
+                                            force=(choice == "restore"), session_intact=session_intact(st),
+                                            on_first_change=mark)
     except skyrimnet_db_guard.Held as held:
         result = {"held": True, "reason": str(held), "late": held.late}
         _write_db_pending(st, str(held), st.get("skyrimnet_db_restoring"))
@@ -1142,6 +1135,8 @@ def skyrimnet_db_step(st, choice=None):
         reason = "SkyrimNet's database was not put back ({}: {})".format(type(e).__name__, e)
         result = {"held": True, "failed": True, "reason": reason}
         _write_db_pending(st, reason, st.get("skyrimnet_db_restoring"))
+    if keep_refused:
+        result["keep_refused"] = True
     st.pop("skyrimnet_db_restoring", None)
     st["skyrimnet_db_result"] = result
     save_state(st)
@@ -1152,6 +1147,10 @@ def _check_record(record):
     """A pending record may only name this install's SkyrimNet folder and this tool's own backup store."""
     if Path(record["folder"]).resolve() != (paths()["game"] / skyrimnet_db_guard.DB_DIR).resolve():
         raise Refused("the pending SkyrimNet decision names another folder: {}".format(record["folder"]))
+    for group in record.get("more", []):
+        if (group["label"] not in {label for label, _ in skyrimnet_db_guard.ADDON_DIRS} or Path(group["folder"]).resolve()
+                != (paths()["game"] / skyrimnet_db_guard.PLUGINS_DIR / group["label"]).resolve()):
+            raise Refused("the pending SkyrimNet decision names another folder: {}".format(group["folder"]))
     store = Path(record["store"]).resolve()
     if store != (state_dir() / "skyrimnet-db-store").resolve():
         raise Refused("the pending SkyrimNet decision names another backup store: {}".format(record["store"]))
@@ -1210,6 +1209,9 @@ def report_db(result) -> int:
     """Print what happened to SkyrimNet's database; 4 when a decision is waiting for the user, else 0."""
     if not result:
         return 0
+    if result.get("keep_refused"):
+        print("`--skyrimnet-db keep` was not followed: a test never keeps what it wrote to SkyrimNet. It answers only a "
+              "restore that is held because your own play may be in the files.", file=sys.stderr)
     if result.get("held"):
         print("SKYRIMNET DATABASE NOT RESTORED: {}\nVR is back to normal. Decide with `vr-headless off "
               "--skyrimnet-db restore` (put the pre-run copy back) or `--skyrimnet-db keep` (keep it as it is); "
