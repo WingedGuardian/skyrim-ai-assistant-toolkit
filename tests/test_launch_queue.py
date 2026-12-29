@@ -531,6 +531,7 @@ def test_game_files_are_reset_after_the_run_and_their_live_copy_kept(L, tmp_path
     assert turn["game_files"] == [str(settings.resolve())] and turn["context"]
     vrh.seal_test_files("g")
     settings.write_bytes(b"model: rewritten by the game\n")
+    capsys.readouterr()                                    # what the queue said before the run
     vrh.restore_test_files("g")
     assert settings.read_bytes() == b"model: a\n"
     err = capsys.readouterr().err
