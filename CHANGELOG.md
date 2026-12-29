@@ -11,8 +11,8 @@
   `.claude/shared-claims.conf` names another list, a launch says that other toolkits may not see it. The X4 toolkit joins
   with its next release. Did you point X4 at this toolkit's list yourself (a `shared-queue.json` that names
   `.claude/shared-claims.json`)? Then queue one Skyrim launch or run `python tools/shared_claims.py claim` and `release` once,
-  and name the full path of the new list there, with forward slashes: `C:/Users/<you>/AppData/Local/modding-agent-harness/`
-  `shared-claims/shared-claims.json`. Until you do, X4 refuses to start.
+  and name the full path of the new list there, with forward slashes:
+  `C:/Users/<you>/AppData/Local/modding-agent-harness/shared-claims/shared-claims.json`. Until you do, X4 refuses to start.
 - **The save vault's watcher comes back by itself.** The Windows task now retries every ten minutes, not only at sign-in,
   and `status/watch.log` keeps when the watcher started and why it stopped. To get the retry, run
   `python tools/save_vault.py install-task` once if you registered the task with an older version.
@@ -74,7 +74,7 @@
   turn, are told it is not a queue wait, and are refused after five minutes with the file, its note and its age,
   instead of waiting out their timeout. Other games' launchers and a user's play session in the same queue do not
   get this check. Nothing in the toolkit clears a declared hold. Without the declaration file nothing changes.
-- Shared preservation core pinned to 5ab2d53 (adds the agent mailbox, its MCP server, its registration and waking; the
+- Shared preservation core pinned to 8ffb99d (adds the agent mailbox, its MCP server, its registration and waking; the
   ledger's reminder; declared files are backed up and restored as a stream).
 
 ## v4.6.0 — 2026-12-23
