@@ -44,9 +44,11 @@ import random
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -245,8 +247,12 @@ class Vault:
                                reserve=int(reserve_gb * 1024 ** 3))
         self.state_path = self.root / "status" / "state.json"      # soft: settle clocks, misses, failures
         self.kept_path = self.root / "status" / "kept.json"        # authority: what is kept (under capture.lock)
-        self.state = self._load_json(self.state_path, {"v": 1, "seen": {}, "misses": {}, "fails": {}})
         self._busy = None
+
+    @cached_property
+    def state(self):
+        """Read at first use: the watcher builds a vault beside the one that is sweeping and writing this file."""
+        return self._load_json(self.state_path, {"v": 1, "seen": {}, "misses": {}, "fails": {}})
 
     # ---- files
     @staticmethod
@@ -1043,19 +1049,36 @@ def watch(vault_factory, stop=None, *more_factories, log=None):
     return 0
 
 
+class _FolderSearch(threading.Thread):
+    """Builds every vault anew with the folders found now, beside the sweeps. The search walks the install, and this
+    process has background disk priority: under load it can take minutes, in which no save may go unkept."""
+
+    def __init__(self, factories):
+        super().__init__(daemon=True)
+        self.factories, self.found = factories, [None] * len(factories)
+
+    def run(self):
+        for i, factory in enumerate(self.factories):
+            try:
+                self.found[i] = factory()
+            except Exception:  # silent-ok: the watcher keeps the last good vault and searches again
+                pass
+
+
 def _watch_loop(vaults, factories, locks, stop):
     """The watcher's passes, from its first cleanup on, until stop() says so."""
     for vault in vaults:
         if vault is not None:
             vault.clean_staging()
-    refreshed = time.monotonic()
+    refreshed, search = time.monotonic(), None
     while not (stop and stop()):
-        if time.monotonic() - refreshed > FOLDER_REFRESH_S:
-            refreshed = time.monotonic()
-            for i, f in enumerate(factories):
-                try:
-                    fresh = f()
-                except Exception:
+        if search is None and time.monotonic() - refreshed > FOLDER_REFRESH_S:
+            search = _FolderSearch(factories)
+            search.start()
+        elif search is not None and not search.is_alive():
+            found, search, refreshed = search.found, None, time.monotonic()
+            for i, fresh in enumerate(found):
+                if fresh is None:
                     continue                                   # keep the last good instance
                 if vaults[i] is None:
                     try:                                       # recovered: it gets its lock like the others
@@ -1065,6 +1088,7 @@ def _watch_loop(vaults, factories, locks, stop):
                     fresh.clean_staging()
                     vaults[i] = fresh
                 elif fresh.root == vaults[i].root:
+                    fresh.state = vaults[i].state              # its clocks went on during the search
                     vaults[i] = fresh
         for vault in vaults:
             if vault is None:

@@ -13,6 +13,8 @@
 - **The save vault's watcher comes back by itself.** The Windows task now retries every ten minutes, not only at sign-in,
   and `status/watch.log` keeps when the watcher started and why it stopped. To get the retry, run
   `python tools/save_vault.py install-task` once if you registered the task with an older version.
+- **The save vault keeps saves while it looks for save folders.** It searches the install every five minutes. On a busy disk
+  one search took over six minutes, and no save was kept meanwhile. The search now runs beside the backups.
 - **Updating without Codex:** choose `keep` for `.codex/hooks.json` when the update review asks about it. The 4.6.0 updater
   offers a merged version of that file too, but refuses it, and changes nothing. Later updates name the choice that works.
 - **A setup guide for OpenCode**, with a check that the guard really blocks: `docs/opencode.md` (#88).

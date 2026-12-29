@@ -10,6 +10,7 @@ import ast
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -1193,6 +1194,45 @@ def test_to_a_save_folder_waits_for_the_game(bed):
         v.restore("Save92", to=str(s), apply=True)
 
 
+def test_a_slow_folder_search_does_not_hold_up_the_sweeps(bed, monkeypatch):
+    """The search walks the install. Under disk load one took 6.5 minutes, and no save was kept meanwhile."""
+    monkeypatch.setattr(save_vault, "FOLDER_REFRESH_S", -1)
+    monkeypatch.setattr(save_vault.time, "sleep", lambda s: None)
+    released, searching, during, calls = threading.Event(), threading.Event(), [], []
+
+    def factory():
+        calls.append(1)
+        if len(calls) == 2:
+            searching.set()
+            released.wait(1)
+            searching.clear()
+        return bed["vault"]
+    monkeypatch.setattr(bed["vault"], "sweep", lambda: during.append(1) if searching.is_set() else None)
+    until = time.monotonic() + 5
+    save_vault.watch(factory, lambda: len(during) >= 3 or time.monotonic() > until)
+    released.set()
+    assert len(during) >= 3
+
+
+def test_a_folder_found_by_a_later_search_is_watched_and_the_clocks_go_on(bed, tmp_path, monkeypatch):
+    """The new vault was built while the old one went on sweeping: what the old one knows by then counts."""
+    more = tmp_path / "more"
+    more.mkdir()
+    write_pair(more, "Late", age=3600)
+    monkeypatch.setattr(save_vault, "FOLDER_REFRESH_S", -1)
+    monkeypatch.setattr(save_vault.time, "sleep", lambda s: None)
+    old, built = bed["vault"], []
+
+    def factory():
+        built.append(old if not built else Vault(old.root, [bed["saves"], more], is_busy=lambda: False,
+                                                 clock=bed["clock"], reserve_gb=0))
+        return built[-1]
+    until = time.monotonic() + 5
+    save_vault.watch(factory, lambda: bool(old.versions("Late")) or time.monotonic() > until)
+    assert old.versions("Late")
+    assert built[1].state is old.state
+
+
 def test_a_vault_that_recovers_on_refresh_takes_its_lock(bed, tmp_path, monkeypatch):
     ini_root = tmp_path / "ini-vault"
     tries = {"n": 0}
@@ -1204,17 +1244,17 @@ def test_a_vault_that_recovers_on_refresh_takes_its_lock(bed, tmp_path, monkeypa
         return Vault(ini_root, [], is_busy=lambda: False, reserve_gb=0, exts=save_vault.INI_EXTS)
     monkeypatch.setattr(save_vault, "FOLDER_REFRESH_S", -1)
     monkeypatch.setattr(save_vault.time, "sleep", lambda s: None)
-    seen = {}
+    seen, until = {}, time.monotonic() + 5
 
     def stop():
-        if tries["n"] >= 2:
+        if tries["n"] >= 2:                                 # the search ran; the watcher takes the lock a pass later
             from modding_harness.locking import exclusive
             try:
                 with exclusive(ini_root / "status" / "watch.lock", 0):
                     seen["free"] = True
             except TimeoutError:
                 seen["free"] = False
-            return True
+            return not seen["free"] or time.monotonic() > until
         return False
     save_vault.watch(lambda: bed["vault"], stop, flaky)
     assert seen == {"free": False}

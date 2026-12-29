@@ -14938,4 +14938,8 @@ MUTATIONS += [pytest.param("tools/save_vault.py", anchor, replacement, _SVR + te
     ('args_text, user, retry=pyw.exists())',
      'args_text, user, retry=True)',
      'test_without_pythonw_the_task_has_no_retry_that_would_open_a_console', 'no-retry-without-pythonw'),
+    ('            search.start()\n', '            search.start()\n            search.join()\n',
+     'test_a_slow_folder_search_does_not_hold_up_the_sweeps', 'sweeps-go-on-during-the-search'),
+    ('                    fresh.state = vaults[i].state ', '                    pass ',
+     'test_a_folder_found_by_a_later_search_is_watched_and_the_clocks_go_on', 'search-keeps-the-live-clocks'),
 ]]
