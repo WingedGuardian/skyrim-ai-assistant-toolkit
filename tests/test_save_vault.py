@@ -1634,6 +1634,7 @@ def test_registering_the_task_again_keeps_the_options_it_had(tmp_path, monkeypat
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.delenv("HARNESS_FIXTURE_ROOT", raising=False)
     monkeypatch.setenv("SAVE_VAULT_DIR", str(tmp_path / "vault"))
+    monkeypatch.setattr(save_vault.getpass, "getuser", lambda: "fixture-user")
     had = save_vault.task_xml("C:/Py/pythonw.exe", "C:/x/save_vault.py", '--project "C:/x" --folder "E:/Old & saves" ', "me")
     monkeypatch.setattr(save_vault, "task_command", lambda *a, **k: types.SimpleNamespace(
         stdout=had if a[0] == "/Query" else "ok", stderr="", returncode=0))
