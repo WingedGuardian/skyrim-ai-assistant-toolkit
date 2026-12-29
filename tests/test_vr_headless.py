@@ -1072,9 +1072,8 @@ def test_the_wait_for_the_main_menu_fits_a_slow_start(tree, world, monkeypatch, 
 
 
 @pytest.mark.parametrize("setting", ["59", "3601", "5 min", "-300"])
-def test_a_wait_for_the_main_menu_that_makes_no_sense_is_refused_before_the_queue_and_any_change(tree, world, monkeypatch, capsys,
-                                                                                                setting):
-    mod, reached = tree["mod"], []
+def test_a_wait_for_the_main_menu_that_makes_no_sense_is_refused_before_the_queue_and_any_change(monkeypatch, capsys, setting):
+    mod, reached = load(), []
     for step in ("wait_for_turn", "cmd_run", "cmd_launch"):
         monkeypatch.setattr(mod, step, lambda *a, _step=step, **k: reached.append(_step) or 0)
     monkeypatch.setenv("VR_HEADLESS_MENU_TIMEOUT_S", setting)
@@ -1083,7 +1082,14 @@ def test_a_wait_for_the_main_menu_that_makes_no_sense_is_refused_before_the_queu
         assert mod.main(command) == 2
         assert "VR_HEADLESS_MENU_TIMEOUT_S must be whole seconds from 60 to 3600" in capsys.readouterr().err
     assert reached == []
-    assert mod.main(["status"]) == 0 and mod.main(["off"]) == 0      # what puts things back never depends on this setting
+
+
+def test_putting_things_back_never_depends_on_the_menu_wait_setting(tree, world, monkeypatch):
+    before, mod = snapshot(tree), tree["mod"]
+    assert mod.main(["on"]) == 0
+    monkeypatch.setenv("VR_HEADLESS_MENU_TIMEOUT_S", "soon")
+    assert mod.main(["status"]) == 0 and mod.main(["off"]) == 0
+    assert snapshot(tree) == before
 
 
 def test_force_hung_ends_an_owned_game_whose_devbench_never_started(tree, world):

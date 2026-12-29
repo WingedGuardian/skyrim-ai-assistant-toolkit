@@ -319,10 +319,10 @@ def test_ancestry_census_read_errors_are_unknown(tree, monkeypatch, bad):
 
 
 @pytest.mark.parametrize("parent, ours", [(90, True), (999, False)])
-def test_a_launcher_that_exits_while_the_census_is_read_still_proves_its_children(tree, monkeypatch, parent, ours):
+def test_a_launcher_that_exits_while_the_census_is_read_still_proves_its_children(monkeypatch, parent, ours):
     """Windows lists a process that is just exiting without its path. SteamVR's vrstartup exits seconds after it started
     the others, and a real start was refused because the census met it at that moment (2026-12-29)."""
-    mod = tree["mod"]
+    mod = load()
     launch = dict(pid=90, executable="C:/fixture/vrstartup.exe", start_time="2026-10-25T10:00:00Z")
     child = dict(proc(11, "vrdashboard", "C:/fixture/vrdashboard.exe", "2026-10-25T10:00:01Z"), ParentId=parent)
     exiting = [{"Id": pid, "ParentId": 4, "Path": None, "StartTime": launch["start_time"]} for pid in (90, 999)]
