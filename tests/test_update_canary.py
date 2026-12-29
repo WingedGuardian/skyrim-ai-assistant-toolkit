@@ -390,11 +390,25 @@ def test_hooks_that_cannot_be_read_fail_only_where_setup_registered_antigravity(
     assert ("hooks.json cannot be read" in out) and ("FAIL  Antigravity" in out) is not passes, out
 
 
-def test_an_older_antigravity_entry_that_setup_leaves_alone_is_a_warning(tmp_path):
-    """4.5 and 4.6 registered fewer tools. `install.py --refresh` leaves an entry its user changed as it is."""
+@pytest.mark.parametrize("recorded, said", [(None, "WARN"), ("claude", "WARN"), ("antigravity", "FAIL")])
+@pytest.mark.parametrize("change", ["no write tool", "no command", "no PreToolUse"])
+def test_an_antigravity_entry_its_user_changed_is_a_warning_unless_setup_registered_it(tmp_path, change, recorded, said):
+    """`install.py --refresh` leaves an entry its user changed as it is. One that setup registered it has just written."""
     root = antigravity_toolkit(tmp_path)
     path = root / ".agents" / "hooks.json"
-    path.write_text(path.read_text(encoding="utf-8").replace("write_file|", ""), encoding="utf-8")
-    code, out = canary(root)
-    assert "write_file" not in path.read_text(encoding="utf-8")
-    assert "FAIL  Antigravity" not in out and "older version" in out, out
+    data = json.loads(path.read_text(encoding="utf-8"))
+    entry = data["skyrim-toolkit-guard"]
+    if change == "no write tool":
+        entry["PreToolUse"][0]["matcher"] = entry["PreToolUse"][0]["matcher"].replace("write_file|", "")
+    elif change == "no command":
+        del entry["PreToolUse"][0]["hooks"][0]["command"]
+    else:
+        del entry["PreToolUse"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    record = root / ".modding-agent-harness" / "setup-agents"
+    record.parent.mkdir(exist_ok=True)
+    record.unlink(missing_ok=True)
+    if recorded:
+        record.write_text(recorded + "\n", encoding="utf-8")
+    _, out = canary(root)
+    assert said + "  Antigravity hook" in out, out

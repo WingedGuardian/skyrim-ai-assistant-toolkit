@@ -1,7 +1,7 @@
 {
   "v": 1,
   "project": "modding-agent-harness",
-  "revision": "57ff140d2baf4f6f04e7785f8d38b727ab56c1e5",
+  "revision": "a8de7cf16c68a6f883394109e52048478e492bc1",
   "api_version": 1,
   "files": {
     "tools/modding_harness/LICENSE": "07a5c5e4aac6c4eda67565a716c8f4967dc318abe03098e5dee6a8fa7672d619",
@@ -25,8 +25,8 @@
     "tools/modding_harness/launcher.py": "fc6914d02e1b15c79814ba5afc6a1cbbde437ac89570e8bfa1775cd40638fe89",
     "tools/modding_harness/ledger.py": "bdb8ddb6b007342964987bc04965682e97add37e13cc5d54e60d5f0f6f1b442e",
     "tools/modding_harness/locking.py": "42c8d3322567e6225cf74429aeb0b8b5361edf92986f3e488a8fb2433f9e476a",
-    "tools/modding_harness/mailbox.py": "6a812a74db9954cc83a5c431281714929ddfee3ee66da012561c7cd762fb7889",
-    "tools/modding_harness/mcp_registration.py": "d2d6e590babac7c2c1499fa3ce775f51544a2c28e99d72565ad78b5bce23d5f9",
+    "tools/modding_harness/mailbox.py": "d3ce1cfbfb319d47d517767b25a7f9fabe7e346dba9680710d86b9e4191895c6",
+    "tools/modding_harness/mcp_registration.py": "50ba52cc0969b5435f303ea8cfe74a56a4d474d387c854101cb9066cc936b8d5",
     "tools/modding_harness/mcp_stdio.py": "886fbbdda1aa01545651a0cb10484dcce9b91858815deb2aa2f9d126de200df7",
     "tools/modding_harness/opencode_plugin.mjs": "f673fd8d0d46692d9fc5929768daa4b4d4f58b8b837f5824bd0ec6bab20ee22e",
     "tools/modding_harness/opencode_sessions.py": "96d4d11dd94435118dc6eea59256c5cda88aaf9ca415eb46e0486f677be3dcd3",

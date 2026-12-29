@@ -9,7 +9,7 @@ confirmed on 2026-12-28.
     python tools/root_builder.py [--root <game folder>] [--ini <ModOrganizer.ini>]
 
 Prints what to add to the exclusions, and what was moved already. It reads MO2's settings and changes nothing: MO2 writes its
-settings file again when it closes. Exit 0: nothing to do; 1: something to do.
+settings file again when it closes. Exit 0: nothing to do; 1: something to do; 2: --ini names no file.
 """
 from __future__ import annotations
 
@@ -123,6 +123,9 @@ def main(argv=None) -> int:
     parser.add_argument("--root", default=str(Path(__file__).resolve().parents[1]))
     parser.add_argument("--ini", help="ModOrganizer.ini of the instance; found by itself where possible")
     args = parser.parse_args(argv)
+    if args.ini and not Path(args.ini).is_file():
+        print("{} is not a file: name MO2's settings file, <MO2 folder>/ModOrganizer.ini".format(args.ini))
+        return 2
     ini = args.ini or find_ini(args.root)
     found = look(args.root, ini) if ini else None
     lines = advice(found)

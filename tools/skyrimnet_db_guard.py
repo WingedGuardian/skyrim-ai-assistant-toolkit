@@ -55,12 +55,11 @@ def _sha(path):
     return h.hexdigest()
 
 
-def _files(folder, pattern="*", listed=()):
-    """{name: path}, none for a missing folder. A staged copy an interrupted restore left counts under the name it is for.
-    LISTED: paths left out."""
+def _files(folder, pattern="*"):
+    """{name: path}, none for a missing folder. A staged copy an interrupted restore left counts under the name it is for."""
     if not folder.is_dir():
         return {}
-    return {p.name: p for p in folder.iterdir() if p.is_file() and _plain(p) not in listed and any(
+    return {p.name: p for p in folder.iterdir() if p.is_file() and any(
         fnmatch.fnmatch(p.name[:-len(PART)] if p.name.endswith(PART) else p.name, name) for name in pattern.split("|"))}
 
 
@@ -116,9 +115,15 @@ def _where(record, key):
     raise KeyError(key)
 
 
-def _backup_folder(folder, store, pattern="*", listed=()):
-    files = {}
-    for name, path in sorted(_files(folder, pattern, listed).items()):
+def _backup_folder(folder, store, pattern="*", originals=None):
+    files, found = {}, {path: path for path in _files(folder, pattern).values()}
+    for path, copy in (originals or {}).items():
+        if _plain(path.parent) == _plain(folder) and any(fnmatch.fnmatch(path.name, one) for one in pattern.split("|")):
+            found = {live: source for live, source in found.items() if _plain(live) != _plain(path)}
+            if copy is not None:
+                found[path] = copy
+    for live, path in sorted(found.items()):
+        name, path = live.name, Path(path)
         digest = _sha(path)
         kept = store / digest
         if not kept.is_file() or _sha(kept) != digest:
@@ -134,36 +139,35 @@ def _backup_folder(folder, store, pattern="*", listed=()):
     return files
 
 
-def take(root, store, idle, listed=()):
+def take(root, store, idle, originals=None):
     """Back up every file directly in SkyrimNet's data folder and in each add-on folder into `store`
     (content-addressed, so unchanged files cost no space on later runs). Returns the record to keep with the session,
     or None when SkyrimNet is not installed. Raises if a game runs or any copy does not verify: the caller must not
     start the run. A folder that is not there yet is recorded as empty: what the test's first launch puts into it is the
-    test's. LISTED: files the run's queue turn has backed up and puts back itself. They hold the test's version by now, so
-    a copy of them would be no original."""
+    test's. ORIGINALS: {path: its copy, or None when it did not exist} of the files the run's queue turn has backed up. They
+    hold the test's version by now, so the turn's copy is taken instead."""
     folder = Path(root) / DB_DIR
     if not folder.parent.is_dir():
         return None
-    listed = sorted({_plain(path) for path in listed})
+    originals = {Path(path): copy for path, copy in (originals or {}).items()}
     idle()
     store = Path(store)
     store.mkdir(parents=True, exist_ok=True)
-    files = _backup_folder(folder, store, listed=listed)
+    files = _backup_folder(folder, store, originals=originals)
     more = []
     for rel, pattern in ADDON_DIRS:
         sub = Path(root) / PLUGINS_DIR / rel
         more.append({"label": rel, "folder": str(sub), "pattern": pattern,
-                     "files": _backup_folder(sub, store, pattern, listed)})
+                     "files": _backup_folder(sub, store, pattern, originals)})
     idle()  # a game that started while this copied may have changed what was read: refuse the run
-    return {"folder": str(folder), "store": str(store), "files": files, "more": more, "listed": listed,
-            "taken_at": time.time()}
+    return {"folder": str(folder), "store": str(store), "files": files, "more": more, "taken_at": time.time()}
 
 
 def state(record):
     """{name: sha256} of every file in the folders now: what a held decision is about."""
     out = {}
     for label, folder, _, pattern in _groups(record):
-        out.update({_key(label, n): _sha(f) for n, f in sorted(_files(folder, pattern, record.get("listed", ())).items())})
+        out.update({_key(label, n): _sha(f) for n, f in sorted(_files(folder, pattern).items())})
     return out
 
 
@@ -171,7 +175,7 @@ def changed(record):
     """(names whose content differs from the backup or that are gone, names the run added)."""
     differ, extra = [], []
     for label, folder, files, pattern in _groups(record):
-        now = _files(folder, pattern, record.get("listed", ()))
+        now = _files(folder, pattern)
         differ += [_key(label, n) for n, d in files.items() if n not in now or _sha(now[n]) != d]
         extra += [_key(label, n) for n in set(now) - set(files)]
     return sorted(differ), sorted(extra)

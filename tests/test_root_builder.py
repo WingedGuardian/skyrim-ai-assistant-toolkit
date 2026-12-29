@@ -82,6 +82,10 @@ def test_an_mo2_that_was_not_found_is_not_called_not_in_use(mo2, capsys):
     said = capsys.readouterr().out
     assert "--ini" in said and "not in use" not in said
     assert rb.main(["--root", str(mo2.game), "--ini", str(ini)]) == 1
+    for wrong in (ini.parent, ini.with_name("typo.ini")):
+        capsys.readouterr()
+        assert rb.main(["--root", str(mo2.game), "--ini", str(wrong)]) == 2
+        assert "is not a file" in capsys.readouterr().out
     mo2()
     assert rb.main(["--root", str(mo2.game)]) == 0 and "not in use" in capsys.readouterr().out
 

@@ -1643,3 +1643,7 @@ def test_registering_the_task_again_keeps_the_options_it_had(tmp_path, monkeypat
     assert save_vault.main(["--folder", "F:/New", "install-task"]) == 0
     made = (tmp_path / "vault" / "status" / "task.xml").read_text(encoding="utf-16")
     assert '--folder "F:/New"' in made and '--folder "E:/Old &amp; saves"' in made
+    had, before = had.replace("Old", "???"), made                                    # letters the console cannot write
+    with pytest.raises(SystemExit, match="--folder"):
+        save_vault.main(["install-task"])
+    assert (tmp_path / "vault" / "status" / "task.xml").read_text(encoding="utf-16") == before

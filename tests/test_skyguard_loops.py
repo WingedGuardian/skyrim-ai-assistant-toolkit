@@ -63,6 +63,7 @@ REFUSED = {
     "an unknown name moved from there": 'mv "Data/$X" C:/Temp/x',
     "up and down again": 'rm "Data/sub/$f/../x.esp"',
     "the protected folder renamed under a glob": 'for d in "C:/t7"/*; do mv "$d/Data" "$d/Data.off"; done',
+    "text replaced by a pattern under a spelled-out folder": 'for f in a_b.nif; do rm "Data/${f/*_/x}"; done',
     "an escaped semicolon at the end of the body": "for d in Data; do find \"$d\" -name '*.esp' -exec rm {} \\;; done; echo done",
 }
 
@@ -141,8 +142,8 @@ def test_a_word_that_is_an_option_does_not_hide_a_piped_command():
     ("for f in a/b.nif; do cp $f c/${f##*/} ${f%/*}/d ${f%.nif}.bak; done", ["cp a/b.nif c/b.nif a/d a/b.nif.bak\n"]),
     ("for f in a; do echo 'as $f' \"$f\" \\$f; done", ["echo 'as $f' \"a\" \\$f\n"]),
     ('for a in x; do for b in y; do rm "$a/$b"; done; done', ['for b in y; do rm "x/$b"; done\n', 'rm "x/y"\n\n']),
-    ("for f in d/a.nif; do rm $f ${f/a/b} ${f/d/e} ${f/%.nif/.bak} ${f/a/b\\/c}; done",
-     ["rm d/a.nif d/a.nif ${f/d/e} d/a.nif ${f/a/b\\/c}\n"]),
+    ("for f in d/a.nif; do rm $f ${f/a/b} ${f/d/e} ${f/%.nif/.bak} ${f/a/b\\/c} ${f/a.nif//tmp/x} ${f/?.nif/x}; done",
+     ["rm d/a.nif d/a.nif ${f/d/e} d/a.nif ${f/a/b\\/c} ${f/a.nif//tmp/x} ${f/?.nif/x}\n"]),
     ("bash -c 'for f in a; do rm \"$f\"; done'", []), ('for f a b; do rm "$f"; done', []),
     ('for f in a; do echo "$f"; done | xargs rm', ['( echo "a"\n) | xargs rm']),
     ("for f in d/*.nif d/x.nif e/x.nif; do rm $f; done", ["rm d/x.nif\n", "rm d/*.nif\n", "rm e/x.nif\n"]),

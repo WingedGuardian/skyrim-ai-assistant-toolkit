@@ -142,7 +142,7 @@ def _replace(body: str, name: str, value: str) -> Optional[str]:
                 new = _path_part(value, part)
                 if new is None:                     # stays a use of a name nobody knows, as in the command itself
                     out.append(m.group(0))
-                    i = m.end()
+                    i, found = m.end(), True        # without the loop around it, the name is unknown to every rule
                     continue
                 # `p=$f` takes the value whole, blanks and all.
                 whole = double or _PLAIN.fullmatch(new)

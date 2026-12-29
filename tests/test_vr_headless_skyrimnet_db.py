@@ -635,35 +635,59 @@ def test_databases_of_a_skyrimnet_that_had_none_before_the_test_are_taken_out(tr
     assert mod.main(["off"]) == 0 and not list(data.iterdir())
 
 
-def test_a_file_the_turn_lists_is_left_to_the_turn(addons):
-    """Backed up at `on` it would be the test's version: the listed files are changed before that."""
+def test_what_a_turn_lists_goes_back_to_the_turns_original(addons, tmp_path):
+    """At `on` a listed file holds the test's version already. The game then writes to it too, and the turn alone would
+    keep what it finds: neither its original nor what the test had put there."""
     guard = _guard(addons)
-    settings = addons["plugins"] / "SkyrimNet/config/SkyrimNet.yaml"
-    settings.write_bytes(b"logLevel: of the test\n")
-    record = guard.take(addons["tmp"] / "game", addons["tmp"] / "store", lambda: None, listed=[str(settings)])
-    settings.write_bytes(b"logLevel: info\n")                                       # the turn put its original back
-    play(addons)
-    assert guard.restore(record, addons["tmp"] / "kept", lambda: None, force=True)["changed"] == ["SkyrimNet-111.db"]
-    assert settings.read_bytes() == b"logLevel: info\n" and str(settings) not in str(guard.state(record))
-    assert "SkyrimNet/config/SkyrimNet.yaml" not in guard.state(record)
+    memories, rumours = addons["db"] / "SkyrimNet-111.db", addons["plugins"] / "RumourEngine/data/made.db"
+    original = tmp_path / "0000.original"
+    original.write_bytes(memories.read_bytes())
+    memories.write_bytes(b"seeded by the test")
+    rumours.write_bytes(b"made by the test")
+    record = guard.take(addons["tmp"] / "game", addons["tmp"] / "store", lambda: None,
+                        originals={str(memories): original, str(rumours): None})
+    memories.write_bytes(b"and the game's scenes")
+    result = guard.restore(record, addons["tmp"] / "kept", lambda: None, force=True)
+    assert files(addons["db"]) == addons["before"] and not rumours.exists()
+    assert result["changed"] == ["SkyrimNet-111.db"] and result["moved_aside"] == ["RumourEngine/data/made.db"]
 
 
-def test_on_leaves_the_files_of_its_turn_out(addons, monkeypatch):
-    import shared_claims as sc
+def test_on_takes_the_originals_of_its_turn(addons, monkeypatch, tmp_path):
     mod, settings = addons["mod"], addons["plugins"] / "SkyrimNet/config/SkyrimNet.yaml"
-    monkeypatch.setattr(mod, "turn_files", lambda owner: [str(settings)])
-    assert mod.main(["on"]) == 0
-    more = {group["label"]: group["files"] for group in state(addons)["skyrimnet_db"]["more"]}
-    assert more["SkyrimNet/config"] == {} and more["IntelEngine/data"]
+    original = tmp_path / "0000.original"
+    original.write_bytes(settings.read_bytes())
+    settings.write_bytes(b"logLevel: of the test\n")
+    monkeypatch.setattr(mod, "turn_originals", lambda owner: {str(settings): original})
+    assert mod.main(["on"]) == 0 and mod.main(["off"]) == 0
+    assert settings.read_bytes() == b"logLevel: info\n"
 
 
-def test_the_files_of_a_turn_are_read_from_its_backup(tmp_path, monkeypatch):
+def test_a_listed_database_the_game_wrote_to_is_the_players_again_after_both_restores(tmp_path, monkeypatch):
     import shared_claims as sc
     monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "claims.json"))
-    mod = load()
-    listed, game = tmp_path / "a.ini", tmp_path / "b.yaml"
-    listed.write_text("x"), game.write_text("y")
-    assert mod.turn_files("t") == [] == mod.turn_files(None)
-    sc.enqueue("t", "test", os.getpid(), "background", files=[str(listed)], game_files=[str(game)])
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    mod, data = load(), tmp_path.joinpath("game", *DB)
+    data.mkdir(parents=True)
+    listed, made, game = data / "SkyrimNet-1.db", data / "new.db", tmp_path / "b.yaml"
+    listed.write_bytes(b"\x00the player's"), game.write_text("y")
+    assert mod.turn_originals("t") == {} == mod.turn_originals(None)
+    sc.enqueue("t", "test", os.getpid(), "background", files=[str(listed), str(made)], game_files=[str(game)])
     assert sc.take_turn("t", games=lambda: [])["turn"]
-    assert {Path(p).name for p in mod.turn_files("t")} == {"a.ini", "b.yaml"}
+    listed.write_bytes(b"\x00the test's"), made.write_bytes(b"\x00the test's")
+    record = mod.skyrimnet_db_guard.take(tmp_path / "game", tmp_path / "store", lambda: None, originals=mod.turn_originals("t"))
+    mod.seal_test_files("t")
+    listed.write_bytes(b"\x00the test's and the game's")
+    mod.skyrimnet_db_guard.restore(record, tmp_path / "kept", lambda: None, force=True)
+    assert mod.restore_test_files("t") is True
+    assert files(data) == {"SkyrimNet-1.db": b"\x00the player's"}
+    assert mod.turn_originals("t") == {}                        # restored: the files are what they were, for a next run too
+
+
+def test_a_settings_file_the_run_deleted_is_put_back_and_said(addons, capsys):
+    mod = addons["mod"]
+    mod.main(["on"])
+    settings = addons["plugins"] / "SkyrimNet/config/SkyrimNet.yaml"
+    settings.unlink()
+    assert mod.main(["off"]) == 0 and settings.read_bytes() == b"logLevel: info\n"
+    line = next(line for line in capsys.readouterr().err.splitlines() if line.startswith("RESET: "))
+    assert "was gone after the run" in line and "is kept at" not in line

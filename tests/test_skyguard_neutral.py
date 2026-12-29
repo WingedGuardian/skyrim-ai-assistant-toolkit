@@ -324,3 +324,12 @@ def test_text_for_an_unknown_shell_and_folder_is_refused_only_for_a_change(tmp_p
     _, v = neutral.handle(req(kind="shell", shell=None, paths=[], command=command, cwd=tmp_path.as_posix(),
                               execution_cwd_known=False), str(tmp_path), _roots(tmp_path), Audit(str(tmp_path)))
     assert v.decision == wanted, v.reason
+
+
+def test_a_change_before_text_that_no_shell_can_read_counts(tmp_path):
+    """bash runs the first line before it stops at the second. The folder reported is not the one it runs in."""
+    install, elsewhere = tmp_path / "install", tmp_path / "elsewhere"
+    install.mkdir(), elsewhere.mkdir()
+    _, v = neutral.handle(req(kind="shell", shell=None, paths=[], command="find Data -delete\necho it's", execution_cwd_known=False,
+                              cwd=elsewhere.as_posix()), str(install), _roots(install), Audit(str(install)))
+    assert v.decision == "deny"

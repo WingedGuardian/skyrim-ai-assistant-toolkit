@@ -53,13 +53,14 @@ _CHANGE = re.compile(r"(?i)(?<![\w-])(?:rm|rmdir|rd|del|erase|unlink|ri|mv|move|
 
 
 def _unplaced(command, shell, parsed, mutation) -> bool:
-    """A change in a folder nobody knows. With no shell named the text is read as each one: a reading that fails says
-    nothing (what is typed into a running task may be no shell command at all), unless none is left and a word of a change
-    is in it."""
+    """A change in a folder nobody knows. With no shell named the text is read as each one. One that cannot read it all
+    counts for the commands it did finish: what is typed into a running task may be no shell command at all. Text that no
+    shell can read is a change when a word of one is in it."""
     if shell:
         return mutation(command, parsed, os.environ)
-    read = [one for one in (shellparse.parse(command, dialect) for dialect in ("bash", "powershell")) if one.ok]
-    return any(mutation(command, one, os.environ) for one in read) if read else bool(_CHANGE.search(command))
+    read = [shellparse.parse(command, dialect) for dialect in ("bash", "powershell")]
+    return any(mutation(command, one._replace(ok=True), os.environ) for one in read) or (
+        not any(one.ok for one in read) and bool(_CHANGE.search(command)))
 
 
 def _evaluate_shell(req, roots, audit) -> Verdict:

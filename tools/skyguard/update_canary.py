@@ -299,15 +299,15 @@ def _registered(root, agent):
 
 def antigravity_checks(root):
     """[(label, ok, detail)] for this toolkit's Antigravity hook entry; [] when there is none, or its user disabled it. ok None
-    is a warning: setup leaves a file it cannot read, or an entry its user changed, as it is, so a new release cannot make
-    it better and its update is not rolled back for it."""
+    is a warning: setup leaves a file it cannot read, or an entry its user registered and changed, as it is, so a new release
+    cannot make it better and its update is not rolled back for it. One that setup itself registered has to work."""
+    left = None if not _registered(root, "antigravity") else False
     try:
         data = json.loads((root / ".agents" / "hooks.json").read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return []
     except (OSError, ValueError) as exc:
-        return [("Antigravity hook", False if _registered(root, "antigravity") else None,
-                 "hooks.json cannot be read: {}".format(exc))]
+        return [("Antigravity hook", left, "hooks.json cannot be read: {}".format(exc))]
     ours = data.get(AG_ENTRY) if isinstance(data, dict) else None
     if not isinstance(ours, dict) or ours.get("enabled") is False:
         return []
@@ -315,9 +315,9 @@ def antigravity_checks(root):
         commands = [(re.compile(group.get("matcher") or ".*"), hook["command"])
                     for group in ours["PreToolUse"] for hook in group["hooks"] if hook.get("type", "command") == "command"]
     except (KeyError, TypeError, AttributeError, re.error) as exc:
-        return [("Antigravity hook", False, "invalid hook definition: {}".format(exc))]
+        return [("Antigravity hook", left, "invalid hook definition: {}".format(exc))]
     if not any(matcher.fullmatch("write_file") for matcher, _command in commands):
-        return [("Antigravity hook", None, "an entry of an older version, which setup left as it is because it was changed: "
+        return [("Antigravity hook", left, "an entry of an older version, which setup left as it is because it was changed: "
                  "review .agents/hooks.json, then run bash setup.sh --agent antigravity")]
 
     def ask(tool, args):

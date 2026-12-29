@@ -1216,6 +1216,10 @@ def main(argv=None):
             print("save vault: --vault {} is not SAVE_VAULT_DIR: the guard will not protect it and the session line "
                   "will not see its watcher. Set SAVE_VAULT_DIR to that folder instead.".format(a.vault), file=sys.stderr)
         kept = [f for f in task_folders() if f not in a.folder] if os.name == "nt" else []
+        if any("?" in f or "\ufffd" in f for f in kept):
+            raise SystemExit("save vault: the registered task watches a folder whose name cannot be read here ({}). Nothing was "
+                             "changed: run this again with --folder \"FULL PATH\" for each such folder, after "
+                             "uninstall-task".format(", ".join(kept)))
         if kept:
             print("save vault: the task goes on watching {} (uninstall-task first to drop it)".format(", ".join(kept)))
         extra = "".join('--folder "{}" '.format(f) for f in a.folder + kept)
