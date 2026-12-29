@@ -281,8 +281,9 @@ def test_unread_agent_mail_rides_an_allowed_call_and_never_a_denied_one(tmp_path
     from modding_harness import mailbox, processes
     root = _install(tmp_path)
     box = mailbox.Mailbox(tmp_path / "mailbox")
-    # This test process is an ancestor of the engine, as codex.exe is in real use: the notice's host-process match.
-    me = box.join("codex-skyrim", "codex", str(root), host_process=processes.process_identity(os.getpid()))
+    # Found by the conversation, as Codex names it in every hook call. This test program is Python, never the hook's host.
+    me = box.join("codex-skyrim", "codex", str(root), host_process=processes.process_identity(os.getpid()),
+                  session_id=json.loads(_benign(root))["session_id"])
     other = box.join("claude-skyrim", "claude", str(root))
     try:
         other.send("codex-skyrim", "the build passed")
