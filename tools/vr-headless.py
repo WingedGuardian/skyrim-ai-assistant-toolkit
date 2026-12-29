@@ -59,7 +59,9 @@ What `on` changes, and nothing else:
     <state>/skyrimnet-db-store (content-addressed; it grows by one copy of each file the user changed between
     runs, and nothing prunes it), so `off` can put the test's changes back; a test never keeps them. An edit you make to
     one of those settings files while the test runs is put back with them, and `off` names it and where your version is.
-    For a file the turn lists (`--test-file`, `--game-file`) the turn's own original is what goes back. A change made after
+    For a file the turn lists (`--test-file`, `--game-file`) the turn's own original is what goes back, after every
+    run: a runner that starts a second one under its turn (`--parent-turn`) sets its version again first. List a database
+    together with the `-wal`, `-shm` and `-journal` files beside it. A change made after
     the test game was last seen running is held for the user (`off --skyrimnet-db restore|keep`; exit 4). A manual on / launch / off
     records no sightings, so any SkyrimNet write more than 2 min after `on` is held for that decision.
 After the queue turn, `on` captures the ordinary inputs and records the journal before changing them.

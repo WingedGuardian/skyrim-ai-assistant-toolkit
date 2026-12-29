@@ -1218,8 +1218,8 @@ def main(argv=None):
         kept = [f for f in task_folders() if f not in a.folder] if os.name == "nt" else []
         if any("?" in f or "\ufffd" in f for f in kept):
             raise SystemExit("save vault: the registered task watches a folder whose name cannot be read here ({}). Nothing was "
-                             "changed: run this again with --folder \"FULL PATH\" for each such folder, after "
-                             "uninstall-task".format(", ".join(kept)))
+                             "changed: run uninstall-task, then install-task again with --folder \"FULL PATH\" "
+                             "for EVERY folder in this list".format(", ".join(kept)))
         if kept:
             print("save vault: the task goes on watching {} (uninstall-task first to drop it)".format(", ".join(kept)))
         extra = "".join('--folder "{}" '.format(f) for f in a.folder + kept)

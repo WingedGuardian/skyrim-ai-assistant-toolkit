@@ -67,6 +67,7 @@
   refused at start, because the turn was held by a running process, with two warnings about files and slots that
   were the runner's to handle. The runner now adds `--parent-turn`: the run goes ahead under the runner's turn,
   leaves the listed files and the slots to it, says so (`turn_left_to_parent`) and exits with the game's own result.
+  Listed SkyrimNet files are the exception: they go back after every run, so set them again before the next one.
   One such run at a time, and nobody restores the turn's files while that run is alive. Without `--parent-turn` the
   refusal stands and now names the option. If the run says its own restoration did not finish, the runner must not
   release.
