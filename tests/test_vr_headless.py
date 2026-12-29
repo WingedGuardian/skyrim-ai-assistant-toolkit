@@ -1083,7 +1083,7 @@ def test_a_wait_for_the_main_menu_that_makes_no_sense_is_refused_before_the_queu
         assert mod.main(command) == 2
         assert "VR_HEADLESS_MENU_TIMEOUT_S must be whole seconds from 60 to 3600" in capsys.readouterr().err
     assert reached == []
-    assert mod.main(["status"]) == 0            # what puts things back never depends on this setting
+    assert mod.main(["status"]) == 0 and mod.main(["off"]) == 0      # what puts things back never depends on this setting
 
 
 def test_force_hung_ends_an_owned_game_whose_devbench_never_started(tree, world):
