@@ -46,6 +46,9 @@ only for Skyrim VR and SteamVR. Managed tests need a verified turn in the pinned
 activity at startup and again at game exit. When restoration remains unresolved, the run keeps its claims.
 DevBench callers use tools/devbench_own.py to check their ownership.
 
+`launch` and `run` wait 300 s for the main menu. For a larger load order, or shaders that compile first, set
+VR_HEADLESS_MENU_TIMEOUT_S (whole seconds, 60 to 3600).
+
 What `on` changes, and nothing else:
   * <Steam>/config/steamvr.vrsettings: the null driver is enabled and forced, the HMD requirement dropped,
     every other driver disabled, and compositor standby turned off (a null HMD never reports a wearer, so SteamVR
@@ -192,7 +195,7 @@ QUIT_WAIT = 120.0         # how long `stop` waits for a quit-safe (advancing, no
 HUNG_WINDOW = 180.0
 HUNG_SAMPLE_EVERY = 5.0
 HUNG_MIN_SAMPLES = 3         # readings, spanning the whole window: one slow reading must never cover it alone
-STARTUP_WAIT = 180.0         # `launch` waits this long for DevBench at the main menu
+STARTUP_WAIT = 300           # `launch` waits this long for DevBench at the main menu (VR_HEADLESS_MENU_TIMEOUT_S)
 PROBE_TIMEOUT = 10.0      # DevBench gives up on a main-thread task after 5 s (504); more than that is no answer
 LOADING_LIFECYCLES = ("preLoadGame",)
 IS_WINDOWS = os.name == "nt"
@@ -212,6 +215,17 @@ def sha(p: Path) -> str:
         for c in iter(lambda: f.read(1 << 20), b""):
             h.update(c)
     return h.hexdigest()
+
+
+def startup_wait() -> int:
+    """Seconds to wait for the main menu. A large load order, or shaders that compile first, can need more than the
+    default; a value that makes no sense refuses instead of being guessed."""
+    text = os.environ.get("VR_HEADLESS_MENU_TIMEOUT_S", "").strip()
+    if not text:
+        return STARTUP_WAIT
+    if not text.isdigit() or not 60 <= int(text) <= 3600:
+        raise Refused("VR_HEADLESS_MENU_TIMEOUT_S must be whole seconds from 60 to 3600, not {!r}".format(text))
+    return int(text)
 
 
 def state_dir() -> Path:
@@ -416,7 +430,9 @@ def read_process_tree():
                                text=True, check=True, timeout=8,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             value = json.loads(r.stdout)
-            return value if isinstance(value, list) else [value]
+            # A process that is exiting right now is listed without its path: that row identifies nobody, and it must not
+            # hide what a retained launcher handle proves (vrstartup exits while the others start, 2026-12-29).
+            return [p for p in (value if isinstance(value, list) else [value]) if p.get("Path")]
         except (OSError, subprocess.SubprocessError, ValueError) as e:
             failure = e
     raise ProcessReadError("process ancestry is unreadable: {}".format(failure)) from failure
@@ -1965,7 +1981,7 @@ def cmd_launch(desktop) -> dict:
     from vr_background_desktop import parse_start
     if not IS_WINDOWS:
         raise Refused("`launch`/`run` start processes on a Windows desktop; this is not Windows")
-    p = paths()
+    p, wait = paths(), startup_wait()
     st = load_state()
     if not st or st.get("mode") != "on":
         raise Refused("enable a headless session first (`on`)")
@@ -2009,7 +2025,8 @@ def cmd_launch(desktop) -> dict:
     desk = make_desktop(desktop)
     session = {"ownership_version": 1, "creator_pid": os.getpid(), "desktop_mode": desktop, "desktop": desk.name, "processes": [],
                "steam_policy": "keep-running", "preexisting_steam": prior_steam, "port": devbench_port(p["game"]),
-               "preexisting_vr": busy, "steamvr_root": str(p["steamvr"]), "observed_runtime": []}
+               "preexisting_vr": busy, "steamvr_root": str(p["steamvr"]), "observed_runtime": [],
+               "startup_wait": wait}
     st["session"] = session
     save_state(st)
 
@@ -2034,7 +2051,10 @@ def cmd_launch(desktop) -> dict:
                 # Independent snapshots can straddle any short-lived runtime child.
                 # Only native proof that this exact generation ended permits ignoring it.
                 try:
-                    alive = process_alive(x["Id"], x["StartTime"])
+                    alive, settled = process_alive(x["Id"], x["StartTime"]), time.monotonic() + 3
+                    while alive is True and time.monotonic() < settled:      # listed without a path: it is exiting
+                        time.sleep(0.2)
+                        alive = process_alive(x["Id"], x["StartTime"])
                 except (ProcessReadError, OSError, ValueError, RuntimeError):
                     session["ownership_refused"] = True
                     save_state(st)
@@ -2093,7 +2113,7 @@ def cmd_launch(desktop) -> dict:
         _, child = desk.start([p["loader"]], p["game"])
         session["game_launch"] = child
         save_state(st)
-        deadline = time.monotonic() + 180
+        deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
             games = [x for x in record() if x["ProcessName"] == "SkyrimVR"]
             health = devbench_health(session["port"])
@@ -2104,8 +2124,8 @@ def cmd_launch(desktop) -> dict:
                 save_state(st)
                 return {"started": True, "health": health, "save_loaded": False}
             time.sleep(2)
-        raise Refused("the main menu was not reached (DevBench health for the owned game) within 180 s; the session "
-                      "is kept for `stop`")
+        raise Refused("the main menu was not reached (DevBench health for the owned game) within {} s; the session is "
+                      "kept for `stop`. VR_HEADLESS_MENU_TIMEOUT_S allows a slow start more time".format(wait))
     except LaunchIdentityError as exc:
         session["ownership_refused"] = True
         save_state(st)
@@ -2178,7 +2198,8 @@ def end_hung_game(st, skyrim, port) -> None:
     # Silence is proof only where no orderly exit was possible: DevBench never answered and the startup wait is over
     # (#87; a `stop` racing a launch still in progress must not end a game that is merely starting), or the game took
     # the quit command and DevBench went with the shutdown.
-    silence_counts = ((not session.get("startup_health") and game_age_s(skyrim[0]) > STARTUP_WAIT + 30)
+    silence_counts = ((not session.get("startup_health") and game_age_s(skyrim[0]) >
+                       max(session.get("startup_wait", STARTUP_WAIT), STARTUP_WAIT) + 30)
                       or bool(session.get("exit_response")))
     evidence = hung_evidence(skyrim[0], port, silence_counts)
     st["session"]["forced_stop"] = evidence
@@ -2468,6 +2489,8 @@ def main(argv) -> int:
             return cmd_stop(force_hung=len(args) == 2)
         if args[0] == "emu" and len(args) == 2:
             return cmd_emu(args[1])
+        if args[0] in ("run", "launch"):
+            startup_wait()                        # a bad value is told now, not after hours in the queue
         queue = None
         if args[0] == "run" and ("--queue" in args or "--hold" in args):
             queue = {"hold": "--hold" in args, "approved_at": None, "reason": "headless run", "timeout": 240,

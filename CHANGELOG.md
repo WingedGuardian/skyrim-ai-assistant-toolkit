@@ -84,6 +84,11 @@
   the agent marks its claim with `python tools/shared_claims.py await-user --owner NAME`. A queued test on a private
   desktop may then go first, never while a game runs. It uses the files that are in place, puts them back afterwards,
   and the waiting session is told.
+- **A hidden Skyrim VR start is no longer refused by chance.** SteamVR's starter exits seconds after it started the other
+  SteamVR programs. When the launcher read the process list at that very moment, it took them for someone else's: it
+  refused to go on, and left SteamVR running and the test setup in place for you to undo.
+- **A slow start gets more time.** The launcher gave up when the main menu took longer than 180 seconds, which a large load
+  order can need. It now waits 300, and `VR_HEADLESS_MENU_TIMEOUT_S` sets 60 to 3600.
 - **A queued test can list files over 64 MiB** (#73). Such a test was refused; now files are backed up and restored in
   small pieces. If another session changed a text file of that size during the test, its version is kept, not merged.
 - **Skyrim VR: House Carl still refuses to write**, as in 4.6.0, until `SKYRIM_RUNTIME_ORDER` is set. Reading that order

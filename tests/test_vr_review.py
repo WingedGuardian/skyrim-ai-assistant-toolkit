@@ -1,4 +1,5 @@
 """Task 7 P3/A1: retained synthetic probes, with no native calls."""
+import json
 import traceback
 
 import pytest
@@ -308,13 +309,28 @@ def test_ancestry_census_read_errors_are_unknown(tree, monkeypatch, bad):
         assert kwargs["check"] and kwargs["timeout"] == 8
         if bad:
             raise OSError("synthetic ancestry read error")
-        return SimpleNamespace(stdout='{"Id":55,"ParentId":90}')
+        return SimpleNamespace(stdout='{"Id":55,"ParentId":90,"Path":"C:/fixture/a.exe"}')
     monkeypatch.setattr(mod.subprocess, "run", run)
     if bad:
         with pytest.raises(mod.ProcessReadError):
             mod.read_process_tree()
     else:
-        assert mod.read_process_tree() == [{"Id": 55, "ParentId": 90}]
+        assert mod.read_process_tree() == [{"Id": 55, "ParentId": 90, "Path": "C:/fixture/a.exe"}]
+
+
+@pytest.mark.parametrize("parent, ours", [(90, True), (999, False)])
+def test_a_launcher_that_exits_while_the_census_is_read_still_proves_its_children(tree, monkeypatch, parent, ours):
+    """Windows lists a process that is just exiting without its path. SteamVR's vrstartup exits seconds after it started
+    the others, and a real start was refused because the census met it at that moment (2026-12-29)."""
+    mod = tree["mod"]
+    launch = dict(pid=90, executable="C:/fixture/vrstartup.exe", start_time="2026-10-25T10:00:00Z")
+    child = dict(proc(11, "vrdashboard", "C:/fixture/vrdashboard.exe", "2026-10-25T10:00:01Z"), ParentId=parent)
+    exiting = [{"Id": pid, "ParentId": 4, "Path": None, "StartTime": launch["start_time"]} for pid in (90, 999)]
+    monkeypatch.setattr(mod.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=json.dumps([*exiting, child])))
+    session = dict(processes=[], desktop_mode="background", runtime_launch=launch, launch_lifetimes={
+        "runtime_launch": dict(launch, exit_time="2026-10-25T10:00:02Z", observed_until="2026-10-25T10:00:03Z")})
+    desk = SimpleNamespace(process_on_desktop=lambda pid, **kwargs: True)
+    assert mod.proven_process(child, session, mod.read_process_tree(), desk) is ours
 
 
 def test_exited_launchers_can_prove_their_children_without_census_roots(tree, world):
