@@ -1,6 +1,6 @@
 # Changelog
 
-## v4.7.0 — unreleased
+## v4.7.0 — 2026-12-29
 
 - **The guard reads shell loops.** `for f in Data; do rm -rf "$f"; done` was allowed, although `rm -rf Data` is refused.
   A loop is now judged for each name it spells out, and an unknown name under a protected folder that the command names
@@ -80,6 +80,14 @@
   turn, are told it is not a queue wait, and are refused after five minutes with the file, its note and its age,
   instead of waiting out their timeout. Other games' launchers and a user's play session in the same queue do not
   get this check. Nothing in the toolkit clears a declared hold. Without the declaration file nothing changes.
+- **A session that only waits for you no longer holds up queued tests.** When files must stay in place until you play,
+  the agent marks its claim with `python tools/shared_claims.py await-user --owner NAME`. A queued test on a private
+  desktop may then go first, never while a game runs. It uses the files that are in place, puts them back afterwards,
+  and the waiting session is told.
+- **A queued test can list files over 64 MiB** (#73). Such a test was refused; now files are backed up and restored in
+  small pieces. If another session changed a text file of that size during the test, its version is kept, not merged.
+- **Skyrim VR: House Carl still refuses to write**, as in 4.6.0, until `SKYRIM_RUNTIME_ORDER` is set. Reading that order
+  from the save was planned for this release and is now planned for 4.8.
 - Shared preservation core pinned to a8de7cf (adds the agent mailbox, its MCP server, its registration and waking; the
   ledger's reminder; declared files are backed up and restored as a stream).
 
