@@ -46,6 +46,22 @@ def evaluate_shell(req, roots, audit) -> Verdict:
         return Verdict("deny", UNPARSED + str(exc), status="failed", code="engine.UNPARSED")
 
 
+#: A word of a change, for text that neither shell can read.
+_CHANGE = re.compile(r"(?i)(?<![\w-])(?:rm|rmdir|rd|del|erase|unlink|ri|mv|move|mi|ren|rename|rni|cp|copy|cpi|xcopy|robocopy|"
+                     r"\w+-(?:item\w*|content|file|archive|expression)|iex|eval|tee|sed|dd|truncate|git|curl|wget|tar|7z|(?:un)?zip|"
+                     r"mklink|ln|move_file|remove|removedirs|rmtree|replace|write\w*|delete\w*)(?![\w-])|>|\bopen\s*\(")
+
+
+def _unplaced(command, shell, parsed, mutation) -> bool:
+    """A change in a folder nobody knows. With no shell named the text is read as each one: a reading that fails says
+    nothing (what is typed into a running task may be no shell command at all), unless none is left and a word of a change
+    is in it."""
+    if shell:
+        return mutation(command, parsed, os.environ)
+    read = [one for one in (shellparse.parse(command, dialect) for dialect in ("bash", "powershell")) if one.ok]
+    return any(mutation(command, one, os.environ) for one in read) if read else bool(_CHANGE.search(command))
+
+
 def _evaluate_shell(req, roots, audit) -> Verdict:
     command, shell = req.command, req.shell or ""
     try:
@@ -55,7 +71,7 @@ def _evaluate_shell(req, roots, audit) -> Verdict:
     if not req.execution_cwd_known:
         from . import writes
         from modding_harness.transport import UNKNOWN_EXECUTION_CWD
-        if parsed is None or writes.unplaced_mutation(command, parsed, os.environ):
+        if parsed is None or _unplaced(command, shell, parsed, writes.unplaced_mutation):
             return Verdict("deny", UNKNOWN_EXECUTION_CWD, status="failed", code="engine.INERT_EXECUTION_CWD")
     v = codes.classify(shell_rules.decide(command, roots, audit, cwd=req.cwd or "", shell=shell, parsed=parsed,
                                           transcript=req.transcript_path or ""))

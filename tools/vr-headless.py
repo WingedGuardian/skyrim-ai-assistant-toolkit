@@ -57,7 +57,9 @@ What `on` changes, and nothing else:
   * Nothing of SkyrimNet's is changed, but when it is installed its database folder, SkyrimNet.yaml and the state files of
     IntelEngine, RumourEngine and STFU are COPIED (never opened) into
     <state>/skyrimnet-db-store (content-addressed; it grows by one copy of each file the user changed between
-    runs, and nothing prunes it), so `off` can put the test's changes back; a test never keeps them. A change made after
+    runs, and nothing prunes it), so `off` can put the test's changes back; a test never keeps them. An edit you make to
+    one of those settings files while the test runs is put back with them, and `off` names it and where your version is.
+    Files the turn lists (`--test-file`, `--game-file`) are left to the turn. A change made after
     the test game was last seen running is held for the user (`off --skyrimnet-db restore|keep`; exit 4). A manual on / launch / off
     records no sightings, so any SkyrimNet write more than 2 min after `on` is held for that decision.
 After the queue turn, `on` captures the ordinary inputs and records the journal before changing them.
@@ -1223,13 +1225,33 @@ def report_db(result) -> int:
         print("SkyrimNet database: kept as it is (a copy of what differs from the pre-run backup is in {})".format(
             result.get("copy")))
     elif result.get("restored"):
-        print("SkyrimNet database: pre-run copy put back; what the run left is kept in {}".format(result.get("kept")))
+        for name in result.get("changed", []):
+            if skyrimnet_db_guard._settings(name):
+                print("RESET: {} changed during the run and was put back to its version from before. The version the run left "
+                      "(including any edit made to it during the run) is kept at {}".format(
+                          name, Path(result["kept"]) / name), file=sys.stderr)
+        print("SkyrimNet database: pre-run copy put back ({}); what the run left is kept in {}".format(
+            ", ".join(result.get("changed", []) + result.get("moved_aside", [])), result.get("kept")))
     elif result.get("result"):
         return report_db(result["result"])
     return 0
 
 
 # --------------------------------------------------------------------------- commands
+
+def turn_files(owner) -> list:
+    """The files OWNER's queue turn has backed up and puts back itself (`--test-file`, `--game-file`)."""
+    if not owner:
+        return []
+    import shared_claims
+    path = str(shared_claims.write_ledger_path(owner=owner))
+    try:
+        if shared_claims.test_files(owner, path=path) is None:
+            return []
+        return [row["path"] for row in shared_claims._owned_context(owner, path).manifest()["files"]]
+    except (OSError, ValueError, shared_claims.Refused) as e:
+        raise Refused("the files of {}'s turn cannot be read ({}); not starting".format(owner, e))
+
 
 def cmd_on(force=False, park=False) -> int:
     p = paths()
@@ -1258,7 +1280,8 @@ def cmd_on(force=False, park=False) -> int:
                       "forcedDriver entries), then run `on`.".format(p["vrsettings"]))
     # Before any change: a test game can add or delete the player's SkyrimNet memories. A failed backup, or a game
     # that is running, raises here, so nothing starts. None when SkyrimNet is not installed.
-    skyrimnet_db = skyrimnet_db_guard.take(p["game"], state_dir() / "skyrimnet-db-store", game_idle)
+    skyrimnet_db = skyrimnet_db_guard.take(p["game"], state_dir() / "skyrimnet-db-store", game_idle,
+                                           listed=turn_files(owner))
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     swap = is_opencomposite(p["live_dll"])
     controls = devkit_controls()

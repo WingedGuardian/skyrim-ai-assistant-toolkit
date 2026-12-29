@@ -1,7 +1,7 @@
 {
   "v": 1,
   "project": "modding-agent-harness",
-  "revision": "8ffb99da9fba691d115e21a958e2ccc53271d04a",
+  "revision": "57ff140d2baf4f6f04e7785f8d38b727ab56c1e5",
   "api_version": 1,
   "files": {
     "tools/modding_harness/LICENSE": "07a5c5e4aac6c4eda67565a716c8f4967dc318abe03098e5dee6a8fa7672d619",
@@ -12,7 +12,7 @@
     "tools/modding_harness/codex_sessions.py": "c6a98ed6bf883efe152f16b9f0419c48ca176bbcca0bf79ae20ea10b214d323c",
     "tools/modding_harness/context_windows.py": "17ea8fc7fc3594a3802d1eac153d2d4f5b0c5a894845a18835349254aa15b23a",
     "tools/modding_harness/contracts.py": "306a5bb0cf7fc8cb02a51b9919a3200e1a647675b579141abd3e06b152b8a5ec",
-    "tools/modding_harness/declared_context.py": "d5ef2d4a4dc77914e0596c44ea6f830b6c8a56e224eb728c64371736b69c1696",
+    "tools/modding_harness/declared_context.py": "4d57b8b4b420f4dde03f8112c1f9a78bce8ca5a8e122fee140b0722dad466e69",
     "tools/modding_harness/detached.py": "a3750e89db0d950af5bfcb833e1503a09c5f9afe8dc4e64af2e189bfeb49c225",
     "tools/modding_harness/discovery.py": "05e335477d7ea707436606bde533c1197f43608ff1fdd1bd52ecd936b488ae4e",
     "tools/modding_harness/dispatch.py": "d44dc3e5a4f70a59e8a175c44cf7b6243be1a64ce1399c3845d185ae3231bdf2",
@@ -25,8 +25,8 @@
     "tools/modding_harness/launcher.py": "fc6914d02e1b15c79814ba5afc6a1cbbde437ac89570e8bfa1775cd40638fe89",
     "tools/modding_harness/ledger.py": "bdb8ddb6b007342964987bc04965682e97add37e13cc5d54e60d5f0f6f1b442e",
     "tools/modding_harness/locking.py": "42c8d3322567e6225cf74429aeb0b8b5361edf92986f3e488a8fb2433f9e476a",
-    "tools/modding_harness/mailbox.py": "5c615e2257179e2f62aba6f2e154814fb6abc37363009582899fa9c2291c2fd9",
-    "tools/modding_harness/mcp_registration.py": "045b6cc8457995a56a78896655a38bec25e16332407b28cf649a496332077088",
+    "tools/modding_harness/mailbox.py": "6a812a74db9954cc83a5c431281714929ddfee3ee66da012561c7cd762fb7889",
+    "tools/modding_harness/mcp_registration.py": "d2d6e590babac7c2c1499fa3ce775f51544a2c28e99d72565ad78b5bce23d5f9",
     "tools/modding_harness/mcp_stdio.py": "886fbbdda1aa01545651a0cb10484dcce9b91858815deb2aa2f9d126de200df7",
     "tools/modding_harness/opencode_plugin.mjs": "f673fd8d0d46692d9fc5929768daa4b4d4f58b8b837f5824bd0ec6bab20ee22e",
     "tools/modding_harness/opencode_sessions.py": "96d4d11dd94435118dc6eea59256c5cda88aaf9ca415eb46e0486f677be3dcd3",

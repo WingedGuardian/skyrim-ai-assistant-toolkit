@@ -55,10 +55,22 @@ def _sha(path):
     return h.hexdigest()
 
 
-def _files(folder, pattern="*"):
-    """{name: path}. A staged copy an interrupted restore left counts under the name it is for."""
-    return {p.name: p for p in folder.iterdir() if p.is_file() and any(
+def _files(folder, pattern="*", listed=()):
+    """{name: path}, none for a missing folder. A staged copy an interrupted restore left counts under the name it is for.
+    LISTED: paths left out."""
+    if not folder.is_dir():
+        return {}
+    return {p.name: p for p in folder.iterdir() if p.is_file() and _plain(p) not in listed and any(
         fnmatch.fnmatch(p.name[:-len(PART)] if p.name.endswith(PART) else p.name, name) for name in pattern.split("|"))}
+
+
+def _plain(path):
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _settings(key):
+    """A text file that anyone can edit, also while no game can run."""
+    return key.endswith(".yaml")
 
 
 def _move(src, dst):
@@ -104,9 +116,9 @@ def _where(record, key):
     raise KeyError(key)
 
 
-def _backup_folder(folder, store, pattern="*"):
+def _backup_folder(folder, store, pattern="*", listed=()):
     files = {}
-    for name, path in sorted(_files(folder, pattern).items()):
+    for name, path in sorted(_files(folder, pattern, listed).items()):
         digest = _sha(path)
         kept = store / digest
         if not kept.is_file() or _sha(kept) != digest:
@@ -122,34 +134,36 @@ def _backup_folder(folder, store, pattern="*"):
     return files
 
 
-def take(root, store, idle):
+def take(root, store, idle, listed=()):
     """Back up every file directly in SkyrimNet's data folder and in each add-on folder into `store`
     (content-addressed, so unchanged files cost no space on later runs). Returns the record to keep with the session,
     or None when SkyrimNet is not installed. Raises if a game runs or any copy does not verify: the caller must not
-    start the run."""
+    start the run. A folder that is not there yet is recorded as empty: what the test's first launch puts into it is the
+    test's. LISTED: files the run's queue turn has backed up and puts back itself. They hold the test's version by now, so
+    a copy of them would be no original."""
     folder = Path(root) / DB_DIR
-    if not folder.is_dir():
+    if not folder.parent.is_dir():
         return None
+    listed = sorted({_plain(path) for path in listed})
     idle()
     store = Path(store)
     store.mkdir(parents=True, exist_ok=True)
-    files = _backup_folder(folder, store)
+    files = _backup_folder(folder, store, listed=listed)
     more = []
     for rel, pattern in ADDON_DIRS:
         sub = Path(root) / PLUGINS_DIR / rel
-        if sub.is_dir():
-            more.append({"label": rel, "folder": str(sub), "pattern": pattern,
-                         "files": _backup_folder(sub, store, pattern)})
+        more.append({"label": rel, "folder": str(sub), "pattern": pattern,
+                     "files": _backup_folder(sub, store, pattern, listed)})
     idle()  # a game that started while this copied may have changed what was read: refuse the run
-    return {"folder": str(folder), "store": str(store), "files": files, "more": more, "taken_at": time.time()}
+    return {"folder": str(folder), "store": str(store), "files": files, "more": more, "listed": listed,
+            "taken_at": time.time()}
 
 
 def state(record):
     """{name: sha256} of every file in the folders now: what a held decision is about."""
     out = {}
     for label, folder, _, pattern in _groups(record):
-        if folder.is_dir():
-            out.update({_key(label, n): _sha(f) for n, f in sorted(_files(folder, pattern).items())})
+        out.update({_key(label, n): _sha(f) for n, f in sorted(_files(folder, pattern, record.get("listed", ())).items())})
     return out
 
 
@@ -157,15 +171,15 @@ def changed(record):
     """(names whose content differs from the backup or that are gone, names the run added)."""
     differ, extra = [], []
     for label, folder, files, pattern in _groups(record):
-        now = _files(folder, pattern) if folder.is_dir() else {}
+        now = _files(folder, pattern, record.get("listed", ()))
         differ += [_key(label, n) for n, d in files.items() if n not in now or _sha(now[n]) != d]
         extra += [_key(label, n) for n in set(now) - set(files)]
     return sorted(differ), sorted(extra)
 
 
 def restore(record, kept_dir, idle, last_seen=None, force=False, session_intact=False, on_first_change=None):
-    """Put the backup back. Without `force` or `session_intact`, a changed file newer than `last_seen` (epoch
-    seconds) plus SEEN_MARGIN_S raises Held and changes nothing. Returns what was done.
+    """Put the backup back. Without `force`, a changed file newer than `last_seen` (epoch seconds) plus SEEN_MARGIN_S
+    raises Held and changes nothing; `session_intact` vouches for what only a game writes. Returns what was done.
 
     Order: keep copies of what the run left, stage and verify every backup copy beside its target, then move the
     run's extra files aside and replace. An interruption leaves the folders for the next restore to finish (a
@@ -183,12 +197,14 @@ def restore(record, kept_dir, idle, last_seen=None, force=False, session_intact=
             backup = store / digest
             if not backup.is_file() or _sha(backup) != digest:
                 raise RuntimeError("SkyrimNet database backup missing or corrupt: " + str(backup))
-    if not force and not session_intact and last_seen is not None:
+    if not force and last_seen is not None:
         late = []
         for k in differ + extra:
             folder, name, _, _ = _where(record, k)
             if name.endswith(PART):
                 continue  # a staged copy an interrupted restore left is this tool's own file, never late play
+            if session_intact and not _settings(k):
+                continue
             if (folder / name).is_file() and (folder / name).stat().st_mtime > last_seen + SEEN_MARGIN_S:
                 late.append(k)
         if late:

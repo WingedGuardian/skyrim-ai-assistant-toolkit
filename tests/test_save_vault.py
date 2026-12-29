@@ -1625,3 +1625,21 @@ def test_without_pythonw_the_task_has_no_retry_that_would_open_a_console(tmp_pat
     assert save_vault.install_task("") == 0
     xml = (tmp_path / "status" / "task.xml").read_text(encoding="utf-16")
     assert "<LogonTrigger>" in xml and "<TimeTrigger>" not in xml
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a Windows task")
+def test_registering_the_task_again_keeps_the_options_it_had(tmp_path, monkeypatch):
+    """`--folder` lives only in the task. The changelog tells users to run a bare install-task once."""
+    import types
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("HARNESS_FIXTURE_ROOT", raising=False)
+    monkeypatch.setenv("SAVE_VAULT_DIR", str(tmp_path / "vault"))
+    had = save_vault.task_xml("C:/Py/pythonw.exe", "C:/x/save_vault.py", '--project "C:/x" --folder "E:/Old & saves" ', "me")
+    monkeypatch.setattr(save_vault, "task_command", lambda *a, **k: types.SimpleNamespace(
+        stdout=had if a[0] == "/Query" else "ok", stderr="", returncode=0))
+    assert save_vault.main(["install-task"]) == 0
+    made = (tmp_path / "vault" / "status" / "task.xml").read_text(encoding="utf-16")
+    assert '--folder "E:/Old &amp; saves"' in made
+    assert save_vault.main(["--folder", "F:/New", "install-task"]) == 0
+    made = (tmp_path / "vault" / "status" / "task.xml").read_text(encoding="utf-16")
+    assert '--folder "F:/New"' in made and '--folder "E:/Old &amp; saves"' in made

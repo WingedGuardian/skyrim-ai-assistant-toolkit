@@ -78,9 +78,17 @@ def _values(loop) -> _Values:
     return _Values(out, every)
 
 
-def _path_part(value: str, operator: str) -> str:
-    """What `${NAME<operator>}` gives of a path, as far as it matters where the path is."""
+# The `;` before `done` ends the body. The one of `find ... -exec rm {} \\;` is a word: without it the next line would join.
+_LAST_SEPARATOR = re.compile(r"(?:(?<!\\);\s*)+$")
+
+
+def _path_part(value: str, operator: str) -> Optional[str]:
+    """What `${NAME<operator>}` gives of a path, as far as it matters where the path is. None when that cannot be said."""
     folder, slash, name = value.rpartition("/")
+    if operator[:1] == "/":
+        old, _, new = operator[1:].lstrip("/#%").partition("/")
+        if "\\" in operator or "/" in new or any(c in old for c in "*?[$`") or old in folder + slash:
+            return None                             # it can put the file into another folder
     if operator == "##*/":
         return name
     if operator in ("%/*", "%/*/"):
@@ -132,6 +140,10 @@ def _replace(body: str, name: str, value: str) -> Optional[str]:
             if m:
                 part = {"basename": "##*/", "dirname": "%/*"}.get(m["tool"]) or m["operator"] or ""
                 new = _path_part(value, part)
+                if new is None:                     # stays a use of a name nobody knows, as in the command itself
+                    out.append(m.group(0))
+                    i = m.end()
+                    continue
                 # `p=$f` takes the value whole, blanks and all.
                 whole = double or _PLAIN.fullmatch(new)
                 out.append(new if whole else '"%s"' % new if _ASSIGNED.search(body, 0, i) else _in_words(new))
@@ -164,7 +176,7 @@ def written_out(command: str) -> Iterator[str]:
                 if body is None:
                     break
                 any_use = True
-                reading = head + ("" if alone else "( ") + body.strip().strip(";") + rest
+                reading = head + ("" if alone else "( ") + _LAST_SEPARATOR.sub("", body.strip()) + rest
                 left[0], left[1] = left[0] - 1, left[1] - len(reading)
                 yield reading
                 yield from within(reading, loop.start, len(reading) - len(rest))

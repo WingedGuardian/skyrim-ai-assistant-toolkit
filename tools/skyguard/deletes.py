@@ -721,16 +721,27 @@ def raw_reaches(word: str, base: Optional[str], dialect: str, roots) -> bool:
     root, an ancestor of one, or a path inside one (Task 6 carry: `C:/*/The Elder*/Data` never names the root)."""
     if _ROOT_VAR.search(word):
         return True
-    pc = _reach_comps(word, base, dialect)
-    if not pc:
-        return False
-    for root in tuple(roots.install_dirs) + tuple(roots.config_dirs) + tuple(roots.mo2_dirs):
+    return _reaches_one_of(tuple(roots.install_dirs) + tuple(roots.config_dirs) + tuple(roots.mo2_dirs),
+                           _reach_comps(word, base, dialect))
+
+
+def _reaches_one_of(folders, pc, inside=True) -> bool:
+    """The components PC can name one of FOLDERS or an ancestor of it, or, with INSIDE, a path in one."""
+    for root in folders if pc else ():
         rc = targets._split(root.lower())
         n = min(len(pc), len(rc))
-        if n > (pc[0] == _ANY_DRIVE) and all(
+        if (inside or len(pc) <= len(rc)) and n > (pc[0] == _ANY_DRIVE) and all(
                 (a == _ANY_DRIVE and b.endswith(":")) or _comp_reaches(a, b) for a, b in zip(pc[:n], rc[:n])):
             return True
     return False
+
+
+def _can_be_protected_folder(word: str, base: Optional[str], dialect: str, roots) -> bool:
+    """WORD, read literally, can be a protected folder itself, its `Data` or `Saves`, or a folder that holds one."""
+    folders = tuple(roots.install_dirs) + tuple(roots.config_dirs) + tuple(roots.mo2_dirs)
+    folders += tuple(d.rstrip("/") + "/Data" for d in roots.install_dirs)
+    folders += tuple(d.rstrip("/") + "/Saves" for d in roots.config_dirs)
+    return _reaches_one_of(folders, _reach_comps(word, base, dialect), inside=False)
 
 
 def _same_glob_folder(src: str, dst: str) -> bool:
@@ -1076,7 +1087,8 @@ def scan(command: str, parsed, roots, cwd: str = "", env: Optional[Mapping[str, 
                 if x is not None and x != src:
                     a = targets.resolve_operand(e, x, cwd, env)
                 if a is None:
-                    if dz in RULE_OF or src is not UNRESOLVED and _same_glob_folder(src, dst):
+                    if dz in RULE_OF or src is not UNRESOLVED and _same_glob_folder(src, dst) and not (
+                            _can_be_protected_folder(src, mcwd, e.dialect, roots)):
                         continue
                     unresolved_any = True                     # with a protected root named: S-DEL-UNRESOLVED
                     if unresolved_reach is not None:

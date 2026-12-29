@@ -5989,6 +5989,25 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
     ('tools/skyguard/upgrade_render.py', ' if name == ".codex/hooks.json" else ""))', ' if False else ""))',
      'tests/test_upgrade_render.py::test_codex_settings_of_an_install_without_codex_name_the_choice_that_works',
      'update-refusal-names-the-codex-choice'),
+    # Release review of 4.7: a protected folder renamed under a glob, `\\;` before `done`, a replaced folder text, text for
+    # no known shell, and hooks files that setup leaves alone.
+    ('tools/skyguard/deletes.py', '_same_glob_folder(src, dst) and not (\n                            _can_be_protected_folder(src, mcwd, e.dialect, roots))',
+     '_same_glob_folder(src, dst) and not (\n                            False)',
+     'tests/test_skyguard_deletes.py::test_a_protected_folder_renamed_under_a_glob_is_refused[Data]', 'glob-rename-of-a-protected-folder'),
+    ('tools/skyguard/deletes.py', '(inside or len(pc) <= len(rc)) and n >', 'n >',
+     'tests/test_skyguard_loops.py::test_ordinary_loops_still_run[renamed in each folder]', 'glob-rename-deeper-inside-stays-free'),
+    ('tools/skyguard/loops.py', '_LAST_SEPARATOR.sub("", body.strip())', 'body.strip().strip(";")',
+     'tests/test_skyguard_loops.py::test_ordinary_loops_still_run[an escaped semicolon at the end of the body]', 'loop-body-keeps-its-escaped-semicolon'),
+    ('tools/skyguard/loops.py', ' or old in folder + slash:\n', ':\n',
+     'tests/test_skyguard_loops.py::test_what_a_loop_is_written_out_as[text replaced in the name or the folder]', 'loop-replaced-folder-is-unknown'),
+    ('tools/skyguard/engine.py', '    if shell:\n        return mutation(command, parsed, os.environ)\n', '    return mutation(command, parsed, os.environ)\n',
+     'tests/test_skyguard_neutral.py::test_text_for_an_unknown_shell_and_folder_is_refused_only_for_a_change[print(1)-allow]', 'unknown-shell-read-as-each'),
+    ('tools/skyguard/engine.py', 'else bool(_CHANGE.search(command))', 'else False',
+     "tests/test_skyguard_neutral.py::test_text_for_an_unknown_shell_and_folder_is_refused_only_for_a_change[mv notes.txt it's-deny]", 'unknown-shell-change-word-refused'),
+    ('tools/skyguard/update_canary.py', 'False if _registered(root, "antigravity") else None', 'False',
+     'tests/test_update_canary.py::test_hooks_that_cannot_be_read_fail_only_where_setup_registered_antigravity[None-True-comment]', 'canary-unreadable-foreign-hooks-warn'),
+    ('tools/skyguard/update_canary.py', '    if not any(matcher.fullmatch("write_file") for matcher, _command in commands):\n', '    if False:\n',
+     'tests/test_update_canary.py::test_an_older_antigravity_entry_that_setup_leaves_alone_is_a_warning', 'canary-older-entry-warns'),
     # A queue turn held by the parent process of a run is left to that parent when it asks (issue #95); every other
     # turn is handled as before, and a refused run's cleanup never frees a live holder's turn.
     ('tools/modding_harness/shared_claims.py', '        if parent_started is None or parent_started > child_started:',
@@ -7678,7 +7697,8 @@ _P5F_CLAUSES = [
      "                    elif src is not UNRESOLVED and (raw_reaches(src, mcwd, e.dialect, roots) or in_known_folder(e, src)):",
      "                    elif False:", _p5f("mv-root-var-source")),
     ("p5f-move-into-protected-area-is-a-delete", _DL,
-     "                    if dz in RULE_OF or src is not UNRESOLVED and _same_glob_folder(src, dst):\n                        continue\n",
+     "                    if dz in RULE_OF or src is not UNRESOLVED and _same_glob_folder(src, dst) and not (\n"
+     "                            _can_be_protected_folder(src, mcwd, e.dialect, roots)):\n                        continue\n",
      "                    if False:\n                        continue\n",
      _MDEL + "test_an_unresolved_move_into_a_protected_folder_is_not_a_delete"),
     ("p5f-move-variable-destination-proves-nothing", _DL,
@@ -10208,7 +10228,7 @@ _GU = [
     ('tools/skyguard/update_canary.py', '    return [("OpenCode refuses a raw plugin write", refusal == "deny",\n',
      '    return [("OpenCode refuses a raw plugin write", True,\n',
      'tests/test_update_canary.py::test_a_broken_opencode_adapter_fails', 'gu-canary-checks-opencode'),
-    ('tools/skyguard/update_canary.py', '    if not checks:\n',
+    ('tools/skyguard/update_canary.py', '    if all(ok is None for _label, ok, _detail in checks):\n',
      '    if False:\n',
      'tests/test_update_canary.py::test_nothing_to_check_fails', 'gu-canary-nothing-checked-fails'),
 ]
@@ -10411,7 +10431,7 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in _R432]
 # ---- 4.3.2: vr-headless keeps a test run from changing SkyrimNet's databases ----
 _VH, _DBT = "tools/vr-headless.py", "tests/test_vr_headless_skyrimnet_db.py::"
 _R432_DB = [
-    (_VH, '    skyrimnet_db = skyrimnet_db_guard.take(p["game"], state_dir() / "skyrimnet-db-store", game_idle)\n',
+    (_VH, '    skyrimnet_db = skyrimnet_db_guard.take(p["game"], state_dir() / "skyrimnet-db-store", game_idle,\n                                           listed=turn_files(owner))\n',
      '    skyrimnet_db = None\n',
      _DBT + 'test_a_session_puts_every_database_back_byte_for_byte', 'db-backup-taken-at-on'),
     (_VH, '    db_result = skyrimnet_db_step(st, skyrimnet_db)\n', '    db_result = None\n',
@@ -10450,6 +10470,14 @@ _R432_DB = [
      _DBT + 'test_a_test_never_keeps_its_history_even_when_asked', 'db-refused-keep-is-said'),
     (_VH, '        if (group["label"] not in {label', '        if False and (group["label"] not in {label',
      _DBT + 'test_a_pending_decision_cannot_name_an_add_on_folder_elsewhere', 'db-pending-add-on-checked'),
+    (_VH, 'listed=turn_files(owner))', 'listed=())',
+     _DBT + 'test_on_leaves_the_files_of_its_turn_out', 'db-turn-files-left-out'),
+    (_VH, '            if skyrimnet_db_guard._settings(name):\n', '            if False:\n',
+     _DBT + 'test_every_file_put_back_is_named_and_an_edited_settings_file_says_where_its_edit_is', 'db-settings-reset-is-said'),
+    ('tools/skyrimnet_db_guard.py', '            if session_intact and not _settings(k):\n', '            if session_intact:\n',
+     _DBT + 'test_a_settings_edit_long_after_the_run_is_held_also_while_the_headless_setup_is_in_place', 'db-setup-does-not-vouch-for-settings'),
+    ('tools/skyrimnet_db_guard.py', '    if not folder.parent.is_dir():\n', '    if not folder.is_dir():\n',
+     _DBT + 'test_databases_of_a_skyrimnet_that_had_none_before_the_test_are_taken_out', 'db-first-databases-are-the-tests'),
     ('tools/skyrimnet_db_guard.py', '              ("SkyrimNet/config", "SkyrimNet.yaml")]', '              ]',
      _DBT + 'test_the_add_ons_files_and_skyrimnets_settings_come_back', 'db-settings-covered'),
     ('tools/skyrimnet_db_guard.py', '("IntelEngine", "*_state.json")', '("IntelEngine", "*")',

@@ -884,3 +884,15 @@ def test_the_find_parse_keeps_the_start_beside_the_narrowed_name():
     assert [e.argv for e in ex if e.program == "find.delete"] == [("/a/x.esm",)]
     ex = shellparse.parse("find /a -name x.esm -exec cp {} /b \\;", "bash").execs
     assert {e.argv for e in ex if e.program == "cp"} == {("/a/x.esm", "/b")}     # a copy still names the file
+
+
+@pytest.mark.parametrize("command, shell", [
+    ('mv /c/t7*/Skyrim\\ VR/Data /c/t7*/Skyrim\\ VR/backup', "bash"), ('mv "C:/t*/Skyrim VR" "C:/t*/Old"', "bash"),
+    ("Move-Item 'C:\\t7*\\Skyrim VR\\Data' 'C:\\t7*\\Skyrim VR\\backup'", "powershell"),
+], ids=["Data", "the install", "powershell"])
+def test_a_protected_folder_renamed_under_a_glob_is_refused(command, shell):
+    assert decide(command, cwd=INSTALL, shell=shell)[0][0] == "deny"
+
+
+def test_a_file_deeper_inside_renamed_under_a_glob_stays_free():
+    assert decide('mv "Data/meshes/*/old.nif" "Data/meshes/*/new.nif"', cwd=INSTALL)[0][0] != "deny"

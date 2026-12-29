@@ -41,6 +41,7 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -50,7 +51,7 @@ import uuid
 from datetime import datetime
 from functools import cached_property
 from pathlib import Path
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, unescape
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -1138,6 +1139,15 @@ def task_command(*args, **options):
     return subprocess.run(["schtasks", *args], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **options)
 
 
+def task_folders() -> list:
+    """The `--folder` options of the task as it is registered now: nothing else holds them."""
+    try:
+        made = task_command("/Query", "/TN", TASK, "/XML", capture_output=True, text=True, encoding="oem", errors="replace")
+    except (OSError, LookupError):
+        return []
+    return re.findall(r'--folder "([^"]+)"', unescape(made.stdout or "")) if made.returncode == 0 else []
+
+
 def install_task(args_text):
     if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("HARNESS_FIXTURE_ROOT"):
         raise SystemExit("install-task: refused under a test harness (it would register a real logon task)")
@@ -1205,7 +1215,10 @@ def main(argv=None):
         if a.vault and canonical(Path(a.vault)) != canonical(default_root()):
             print("save vault: --vault {} is not SAVE_VAULT_DIR: the guard will not protect it and the session line "
                   "will not see its watcher. Set SAVE_VAULT_DIR to that folder instead.".format(a.vault), file=sys.stderr)
-        extra = "".join('--folder "{}" '.format(f) for f in a.folder)
+        kept = [f for f in task_folders() if f not in a.folder] if os.name == "nt" else []
+        if kept:
+            print("save vault: the task goes on watching {} (uninstall-task first to drop it)".format(", ".join(kept)))
+        extra = "".join('--folder "{}" '.format(f) for f in a.folder + kept)
         return install_task('--project "{}" {}{}'.format(a.project, '--vault "{}" '.format(save_root) if a.vault else "", extra))
     if a.cmd == "uninstall-task":
         return task_command("/Delete", "/TN", TASK, "/F").returncode

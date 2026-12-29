@@ -588,3 +588,82 @@ def test_a_pending_decision_cannot_name_an_add_on_folder_elsewhere(addons, capsy
     pending.write_text(json.dumps(data), encoding="utf-8")
     assert mod.main(["off", "--skyrimnet-db", "restore"]) == 2
     assert "names another folder" in capsys.readouterr().err
+
+
+def test_every_file_put_back_is_named_and_an_edited_settings_file_says_where_its_edit_is(addons, capsys):
+    """Anyone can edit a settings file while a test runs; only its version from before the run goes back."""
+    mod = addons["mod"]
+    mod.main(["on"])
+    play(addons)
+    (addons["plugins"] / "SkyrimNet/config/SkyrimNet.yaml").write_bytes(b"logLevel: debug\n")
+    assert mod.main(["off"]) == 0
+    said = capsys.readouterr()
+    assert "SkyrimNet-111.db" in said.out
+    line = next(line for line in said.err.splitlines() if line.startswith("RESET: "))
+    kept = Path(line.rpartition(" is kept at ")[2])
+    assert "SkyrimNet/config/SkyrimNet.yaml" in line and kept.read_bytes() == b"logLevel: debug\n"
+
+
+def test_a_settings_edit_long_after_the_run_is_held_also_while_the_headless_setup_is_in_place(addons, capsys):
+    """After a hard kill the setup stays for days. It rules out play, not an edit with a text editor."""
+    mod = addons["mod"]
+    mod.main(["on"])
+    settings = addons["plugins"] / "SkyrimNet/config/SkyrimNet.yaml"
+    settings.write_bytes(b"logLevel: mine\n")
+    os.utime(settings, (time.time() + 100000,) * 2)
+    assert mod.main(["off"]) == 4
+    assert "SkyrimNet/config/SkyrimNet.yaml" in capsys.readouterr().err and settings.read_bytes() == b"logLevel: mine\n"
+
+
+def test_an_add_ons_folder_that_the_test_created_is_emptied(net, capsys):
+    mod = net["mod"]
+    mod.main(["on"])
+    made = net["tmp"] / "game/Data/SKSE/Plugins/RumourEngine/data"
+    made.mkdir(parents=True)
+    (made / "RumourEngine-1.db").write_bytes(b"rumours of the test")
+    assert mod.main(["off"]) == 0
+    assert not list(made.iterdir()) and "RumourEngine/data/RumourEngine-1.db" in capsys.readouterr().out
+
+
+def test_databases_of_a_skyrimnet_that_had_none_before_the_test_are_taken_out(tree):  # noqa: F811
+    mod, game = tree["mod"], tree["tmp"] / "game"
+    (game / "Data/SKSE/Plugins/SkyrimNet/config").mkdir(parents=True)
+    mod.main(["on"])
+    data = game.joinpath(*DB)
+    data.mkdir()
+    (data / "SkyrimNet-111.db").write_bytes(b"memories of the test")
+    assert mod.main(["off"]) == 0 and not list(data.iterdir())
+
+
+def test_a_file_the_turn_lists_is_left_to_the_turn(addons):
+    """Backed up at `on` it would be the test's version: the listed files are changed before that."""
+    guard = _guard(addons)
+    settings = addons["plugins"] / "SkyrimNet/config/SkyrimNet.yaml"
+    settings.write_bytes(b"logLevel: of the test\n")
+    record = guard.take(addons["tmp"] / "game", addons["tmp"] / "store", lambda: None, listed=[str(settings)])
+    settings.write_bytes(b"logLevel: info\n")                                       # the turn put its original back
+    play(addons)
+    assert guard.restore(record, addons["tmp"] / "kept", lambda: None, force=True)["changed"] == ["SkyrimNet-111.db"]
+    assert settings.read_bytes() == b"logLevel: info\n" and str(settings) not in str(guard.state(record))
+    assert "SkyrimNet/config/SkyrimNet.yaml" not in guard.state(record)
+
+
+def test_on_leaves_the_files_of_its_turn_out(addons, monkeypatch):
+    import shared_claims as sc
+    mod, settings = addons["mod"], addons["plugins"] / "SkyrimNet/config/SkyrimNet.yaml"
+    monkeypatch.setattr(mod, "turn_files", lambda owner: [str(settings)])
+    assert mod.main(["on"]) == 0
+    more = {group["label"]: group["files"] for group in state(addons)["skyrimnet_db"]["more"]}
+    assert more["SkyrimNet/config"] == {} and more["IntelEngine/data"]
+
+
+def test_the_files_of_a_turn_are_read_from_its_backup(tmp_path, monkeypatch):
+    import shared_claims as sc
+    monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "claims.json"))
+    mod = load()
+    listed, game = tmp_path / "a.ini", tmp_path / "b.yaml"
+    listed.write_text("x"), game.write_text("y")
+    assert mod.turn_files("t") == [] == mod.turn_files(None)
+    sc.enqueue("t", "test", os.getpid(), "background", files=[str(listed)], game_files=[str(game)])
+    assert sc.take_turn("t", games=lambda: [])["turn"]
+    assert {Path(p).name for p in mod.turn_files("t")} == {"a.ini", "b.yaml"}

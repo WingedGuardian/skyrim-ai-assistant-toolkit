@@ -373,3 +373,28 @@ def test_an_antigravity_answer_the_host_would_not_accept_fails(tmp_path, program
     _ag_adapter(root, program)
     code, out = canary(root)
     assert code == 1 and "FAIL  Antigravity refuses a raw plugin write" in out, out
+
+
+@pytest.mark.parametrize("text", ['{ // mine\n "other": {} }', '{"other": {},}'], ids=["comment", "trailing comma"])
+@pytest.mark.parametrize("recorded, passes", [(None, True), ("claude", True), ("claude antigravity", False)])
+def test_hooks_that_cannot_be_read_fail_only_where_setup_registered_antigravity(tmp_path, text, recorded, passes):
+    """Setup leaves such a file alone. Failing would roll back every update of someone who uses Claude Code only."""
+    root = antigravity_toolkit(tmp_path)
+    (root / ".agents" / "hooks.json").write_text(text, encoding="utf-8")
+    record = root / ".modding-agent-harness" / "setup-agents"
+    record.parent.mkdir(exist_ok=True)
+    record.unlink(missing_ok=True)
+    if recorded:
+        record.write_text(recorded + "\n", encoding="utf-8")
+    code, out = canary(root)
+    assert ("hooks.json cannot be read" in out) and ("FAIL  Antigravity" in out) is not passes, out
+
+
+def test_an_older_antigravity_entry_that_setup_leaves_alone_is_a_warning(tmp_path):
+    """4.5 and 4.6 registered fewer tools. `install.py --refresh` leaves an entry its user changed as it is."""
+    root = antigravity_toolkit(tmp_path)
+    path = root / ".agents" / "hooks.json"
+    path.write_text(path.read_text(encoding="utf-8").replace("write_file|", ""), encoding="utf-8")
+    code, out = canary(root)
+    assert "write_file" not in path.read_text(encoding="utf-8")
+    assert "FAIL  Antigravity" not in out and "older version" in out, out

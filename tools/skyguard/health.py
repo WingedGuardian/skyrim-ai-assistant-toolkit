@@ -378,7 +378,8 @@ def _of_another_install(project, agent, transcript) -> bool:
     folder = transcripts.started_in(agent, transcript)
     if not os.path.isabs(folder):           # none, or a path of another system (WSL reading a Windows session)
         return False
-    here, there = (os.path.normcase(os.path.realpath(p)) for p in (str(project), folder))
+    here, there = (os.path.normcase(os.path.realpath(p[4:] if p[:4] == "\\\\?\\" and p[5:6] == ":" else p))
+                   for p in (str(project), folder))
     return there != here and not there.startswith(here.rstrip(os.sep) + os.sep)
 
 

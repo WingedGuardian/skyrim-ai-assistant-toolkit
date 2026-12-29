@@ -62,6 +62,8 @@ REFUSED = {
     "an unknown name under a spelled-out folder": 'ls Data | while read f; do rm "Data/$f"; done',
     "an unknown name moved from there": 'mv "Data/$X" C:/Temp/x',
     "up and down again": 'rm "Data/sub/$f/../x.esp"',
+    "the protected folder renamed under a glob": 'for d in "C:/t7"/*; do mv "$d/Data" "$d/Data.off"; done',
+    "an escaped semicolon at the end of the body": "for d in Data; do find \"$d\" -name '*.esp' -exec rm {} \\;; done; echo done",
 }
 
 
@@ -99,6 +101,9 @@ ALLOWED = {
     "an unknown name on the drive": 'rm "C:/$f"',
     "an unknown name here": 'rm "./$f"',
     "a folder that is climbed out of again": 'rm "Data/$f/../../../elsewhere/x"',
+    "an escaped semicolon at the end of the body": "for d in /tmp/a /tmp/b; do find \"$d\" -name '*.tmp' -exec rm {} \\;; done; echo cleaned",
+    "an escaped semicolon at the end of a line": "for d in /tmp/a; do\n  find \"$d\" -exec rm {} \\;\ndone; echo cleaned",
+    "a copy whose folder is another text": 'for f in Data/meshes/a.nif; do rm -f "${f/#Data//tmp/out}"; done',
 }
 
 
@@ -136,13 +141,16 @@ def test_a_word_that_is_an_option_does_not_hide_a_piped_command():
     ("for f in a/b.nif; do cp $f c/${f##*/} ${f%/*}/d ${f%.nif}.bak; done", ["cp a/b.nif c/b.nif a/d a/b.nif.bak\n"]),
     ("for f in a; do echo 'as $f' \"$f\" \\$f; done", ["echo 'as $f' \"a\" \\$f\n"]),
     ('for a in x; do for b in y; do rm "$a/$b"; done; done', ['for b in y; do rm "x/$b"; done\n', 'rm "x/y"\n\n']),
+    ("for f in d/a.nif; do rm $f ${f/a/b} ${f/d/e} ${f/%.nif/.bak} ${f/a/b\\/c}; done",
+     ["rm d/a.nif d/a.nif ${f/d/e} d/a.nif ${f/a/b\\/c}\n"]),
     ("bash -c 'for f in a; do rm \"$f\"; done'", []), ('for f a b; do rm "$f"; done', []),
     ('for f in a; do echo "$f"; done | xargs rm', ['( echo "a"\n) | xargs rm']),
     ("for f in d/*.nif d/x.nif e/x.nif; do rm $f; done", ["rm d/x.nif\n", "rm d/*.nif\n", "rm e/x.nif\n"]),
     ('for f in a; do for f in b; do rm "$f"; done; done', ['for f in a; do ( rm "b"\n); done']),
     ('for f; do rm "$f"; done', []), ('for f in; do rm "$f"; done', []), ('for f in $(ls); do rm "$f"; done', []),
     ("for ((i=0;i<3;i++)); do rm x$i; done", []), ("for f in a; do ls; done", []), ("done; for f in a; do", []),
-], ids=["words", "without quotes", "numbers", "braces", "a glob", "parts of a path", "quotes and escapes", "two loops", "in a quoted script", "no in", "piped on", "one for all of a kind", "the same name inside", "arguments", "empty", "a listing", "arithmetic", "not used", "broken"])
+], ids=["words", "without quotes", "numbers", "braces", "a glob", "parts of a path", "quotes and escapes", "two loops",
+       "text replaced in the name or the folder", "in a quoted script", "no in", "piped on", "one for all of a kind", "the same name inside", "arguments", "empty", "a listing", "arithmetic", "not used", "broken"])
 def test_what_a_loop_is_written_out_as(command, texts):
     assert list(loops.written_out(command)) == texts
 

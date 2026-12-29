@@ -312,3 +312,15 @@ def test_a_change_in_an_unknown_folder_is_refused_and_a_placed_one_is_judged(tmp
     _, v = neutral.handle(req(kind="shell", paths=[], command="git status", cwd=tmp_path.as_posix(),
                               execution_cwd_known=False), str(tmp_path), roots, Audit(str(tmp_path)))
     assert v.decision == "allow"
+
+
+@pytest.mark.parametrize("command, wanted", [
+    ("print(1)", "allow"), ("it's fine", "allow"), ("Select-String foo (Get-ChildItem *.txt)", "allow"), ("y", "allow"),
+    ("Remove-Item (Join-Path Data x.nif)", "deny"), ("rm -rf Data; it's", "deny"), ("echo it's > x.esp", "deny"),
+    ("mv notes.txt it's", "deny"),
+])
+def test_text_for_an_unknown_shell_and_folder_is_refused_only_for_a_change(tmp_path, command, wanted):
+    """Antigravity types into a running task, perhaps a Python prompt: what no shell can read is no change by itself."""
+    _, v = neutral.handle(req(kind="shell", shell=None, paths=[], command=command, cwd=tmp_path.as_posix(),
+                              execution_cwd_known=False), str(tmp_path), _roots(tmp_path), Audit(str(tmp_path)))
+    assert v.decision == wanted, v.reason

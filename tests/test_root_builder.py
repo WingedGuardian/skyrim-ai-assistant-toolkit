@@ -75,6 +75,27 @@ def test_without_root_builder_nothing_is_said(mo2, plugins):
     assert rb.look(mo2.game) is None and rb.advice(None) == []
 
 
+def test_an_mo2_that_was_not_found_is_not_called_not_in_use(mo2, capsys):
+    """A portable MO2 on another drive: the toolkit would be moved out after "not in use"."""
+    ini = mo2("RootBuilder\\enabled=true", folder="elsewhere/deep/MO2")
+    assert rb.main(["--root", str(mo2.game)]) == 0
+    said = capsys.readouterr().out
+    assert "--ini" in said and "not in use" not in said
+    assert rb.main(["--root", str(mo2.game), "--ini", str(ini)]) == 1
+    mo2()
+    assert rb.main(["--root", str(mo2.game)]) == 0 and "not in use" in capsys.readouterr().out
+
+
+def test_a_game_path_with_an_accent_is_recognised(mo2):
+    """Qt writes the bytes of a path outside ASCII as \\xNN."""
+    game = mo2.game.with_name("Skyrim Édition")
+    game.mkdir()
+    path = "".join("\\x%x" % byte if byte > 127 else chr(byte) for byte in str(game).replace("\\", "\\\\").encode("utf-8"))
+    ini = mo2("RootBuilder\\enabled=true")
+    ini.write_text("[General]\ngamePath=@ByteArray({})\n[Plugins]\nRootBuilder\\enabled=true\n".format(path), encoding="utf-8")
+    assert rb.find_ini(game) == ini
+
+
 def test_a_freshly_added_plugin_without_settings_is_found_by_its_folder(mo2):
     ini = mo2()
     (ini.parent / "plugins/rootbuilder").mkdir(parents=True)
@@ -108,7 +129,7 @@ def test_the_command_says_it_and_exits_1_only_when_there_is_something_to_do(mo2,
     assert "    " + OURS in said.splitlines()
     mo2("RootBuilder\\exclusions=" + OURS)
     assert rb.main(["--ini", str(ini)]) == 0 and "leaves the toolkit alone" in capsys.readouterr().out
-    ini.unlink()
+    mo2("OtherPlugin\\enabled=true")
     assert rb.main(["--root", str(mo2.game)]) == 0 and "not in use" in capsys.readouterr().out
 
 

@@ -15,12 +15,14 @@
   `C:/Users/<you>/AppData/Local/modding-agent-harness/shared-claims/shared-claims.json`. Until you do, X4 refuses to start.
 - **The save vault's watcher comes back by itself.** The Windows task now retries every ten minutes, not only at sign-in,
   and `status/watch.log` keeps when the watcher started and why it stopped. To get the retry, run
-  `python tools/save_vault.py install-task` once if you registered the task with an older version.
+  `python tools/save_vault.py install-task` once if you registered the task with an older version; it keeps your `--folder`s.
 - **The save vault keeps saves while it looks for save folders.** It searches the install every five minutes. On a busy disk
-  one search took over six minutes, and no save was kept meanwhile. The search now runs beside the backups.
+  one search took over six minutes, and no save was kept meanwhile. Now only the first search, when the watcher starts, comes
+  before the backups; the later ones run beside them.
 - **A headless test leaves nothing in SkyrimNet.** `off --skyrimnet-db keep` could end a test and leave its scenes as memories
-  in your playthrough. Now it answers only a restore that is held because your own play may be in the files. `SkyrimNet.yaml`
-  and the state files of IntelEngine, RumourEngine and STFU are put back too; before, only SkyrimNet's databases were.
+  in your playthrough. Now it answers only a restore that was held for you: because your own play may be in the files, or
+  because it failed. `SkyrimNet.yaml` and the state files of IntelEngine, RumourEngine and STFU are put back too; before, only
+  SkyrimNet's databases were. If you edit such a settings file while a test runs, your version is kept aside and `off` says where.
 - **Updating without Codex:** choose `keep` for `.codex/hooks.json` when the update review asks about it. The 4.6.0 updater
   offers a merged version of that file too, but refuses it, and changes nothing. Later updates name the choice that works.
 - **A setup guide for OpenCode**, with a check that the guard really blocks: `docs/opencode.md` (#88).
@@ -35,6 +37,9 @@
 - **Setup warns when Mod Organizer 2's Root Builder will move the toolkit away.** That plugin moves every file it does not
   know out of the game folder when the game closes, so only the toolkit's dot folders were left. Setup and `skydoctor`
   now find it, and `python tools/root_builder.py` prints the exclusions to add and which files were moved already.
+- **Antigravity has its own setup:** `bash setup.sh --agent antigravity` registers the guard's hook, and an update refreshes one
+  that you registered by hand with 4.5 or 4.6 (one you changed is left alone, with a warning). The guard now also judges
+  tools of MCP servers that Antigravity calls (#79, #80, #81, #82, #83, #84).
 - **Antigravity: the guard reads workflow scripts (#91, by @paradoxsmokey-cyber in #93).** A `run_workflow` script, given as
   text or as a file, that writes or deletes a protected file under a name it spells out is refused like the same shell
   command. A name the script puts together itself still passes, as with `python -c`.
@@ -74,7 +79,7 @@
   turn, are told it is not a queue wait, and are refused after five minutes with the file, its note and its age,
   instead of waiting out their timeout. Other games' launchers and a user's play session in the same queue do not
   get this check. Nothing in the toolkit clears a declared hold. Without the declaration file nothing changes.
-- Shared preservation core pinned to 8ffb99d (adds the agent mailbox, its MCP server, its registration and waking; the
+- Shared preservation core pinned to 57ff140 (adds the agent mailbox, its MCP server, its registration and waking; the
   ledger's reminder; declared files are backed up and restored as a stream).
 
 ## v4.6.0 — 2026-12-23

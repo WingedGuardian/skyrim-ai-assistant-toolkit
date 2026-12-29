@@ -278,6 +278,13 @@ def test_a_session_log_copied_from_another_install_is_left_out_and_said(tmp_path
     assert "1 session log(s) from another install left out" in text
 
 
+@pytest.mark.skipif(os.name != "nt", reason="a Windows spelling")
+def test_a_session_folder_in_the_long_path_spelling_is_this_install(tmp_path):
+    (tmp_path / "Skyrim").mkdir()
+    _session(tmp_path / "Skyrim", "codex", SID, _ran_in(tmp_path, "codex", "\\\\?\\" + str(tmp_path / "Skyrim")), [])
+    assert len(_cov(tmp_path / "Skyrim", "codex")) == 1
+
+
 def test_a_folder_name_that_only_starts_like_the_install_is_another_one(tmp_path):
     (tmp_path / "Skyrim").mkdir()
     _session(tmp_path / "Skyrim", "claude", SID, _ran_in(tmp_path, "claude", tmp_path / "Skyrim old"), [])

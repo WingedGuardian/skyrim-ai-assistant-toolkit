@@ -46,7 +46,8 @@ again with `native_unavailable` set to true.
   interrupted such a window's last turn, Codex keeps the message until you type something there, and the sender is told.
 - **Claude Code:** a hook the toolkit registers waits in the background each time a turn ends. It needs Claude Code
   2.1.358 or newer and a session you are at (`claude -p` runs are left out). A session is reached from the end of its
-  first turn until six hours after its last one.
+  first turn until six hours after its last one. If you interrupt a turn that a message started, it is reached again after
+  its next turn, and the sender is told so.
 - **Antigravity:** the agent starts one small command in the background that waits for messages, when the mailbox asks for
   it. An Antigravity window has no mailbox tools in its first turn, so it is reached from a later turn on. To be asked
   nothing, allow the server and the command in `~/.gemini/antigravity-cli/settings.json` under `permissions.allow`:
@@ -72,7 +73,7 @@ python tools/agent-mailbox.py wake off       # and: wake on, wake status
 ```
 
 Messages then wait until a session reads its mail. `MODDING_HARNESS_MAILBOX_WAKE=off` in the environment does the same for
-the programs started with it. Switching it back on is yours to do: `wake on` is refused unless you run it in your own
+the programs started with it, except Codex: the sender hands Codex its mail, so there only `wake off` helps. Switching it back on is yours to do: `wake on` is refused unless you run it in your own
 terminal (on Windows: PowerShell or Command Prompt), so an agent that a message asks to do it is stopped. That is a
 check, not a lock: the switch is a file in the mailbox folder. After `wake on`, a Claude Code session is reached again
 from its next turn end.

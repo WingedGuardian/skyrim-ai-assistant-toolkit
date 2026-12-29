@@ -40,8 +40,14 @@ def settings(ini) -> dict:
         elif "=" in line:
             key, _, value = line.partition("=")
             value = re.sub(r"^@ByteArray\((.*)\)$", r"\1", value.strip().strip('"'))
-            found[section, key.strip().lower()] = value.replace("\\\\", "\\")
+            found[section, key.strip().lower()] = _unescaped(value)
     return found
+
+
+def _unescaped(value) -> str:
+    """Qt writes a backslash twice, and each byte outside ASCII as \\xNN."""
+    raw = re.sub(rb"\\(?:(\\)|x([0-9a-fA-F]{1,2}))", lambda m: m[1] or bytes([int(m[2], 16)]), value.encode("utf-8"))
+    return raw.decode("utf-8", errors="replace")
 
 
 def _same(one, other) -> bool:
@@ -117,9 +123,14 @@ def main(argv=None) -> int:
     parser.add_argument("--root", default=str(Path(__file__).resolve().parents[1]))
     parser.add_argument("--ini", help="ModOrganizer.ini of the instance; found by itself where possible")
     args = parser.parse_args(argv)
-    found = look(args.root, args.ini)
+    ini = args.ini or find_ini(args.root)
+    found = look(args.root, ini) if ini else None
     lines = advice(found)
-    print("\n".join(lines) if lines else "Root Builder: {}".format("not in use" if found is None else "leaves the toolkit alone"))
+    if not ini:
+        print("No Mod Organizer 2 settings were found for this game folder, so Root Builder could not be checked. If you use "
+              "MO2, name its settings file: --ini <MO2 folder>/ModOrganizer.ini")
+    else:
+        print("\n".join(lines) or "Root Builder: {}".format("not in use" if found is None else "leaves the toolkit alone"))
     return 1 if lines else 0
 
 
