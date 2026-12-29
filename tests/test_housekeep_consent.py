@@ -225,14 +225,24 @@ def test_the_question_says_what_the_user_wants_to_know(install):
                  "Only tell me", "Off", str(cfg["root"] / "out"), "projects"):
         assert part in text, part
     assert text.index("recommended") < text.index("Only tell me")
-    deleted, binned = text.split("- **To the Recycle Bin:**")[0], text.split("- **To the Recycle Bin:**")[1]
-    assert "original of finished work" in deleted and "original of finished work" not in binned
-    text = consent.question(dict(cfg, after_archive="recycle"))
-    assert text.index("original of finished work") > text.index("To the Recycle Bin")
+    for part in ("When it runs", "Packed, not lost", "switch single parts off", "6 for old builds"):
+        assert part in text, part
+    assert text.index("When it runs") < text.index("Deleted for good")
+    deleted = text.split("- **Deleted for good:**")[1].split("\n")[0]
+    assert "original" not in deleted and "The original goes only after" in " ".join(text.split())
+    assert "The original goes to the Recycle Bin, and only after" in " ".join(
+        consent.question(dict(cfg, after_archive="recycle")).split())
     assert "newest 3 " in consent.question(dict(cfg, builds={"roots": ["C:/p"], "keep_newest": 3}))
     many = consent.question(dict(cfg, agent_output=["out%d" % n for n in range(30)]))
     assert "and 25 more" in many and len(many.encode()) < 5000             # a host may cut a long session start
     assert "`D:/archive`" in consent.question(dict(cfg, archive_named=True, archive_root="D:/archive"))
+
+
+@pytest.mark.parametrize("platform, says", [("win32", True), ("linux", False)])
+def test_the_question_promises_the_hourly_start_only_where_there_is_one(install, monkeypatch, platform, says):
+    cfg, _, _ = install
+    monkeypatch.setattr(consent.sys, "platform", platform)
+    assert ("once an hour" in consent.question(cfg)) == says
 
 
 def test_the_command_writes_the_answer_down(tmp_path):

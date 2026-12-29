@@ -1,8 +1,9 @@
-"""The daily housekeep run: only ever started by a Claude Code session, and always announced in it first.
+"""The daily housekeep run: started by a session, which announces it first, or by the hourly Windows task.
 
-Governance (user ruling 2026-10-29): cleanup never runs unattended in the background. The session-start hook asks
-`announcement()` -- a fast check that prints one line into the session BEFORE anything starts -- and then
-`housekeep.py session` (background, no window, low priority) calls `run()`. `run()` is time-boxed (daily_minutes),
+A session start: the hook asks `announcement()` -- a fast check that prints one line into the session BEFORE anything
+starts -- and then `housekeep.py session` (background, no window, low priority) calls `run()`. Without a session it runs
+only for a user who agreed to that (housekeep_task.py, user ruling 2026-12-29; it replaced "never unattended" of
+2026-10-29), and the next session is told what it did. `run()` is time-boxed (daily_minutes),
 at most once every daily_every_hours, skipped while a process in pause_while_running runs, and it APPLIES only when
 the housekeep code matches approved_sha256; otherwise it only plans and writes REVIEW-NEEDED.md. Its summary is the
 next session's start note. Policy: docs/RETENTION.md.
@@ -57,7 +58,7 @@ def f(cfg, name) -> Path:
 GIB = 1024 ** 3
 CODE_FILES = ("housekeep.py", "housekeep_archive.py", "housekeep_archive_policy.py", "housekeep_daily.py",
               "housekeep_backups.py", "housekeep_builds.py", "housekeep_destination.py", "housekeep_space.py", "housekeep_consent.py",
-              "housekeep_pace.py", "housekeep_reads.py", "modding_harness/housekeep_budget.py", "modding_harness/windows_recycle.py")
+              "housekeep_task.py", "housekeep_pace.py", "housekeep_reads.py", "modding_harness/housekeep_budget.py", "modding_harness/windows_recycle.py")
 
 
 class DailyDeferred(RuntimeError):
@@ -182,6 +183,7 @@ class PlanningControl:
 
     def __init__(self, cfg, sha, *, dry=False, minutes=None):
         self.games = [] if dry else cfg.get("pause_while_running", housekeep.DEFAULTS["pause_while_running"])
+        self.root = None if dry else cfg["root"]
         if minutes is None:
             minutes = _plan_setting(cfg, "daily_plan_minutes")
         self.minutes = minutes
@@ -212,9 +214,11 @@ class PlanningControl:
     def pause(self, *, force=False):
         """Why to stop, or "". FORCE asks Windows now and is used before anything is written, moved or deleted: there one
         unanswered question stops the run. While planning only reads, one slow answer in an hour is no game."""
-        if self.games and not self.reason and (force or time.monotonic() >= self.next_probe):
+        if self.root is not None and not self.reason and (force or time.monotonic() >= self.next_probe):
             try:
                 games = running_games(self.games, strict=True)
+                if not housekeep.consent.may_look(self.root):
+                    self.reason = "the user switched housekeep off"
                 if games:
                     self.reason = "game or VR runtime running: " + ", ".join(games)
                 self.unanswered = 0

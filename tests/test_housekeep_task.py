@@ -1,0 +1,245 @@
+"""Housekeep's own hourly start: only after a yes that covers it, renewed by sessions for a week, gone when nobody comes back."""
+import os
+import sys
+import time
+import xml.etree.ElementTree as ET
+from types import SimpleNamespace
+
+import pytest
+
+from test_housekeep_rules import h, hd
+
+REAL_CONSENT = True                     # tests/conftest.py: whether there is an answer is what these tests are about
+task, consent = h.housekeep_task, h.consent
+DAY, NOW = 86400, 2_000_000_000.0
+NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+
+
+@pytest.fixture
+def windows(tmp_path, monkeypatch):
+    """An install, and a Task Scheduler that only remembers: {task name: its XML}."""
+    root = tmp_path / "game & mods"
+    (root / "tools").mkdir(parents=True)
+    python = tmp_path / "python.exe"
+    for name in ("python.exe", "pythonw.exe"):
+        (tmp_path / name).write_text("")
+    known, calls = {}, []
+
+    def schtasks(*args):
+        calls.append(args[0])
+        name = args[args.index("/TN") + 1]
+        if args[0] == "/Create":
+            with open(args[args.index("/XML") + 1], encoding="utf-16") as stream:
+                known[name] = stream.read()
+        elif name not in known:
+            return SimpleNamespace(returncode=1, stdout="", stderr="ERROR: The system cannot find the file specified.")
+        elif args[0] == "/Delete":
+            del known[name]
+        return SimpleNamespace(returncode=0, stdout=known.get(name, ""), stderr="")
+    monkeypatch.setattr(task, "schtasks", schtasks)
+    monkeypatch.setattr(task, "possible", lambda root: True)
+    monkeypatch.setattr(task.sys, "executable", str(python))
+    return SimpleNamespace(root=root, known=known, calls=calls)
+
+
+def only(known):
+    (text,) = known.values()
+    return ET.fromstring(text.split("?>", 1)[1])
+
+
+def session_wrote(root, when, agent="claude"):
+    log = root / ".claude/backups/.hook-heartbeat" / agent / "sessions/abc.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("x")
+    os.utime(log, (when, when))
+
+
+def end_of(known):
+    return time.mktime(time.strptime(only(known).find(".//t:EndBoundary", NS).text, "%Y-%m-%dT%H:%M:%S"))
+
+
+@pytest.mark.parametrize("answer", ["", "report", "off"])
+def test_without_a_yes_to_cleaning_there_is_no_task_and_an_old_one_goes(windows, answer):
+    consent.record(windows.root, "clean")
+    task.keep(windows.root, NOW, session=True)
+    assert windows.known
+    (windows.root / consent.FILE).unlink()
+    if answer:
+        consent.record(windows.root, answer)
+    task.keep(windows.root, NOW, session=True)
+    assert windows.known == {}
+
+
+def test_a_yes_from_before_it_could_run_without_a_session_does_not_cover_that(windows, monkeypatch):
+    monkeypatch.setattr(consent, "KINDS", {kind: names for kind, names in consent.KINDS.items() if kind != "unattended"})
+    consent.record(windows.root, "clean")
+    monkeypatch.undo()
+    monkeypatch.setattr(task, "possible", lambda root: True)
+    monkeypatch.setattr(task, "schtasks", lambda *args: pytest.fail("touched the Task Scheduler") if args[0] == "/Create"
+                        else SimpleNamespace(returncode=1, stdout="", stderr=""))
+    task.keep(windows.root, NOW, session=True)
+    assert consent.unanswered(windows.root)                                 # so the user is asked once more
+
+
+def test_the_task_looks_every_hour_without_a_window_and_removes_itself(windows):
+    consent.record(windows.root, "clean")
+    task.keep(windows.root, NOW, session=True)
+    made = only(windows.known)
+    assert made.find(".//t:Interval", NS).text == "PT1H" and made.find(".//t:Hidden", NS).text == "true"
+    assert made.find(".//t:DeleteExpiredTaskAfter", NS).text == "PT0S"
+    assert made.find(".//t:RunLevel", NS).text == "LeastPrivilege"
+    assert made.find(".//t:Command", NS).text.endswith("pythonw.exe")
+    words = made.find(".//t:Arguments", NS).text
+    assert str(windows.root / "tools" / "housekeep.py") in words and " hourly " in words        # "&" in a path is survived
+
+
+def test_a_session_renews_it_for_one_week(windows):
+    consent.record(windows.root, "clean")
+    for now in (NOW, NOW + 3 * DAY):
+        task.keep(windows.root, now, session=True)
+        assert abs(end_of(windows.known) - (now + 7 * DAY)) < 2
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex"])
+def test_a_session_still_at_work_renews_it_and_the_task_alone_never_does(windows, agent):
+    consent.record(windows.root, "clean")
+    task.keep(windows.root, NOW, session=True)
+    session_wrote(windows.root, NOW + 2 * DAY, agent)
+    assert task.keep(windows.root, NOW + 2 * DAY + 60, session=False)
+    assert abs(end_of(windows.known) - (NOW + 9 * DAY)) < 2
+    for later in (3, 5, 8):
+        assert task.keep(windows.root, NOW + later * DAY, session=False)
+    assert abs(end_of(windows.known) - (NOW + 9 * DAY)) < 2
+
+
+def test_a_week_after_the_last_session_it_does_nothing_and_is_gone(windows):
+    consent.record(windows.root, "clean")
+    task.keep(windows.root, NOW, session=True)
+    session_wrote(windows.root, NOW)
+    assert task.keep(windows.root, NOW + 7 * DAY + 60, session=False) is False
+    assert windows.known == {}
+
+
+def test_a_task_the_user_switched_off_in_windows_stays_off(windows):
+    consent.record(windows.root, "clean")
+    task.keep(windows.root, NOW, session=True)
+    (name, text), = windows.known.items()
+    windows.known[name] = text.replace("<Settings>", "<Settings><Enabled>false</Enabled>")
+    task.keep(windows.root, NOW + DAY, session=True)
+    assert "<Enabled>false</Enabled>" in windows.known[name] and windows.calls.count("/Create") == 1
+
+
+def test_two_installs_have_a_task_each(windows, tmp_path):
+    other = tmp_path / "second"
+    (other / "tools").mkdir(parents=True)
+    for root in (windows.root, other):
+        consent.record(root, "clean")
+        task.keep(root, NOW, session=True)
+    assert len(windows.known) == 2
+
+
+def test_without_a_python_that_opens_no_window_there_is_no_task(windows, tmp_path):
+    (tmp_path / "pythonw.exe").unlink()
+    consent.record(windows.root, "clean")
+    with pytest.raises(OSError, match="pythonw"):
+        task.keep(windows.root, NOW, session=True)
+    assert windows.known == {}
+
+
+def test_a_refusal_by_windows_is_an_error_and_not_a_silence(windows, monkeypatch):
+    consent.record(windows.root, "clean")
+    monkeypatch.setattr(task, "schtasks", lambda *args: SimpleNamespace(returncode=1, stdout="", stderr="ERROR: Access is denied."))
+    with pytest.raises(OSError, match="Access is denied"):
+        task.keep(windows.root, NOW, session=True)
+
+
+def test_no_test_and_no_other_folder_reaches_the_real_scheduler(tmp_path, monkeypatch):
+    toolkit = task.Path(task.__file__).resolve().parents[1]
+    assert not task.possible(toolkit)                                       # pytest runs
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("HARNESS_FIXTURE_ROOT", raising=False)
+    assert not task.possible(tmp_path)
+    assert task.possible(toolkit) == (sys.platform == "win32")
+
+
+# --- housekeep itself
+
+
+@pytest.fixture
+def install(windows, monkeypatch):
+    cfg = dict(h.DEFAULTS, root=windows.root, live_roots=[], approved_sha256=hd.code_sha256(), builds={"roots": ["C:/projects"]})
+    state = SimpleNamespace(cfg=cfg, note=windows.root / "note.txt", known=windows.known, ran=[], due="", outcome="completed",
+                            says="housekeep: today's run (1): 3.00 GiB done")
+
+    def run(cfg):
+        state.ran.append("run")
+        hd.atomic_text(hd.f(cfg, "STAMP"), '{"outcome": "%s"}' % state.outcome)
+        return state.says
+    quiet = {"rows": {"recycled": 0, "failed": 0, "waiting: no Recycle Bin here": 0}, "waiting_bytes": 0, "failed": []}
+    hd.f(cfg, "STAMP").parent.mkdir(parents=True)
+    for module, name, value in ((h, "sweep_switched_off", lambda: False), (h, "_daily_module", lambda: hd),
+                                (hd, "due", lambda cfg, now=None: state.due), (h, "sweep_temp", lambda cfg: quiet),
+                                (h, "sweep_retired", lambda roots: quiet), (hd, "run", run), (hd, "clean_builds", lambda cfg: ""),
+                                (hd, "look", lambda cfg: ""), (hd, "space_note", lambda cfg: ""), (h, "dir_size", lambda path: 0),
+                                (h, "worktree_count", lambda root: 0)):
+        monkeypatch.setattr(module, name, value)
+    consent.record(windows.root, "clean")
+    return state
+
+
+def test_a_session_start_sets_the_task_up_even_when_nothing_is_due(install):
+    install.due = "ran 1 h ago"
+    install.note.write_text("")
+    h.session(install.cfg, install.note)
+    assert install.known and not install.ran
+
+
+def test_after_the_week_the_hourly_start_does_no_work(install):
+    session_wrote(install.cfg["root"], time.time() - 8 * DAY)
+    h.session(install.cfg, install.note, hourly=True)
+    assert not install.ran and not install.note.exists()
+
+
+def test_what_was_done_without_a_session_is_all_told_to_the_next_one_and_only_once(install):
+    session_wrote(install.cfg["root"], time.time())
+    for day in ("1", "2"):
+        install.says = "housekeep: run {}: 3.00 GiB done".format(day)
+        h.session(install.cfg, install.note, hourly=True)
+    install.outcome, install.says = "paused", "housekeep: put off, a game runs"
+    h.session(install.cfg, install.note, hourly=True)
+    told = install.note.read_text(encoding="utf-8")
+    assert "run 1: 3.00" in told and "run 2: 3.00" in told
+    h.session_has_read(install.cfg)
+    install.outcome, install.says = "completed", "housekeep: run 3: 3.00 GiB done"
+    h.session(install.cfg, install.note, hourly=True)
+    told = install.note.read_text(encoding="utf-8")
+    assert "run 1" not in told and "run 3" in told
+
+
+def test_a_long_absence_does_not_flood_the_next_session(install):
+    session_wrote(install.cfg["root"], time.time())
+    for n in range(40):
+        install.says = "housekeep: run {}: 1.00 GiB done".format(n)
+        h.session(install.cfg, install.note, hourly=True)
+    told = install.note.read_text(encoding="utf-8")
+    assert "run 39:" in told and "run 0:" not in told and len(told) < 2000
+
+
+def test_a_task_that_cannot_be_set_up_costs_no_cleaning_and_is_said(install, monkeypatch):
+    monkeypatch.setattr(task, "keep", lambda *args, **kw: (_ for _ in ()).throw(OSError("Access is denied")))
+    h.session(install.cfg, install.note)
+    assert install.ran and "Access is denied" in install.note.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("answer, there", [("clean", True), ("off", False), ("report", False)])
+def test_the_answer_takes_effect_at_once(install, answer, there):
+    task.keep(install.cfg["root"], NOW, session=True)
+    assert h._run("consent", [answer], install.cfg) == 0
+    assert bool(install.known) == there
+
+
+def test_off_also_ends_a_run_under_way(install):
+    control = hd.PlanningControl(dict(install.cfg, pause_while_running=[]), "sha")
+    assert control.pause(force=True) == ""
+    consent.record(install.cfg["root"], "off")
+    assert "switched housekeep off" in control.pause(force=True)

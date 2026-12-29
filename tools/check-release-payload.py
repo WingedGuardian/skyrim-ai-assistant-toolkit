@@ -111,6 +111,7 @@ CORE_REQUIRED = (
     "tools/housekeep_archive_policy.py",
     "tools/housekeep_backups.py",      # housekeep loads both at import / session start (review 2026-12-08)
     "tools/housekeep_daily.py",
+    "tools/housekeep_task.py",
     "tools/mod-install.py",
     "tools/nexus.sh",
     "tools/nexus-render.py",

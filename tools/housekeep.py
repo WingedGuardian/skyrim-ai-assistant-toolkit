@@ -15,6 +15,8 @@ that repeat the one before. The policy this tool implements is docs/RETENTION.md
     python tools/housekeep.py restore STUB.md   restore a verified task archive
     python tools/housekeep.py session STATE.txt   sweep-temp, recycle settled .claude/retired batches (what the guard
                                                   pruned from its own stores), then write the session note to STATE.txt
+    python tools/housekeep.py hourly STATE.txt    the same, started by the Windows task that a yes sets up
+                                                  (housekeep_task.py) instead of by a session
     python tools/housekeep.py recycle PATH...     send exactly these paths to the Recycle Bin (OK/FAILED per path)
                                                   (only what retention may remove: see recycle_refusal)
     --config FILE   default <toolkit>/.claude/housekeep.json (.claude/housekeep.json.example ships)
@@ -80,6 +82,9 @@ if consent is None or Path(consent.__file__) != _CONSENT_FILE:
     _CONSENT_SPEC = importlib.util.spec_from_file_location('housekeep_consent', _CONSENT_FILE)
     consent = sys.modules['housekeep_consent'] = importlib.util.module_from_spec(_CONSENT_SPEC)
     _CONSENT_SPEC.loader.exec_module(consent)
+_TASK_SPEC = importlib.util.spec_from_file_location('housekeep_task', Path(__file__).with_name('housekeep_task.py'))
+housekeep_task = importlib.util.module_from_spec(_TASK_SPEC)
+_TASK_SPEC.loader.exec_module(housekeep_task)
 
 TOOLKIT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG = TOOLKIT_ROOT / ".claude" / "housekeep.json"
@@ -144,7 +149,7 @@ DEFAULTS = {
     "low_space_warn_gib": 25,         # the drive has less than this left: the user is told
     "loss_warn_gib": 30,              # the drive lost this much within three days: the user is told
     "growth_warn_gib": 5,             # agent output grew more than this since the previous daily run: session note
-    # The daily run (tools/housekeep_daily.py) is started only by a Claude Code session, announced in it first.
+    # The daily run (tools/housekeep_daily.py) starts with a session or, after a yes, from an hourly Windows task.
     "daily_enabled": True,
     "daily_every_hours": 20,          # at most one run per this many hours
     "daily_plan_minutes": 10,         # separate limit for the background inventory and plan
@@ -2823,14 +2828,39 @@ def add_bin_note(cfg, state: Path) -> None:
         pass  # silent-ok: the note is a convenience; the cached answer is shown by the next session that can write it
 
 
-def session(cfg, state: Path) -> int:
+UNREAD = Path(".claude") / "diag" / "housekeep" / "unread.json"
+UNREAD_KEPT = 5                         # what earlier runs without a session did; the log has all of it
+
+
+def _unread(cfg) -> list:
+    try:
+        lines = json.loads((Path(cfg["root"]) / UNREAD).read_text(encoding="utf-8"))
+        return [line for line in lines if isinstance(line, str)] if isinstance(lines, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def session_has_read(cfg) -> None:
+    """A session starts, and its hook has just shown the note: what runs without a session did is told."""
+    if _unread(cfg):
+        (Path(cfg["root"]) / UNREAD).write_text("[]", encoding="utf-8")
+
+
+def session(cfg, state: Path, *, hourly=False) -> int:
     """The session-start job: sweep the toolkit's temp dirs, then write a one-line note for the next banner when
     something needs the user (free space near the floor, Codex sessions or worktrees past their threshold).
     The sweep runs at most once per sweep_every_hours (the state file's age is the clock). The daily run has its own
     clock (housekeep_daily.due) and is announced by the session-start hook before this process starts; its summary
-    becomes the next session's note. SKYGUARD_HOUSEKEEP_SWEEP=off: nothing."""
+    becomes the next session's note. HOURLY: started by Windows (housekeep_task.py) and not by a session, so what it did
+    is kept until a session has read it. SKYGUARD_HOUSEKEEP_SWEEP=off: nothing."""
     if sweep_switched_off():
         return 0
+    no_task = ""
+    try:
+        if not housekeep_task.keep(cfg["root"], time.time(), session=not hourly) and hourly:
+            return 0
+    except OSError as exc:
+        no_task = str(exc)
     if not consent.may_look(cfg["root"]):                 # no answer yet, or "off": it does not even look
         if state.is_file():
             state.write_text("", encoding="utf-8")        # what an earlier run had to say is not repeated either
@@ -2845,6 +2875,9 @@ def session(cfg, state: Path) -> int:
     if not sweep_due and not daily_due:
         return 0
     notes, urgent, temp_raised, measured = [], [], False, True
+    did = []                                              # what a session has to hear about, if none is here now
+    if no_task:
+        notes.append("housekeep only runs when a session starts: " + no_task)
     r = {"recycled": 0, "failed": 0}
     res = {"rows": r, "failed": []}
     ret = {"rows": {"recycled": 0, "failed": 0, "waiting: no Recycle Bin here": 0}, "waiting_bytes": 0}
@@ -2879,6 +2912,8 @@ def session(cfg, state: Path) -> int:
     if daily_due:
         try:                                      # first: the parts below can take an hour, and it saves what it did
             notes.append(daily.run(cfg))
+            if daily.last_stamp(cfg).get("outcome") == "completed":
+                did.append(notes[-1])
             stuck = daily.never_finishes(cfg)
             if stuck:
                 urgent.append(stuck)
@@ -2905,6 +2940,7 @@ def session(cfg, state: Path) -> int:
             daily.worked(cfg, "build cleanup")
             if note:
                 notes.append(note)
+                did.append(note)
         except daily.DailyDeferred as e:
             notes.append("housekeep: the build cleanup waits ({})".format(e))
             urgent.append(daily.put_off(cfg, "build cleanup", e))
@@ -2966,6 +3002,11 @@ def session(cfg, state: Path) -> int:
     free = shutil.disk_usage(str(cfg["root"])).free / GIB
     if floor and free - floor < 20:
         notes.append("{:.0f} GiB free, floor {} GiB".format(free, floor))
+    if hourly:
+        earlier = _unread(cfg)
+        notes += ["earlier, without a session: " + line for line in earlier]
+        if did:
+            daily.atomic_text(Path(cfg["root"]) / UNREAD, json.dumps([*earlier, *did][-UNREAD_KEPT:]))
     state.parent.mkdir(parents=True, exist_ok=True)
     # What needs a person goes first, as an instruction: for two weeks a "FAILED" inside the long line below reached nobody.
     urgent = " ".join(" ".join(text.split()) for text in urgent if text)
@@ -3099,6 +3140,8 @@ def main(argv, *, cli=False) -> int:
     cmd = args.pop(0) if args else "report"
     try:
         if cli and cmd == "session":
+            session_has_read(cfg)
+        if cli and cmd in ("session", "hourly"):
             # The session sweep is background work nobody asked for: it runs under the resource caps, and skips
             # quietly when another worker is active.
             if sweep_switched_off():
@@ -3156,6 +3199,10 @@ def _run(cmd, args, cfg) -> int:
             except ValueError as exc:
                 print(exc, file=sys.stderr)
                 return 2
+            try:
+                housekeep_task.keep(cfg["root"], time.time(), session=True)
+            except OSError as exc:
+                print("housekeep: {}".format(exc), file=sys.stderr)
         told = consent.read(cfg["root"])
         print("housekeep: {}".format("the user answered: " + told["answer"] if told["answer"] else "no answer yet"))
         if not args and consent.unanswered(cfg["root"]):
@@ -3181,8 +3228,8 @@ def _run(cmd, args, cfg) -> int:
         for p in res["failed"]:
             print("  FAILED   " + p)
         return 1 if res["failed"] else 0
-    if cmd == "session" and len(args) == 1:
-        return session(cfg, Path(args[0]))
+    if cmd in ("session", "hourly") and len(args) == 1:
+        return session(cfg, Path(args[0]), hourly=cmd == "hourly")
     if cmd == "recycle" and args:                     # for shell callers (kb-guard's rotation): one line per path
         by_itself = args[0] == "--by-itself"          # a tool's own idea, not a person's request: it needs the yes
         args = args[by_itself:]

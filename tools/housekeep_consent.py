@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import sys
 import tempfile
 import uuid
 from pathlib import Path
@@ -18,7 +19,8 @@ NAMED = 6                           # folders spelled out in the question; the r
 ANSWERS = ("clean", "report", "off")
 #: Everything housekeep can do to a file by itself: {kind: the plan classes it covers}. A new kind is a new question.
 KINDS = {"temp": (), "copies": ("derived", "recreatable", "link", "snapshot", "superseded", "build", "scratch"),
-         "logs": ("gzip", "launch"), "archive": ("archive", "expire"), "builds": ()}
+         "logs": ("gzip", "launch"), "archive": ("archive", "expire"), "builds": (),
+         "unattended": ()}              # the hourly start without a session (housekeep_task.py)
 
 
 def _here(root) -> list:
@@ -104,13 +106,13 @@ def question(cfg) -> str:
         " and {} more".format(len(folders) - NAMED) if len(folders) > NAMED else "")
     again = read(cfg["root"])["answer"] == "clean"
     place = cfg.get("archive_root") if cfg.get("archive_named") else ""
-    originals = "the original of finished work, after its archive was compared with it file by file"
-    newest = builds.get("keep_newest", 2)
+    newest, low = builds.get("keep_newest", 2), builds.get("low_space_idle_hours", 6)
+    hourly = ", and once an hour after that, also when no session is open. The hourly start is a hidden Windows task. It ends by " \
+             "itself one week after your last session, and the next session brings it back" if sys.platform == "win32" else ""
     gone = ["files a compiler makes again, from old builds (your newest {} of each project lose only what their finished libraries were built with)".format(newest)]
     binned = ["its own leftover temp folders", "copies of files that you still have", "snapshots that repeat another one",
               "old versions its own backup store no longer needs", "mod staging folders that a newer version replaced",
               "logs it has compressed"]
-    (gone if cfg["after_archive"] == "delete" else binned).append(originals)
     lines = [
         "HOUSEKEEP NEEDS AN ANSWER FROM THE USER. Show them the text between the lines, whole, at the start of your next reply, "
         "then go on with their request. Never answer for them; no answer means no, and this comes back at the next session start.",
@@ -120,19 +122,23 @@ def question(cfg) -> str:
                                          "you agree again." if again else "It does nothing here until you answer."),
         "",
         "**How it works**",
+        "- **When it runs:** when a session starts{}. It waits while a game runs and never opens a window. The next session "
+        "tells you what it did.".format(hourly),
         "- **Deleted for good:** {}.".format("; ".join(gone)),
         "- **To the Recycle Bin:** {}.".format("; ".join(binned)),
         "- **Stored once:** identical files in work folders share one copy on the disk, which is then read-only.",
-        "- **Never touched:** saves, your installed game and mods, files under version control, work written to in the last "
-        "{:g} hours, and anything you mark to keep.".format(cfg["active_hours"]),
+        "- **Packed, not lost:** finished work becomes a zip. The original goes {}only after the zip was compared with it "
+        "file by file. One command brings it back.".format("" if cfg["after_archive"] == "delete" else "to the Recycle Bin, and "),
+        "- **Never touched:** saves, your installed game and mods, files under version control, anything you mark to keep, and "
+        "work written to in the last {:g} hours ({:g} for old builds when the drive is almost full).".format(cfg["active_hours"], low),
         "- **How sure it is:** it acts only on what it can prove, and when in doubt it leaves things alone. Everything is "
-        "checked again right before it goes, and the daily log says what it did. The daily cleanup does not start while you play. The "
-        "first run only shows you its plan, and nothing is cleaned before you approve that.",
+        "checked again right before it goes, and the daily log says what it did. The first run only shows you its plan, and "
+        "nothing is cleaned before you approve that.",
         "- **Where it works:** " + (named if folders else "no folder yet; you choose them")
         + ", plus what the toolkit itself leaves in `{}` and `{}`. Nowhere else.".format(
             Path(cfg["root"]) / ".claude", tempfile.gettempdir()),
-        "- **Moving things off this drive:** if you like, finished work goes to another hard drive or a NAS. {} You get it back "
-        "with one command.".format("Set to `{}`.".format(place) if place else
+        "- **Moving things off this drive:** if you like, finished work goes to another hard drive or a NAS. {}"
+        .format("Set to `{}`.".format(place) if place else
                                    "Without one it is zipped here, when that saves enough space."),
         "",
         "**Which do you want?**",
@@ -140,7 +146,8 @@ def question(cfg) -> str:
         "2. **Only tell me.** It measures and warns you when space runs low, and changes nothing.",
         "3. **Off.** It does nothing and does not ask again.",
         "",
-        "You can change this at any time: just ask.",
+        "You can change this at any time. Your agent can also switch single parts off, change the waiting times, choose the "
+        "folders and keep single ones: just ask.",
         "---",
         "Write their answer down with: python tools/housekeep.py consent clean (or: report, off). After \"clean\", ask two more "
         "things and put the answers in .claude/housekeep.json: which folders hold their projects (builds.roots), and whether "

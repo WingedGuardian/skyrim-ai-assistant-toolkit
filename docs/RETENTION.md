@@ -91,9 +91,10 @@ again. So:
 6. **A changed rule acts only after a person has seen its output.** Archive/retirement actions require the
    cleanup version the user approved. An updated version first produces a review; it does not approve itself.
    The optional session daily runner applies only its approved version. X4 task archiving is opt-in and manual.
-7. **Never unattended, never a blindside.** Cleanup runs only from an open agent session, which announces it --
-   what, which approved version, where the log is -- before it starts. No background service or scheduled task, no
-   window or focus change, and no unattended permanent-deletion prompt: an item the bin cannot
+7. **Never without a yes, never a blindside.** Cleanup runs from an open agent session, which announces it -- what,
+   which approved version, where the log is -- before it starts. It may start without a session only when the user was
+   asked about exactly that and said yes; then its schedule ends by itself soon after the last session, and the next
+   session is told what it did. No window or focus change, and no permanent-deletion prompt: an item the bin cannot
    take stays where it is and is reported.
 
 ### Where agent output goes
@@ -275,13 +276,21 @@ name (a `*backup*` folder below the allowed folder, `known-good*`, `AUDIT_LOG.tx
 `apply` runs the classes in a fixed order (derived, recreatable, build, link, gzip, launch, snapshot, scratch,
 superseded, archive, expire) and prints every refusal with its reason. A refusal is not an error to work around: re-run `plan`.
 
-### The daily run: only with a session open, always announced
+### The daily run
 
 The daily action/refusal log is append-only. Previous review notes are retained
 after approval; age or a line-count limit does not establish their obsolescence.
 
-Cleanup never runs in the background on its own: there is no scheduled task and no service. When you start a
-Claude Code session, the session-start hook checks whether the daily run is due (at most once every
+On Windows, a yes to housekeep also sets up one hidden task per install, `SkyrimToolkitHousekeep-<id>`. It starts
+`housekeep.py hourly` once an hour, which stops at once when nothing is due, and it gives way to games. A task that
+only started with sessions left a drive uncleaned for a day while one session stayed open and games were played.
+The task ends one week after the last sign of a session: the end date is in the task, and Windows removes an ended task
+by itself, even when the toolkit is gone. Every session moves the date on; the task alone never does. What it did is
+told to the next session. `python tools/housekeep.py consent off` removes it at once, and a task you disable in
+Windows' Task Scheduler stays disabled. People who agreed before this existed are asked again first. On Linux,
+housekeep starts with sessions only.
+
+When you start a Claude Code session, the session-start hook checks whether the daily run is due (at most once every
 `daily_every_hours`, 20; not while a process in `pause_while_running` runs, such as the game or SteamVR). If it is,
 the hook prints one line into the session **before anything starts** -- what will run, which approved version, where
 the log is -- and then starts `housekeep.py session` in the background without a window. One worker per install runs at a
