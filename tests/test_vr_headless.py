@@ -1065,10 +1065,10 @@ def test_the_wait_for_the_main_menu_fits_a_slow_start(tree, world, monkeypatch, 
     _menu_after(world, mod, monkeypatch, menu_at)
     if reached:
         assert mod.cmd_launch("background")["started"]
-        return
-    with pytest.raises(mod.Refused, match="within {} s.*VR_HEADLESS_MENU_TIMEOUT_S".format(setting or 300)):
-        mod.cmd_launch("background")
-    assert mod.load_state()["session"]["startup_wait"] == int(setting or 300)       # `stop --force-hung` goes by it
+    else:
+        with pytest.raises(mod.Refused, match="within {} s.*VR_HEADLESS_MENU_TIMEOUT_S".format(setting or 300)):
+            mod.cmd_launch("background")
+        assert mod.load_state()["session"]["startup_wait"] == int(setting or 300)   # `stop --force-hung` goes by it
 
 
 @pytest.mark.parametrize("setting", ["59", "3601", "5 min", "-300"])
