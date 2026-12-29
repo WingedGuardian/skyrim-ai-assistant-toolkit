@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,6 +12,22 @@ sys.path.insert(0, str(ROOT / "tools"))
 import housekeep_space as hs  # noqa: E402
 
 GIB, DAY, NOW = 1024 ** 3, 86400, 2_000_000_000.0
+
+
+class SystemFiles(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows' own files")
+    def test_the_larger_of_the_page_and_hibernation_file_counts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, size in (("pagefile.sys", 30), ("hiberfil.sys", 70), ("swapfile.sys", 900)):
+                (Path(folder) / name).write_bytes(b"x" * size)
+            with unittest.mock.patch.dict(os.environ, {"SystemDrive": folder}):
+                self.assertEqual(hs.system_files(), 70)
+                (Path(folder) / "hiberfil.sys").unlink()
+                self.assertEqual(hs.system_files(), 30)
+                (Path(folder) / "pagefile.sys").unlink()
+                self.assertEqual(hs.system_files(), 0)
+            with unittest.mock.patch.dict(os.environ, {"SystemDrive": str(Path(folder) / "gone")}):
+                self.assertEqual(hs.system_files(), 0)
 
 
 class Measuring(unittest.TestCase):

@@ -259,6 +259,26 @@ def test_a_byte_identical_copy_of_a_live_file_is_recreatable_and_a_one_byte_vari
     assert key(off) not in planned(doc, "recreatable")
 
 
+@pytest.mark.parametrize("line, held", [("- Trial over, keep `trial`.", True), ("- Undo: `python _CLAUDE_OUTPUT/trial/undo.py`.", True),
+                                        ("- Keep `trial-two`.", False)])
+def test_a_folder_named_in_live_state_loses_no_single_file_either(tree, line, held):
+    """A session keeps such a folder to undo or repeat something with it. The live file its copy equals today can change
+    tomorrow, so the copy is part of what is kept (a real plan wanted 62 files out of a kept trial, 2026-12-29)."""
+    write(tree / "Data/live.dll", blob("live"))
+    copy = write(tree / "_CLAUDE_OUTPUT/trial/live.dll", blob("live"))
+    write(tree / "_CLAUDE_OUTPUT/trial/a/x.bin", blob("twin"))
+    write(tree / "_CLAUDE_OUTPUT/other/x.bin", blob("twin"))
+    cfg = cfg_for(tree)
+    before = hk.plan(cfg)
+    assert key(copy) in planned(before, "recreatable")
+    (tree / "CLAUDE.md").write_text("## Live state\n\n{}\n".format(line), encoding="utf-8")
+    trial = key(tree / "_CLAUDE_OUTPUT/trial") + os.sep
+    assert any(p.startswith(trial) for p in planned(hk.plan(cfg))) is not held
+    # Named after the plan was made: the look right before acting sees it.
+    action = next(a for a in before["actions"] if key(a["path"]) == key(copy))
+    assert ("Live state" in hk.check(action, cfg, hk.Guard(cfg), time.time())) is held
+
+
 def test_a_snapshot_of_a_live_database_is_not_recreatable_but_still_deduplicated(tree):
     """A live DB equals its snapshot only until the next write; after that the snapshot is the only record."""
     write(tree / "Data" / "SKSE" / "mem.db", blob("memory"))

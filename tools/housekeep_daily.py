@@ -611,6 +611,9 @@ def build_settings(cfg) -> dict:
     for name, least in (("keep_newest", 1), ("idle_hours", 1)):
         if isinstance(out[name], bool) or not isinstance(out[name], (int, float)) or not out[name] >= least:
             raise ValueError("builds.{} must be a number of at least {}".format(name, least))
+    low = out["low_space_idle_hours"]
+    if isinstance(low, bool) or not isinstance(low, (int, float)) or not 1 <= low <= out["idle_hours"]:
+        raise ValueError("builds.low_space_idle_hours must be a number from 1 to idle_hours")
     out["roots"] = [str(housekeep._abs(cfg, p)) for p in out["roots"]]
     for root in out["roots"]:
         real = Path(os.path.realpath(root))
@@ -639,6 +642,11 @@ def clean_builds(cfg, dry=False) -> str:
     settings = dict(build_settings(cfg), mode=build_mode(cfg))
     if settings["mode"] == "off" or not settings["roots"]:
         return ""
+    # At this pace of builds a drive fills up in days: with no more free than Windows' own page or hibernation file takes,
+    # an old build goes sooner (user, 2026-12-29).
+    reserve = housekeep_space.system_files()
+    if any(os.path.isdir(root) and shutil.disk_usage(root).free <= reserve for root in settings["roots"]):
+        settings["idle_hours"] = settings["low_space_idle_hours"]
     low_priority()
     guard, tokens = housekeep.Guard(cfg), housekeep.live_state_tokens(cfg)
     roots = sorted((Path(os.path.realpath(root)) for root in settings["roots"]), key=lambda root: len(root.parts))

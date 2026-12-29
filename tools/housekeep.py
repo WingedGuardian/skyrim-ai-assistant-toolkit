@@ -690,6 +690,19 @@ KEY_FILES = (".env", ".env.*", "*.pem", "*.pfx", "*.key", "id_rsa*", "id_ed25519
              "openrouter.yaml", "providers.yaml", "auth.yaml")
 
 
+def named_in_live_state(task: Path, tokens: set) -> bool:
+    """A Live state token names this task folder, or something in it."""
+    name = task.name.lower()
+    path = str(task).replace("\\", "/").lower()
+    parent = task.parent.name.lower()
+    # A path token also holds the task it starts with or names as <parent>/<task>/ (an absolute path under the task
+    # names it that way too).
+    return any(t == name or path.endswith("/" + t) or t.endswith("/" + name)
+               or (len(t) > 8 and t in path and not isinstance(t, _SpanWord))
+               or ("/" in t and (t.startswith(name + "/") or "/{}/{}/".format(parent, name) in "/" + t + "/"))
+               for t in tokens)
+
+
 def is_done(task: Path, idle_days: float, tokens: set, cwds: list, guard) -> str:
     """'' when `task` is finished work; otherwise why it is still in use or must stay. idle_days is measured by the
     caller. Written-recently is the weakest signal (a read leaves no mtime), so every other gate is independent."""
@@ -697,15 +710,7 @@ def is_done(task: Path, idle_days: float, tokens: set, cwds: list, guard) -> str
         return "pinned (.housekeep-keep)"
     if cwds is None:
         return "the rb ledger could not be read, so a running job may work here"
-    name = task.name.lower()
-    path = str(task).replace("\\", "/").lower()
-    parent = task.parent.name.lower()
-    # A path token also holds the task it starts with or names as <parent>/<task>/ (an absolute path under the task
-    # names it that way too).
-    if any(t == name or path.endswith("/" + t) or t.endswith("/" + name)
-           or (len(t) > 8 and t in path and not isinstance(t, _SpanWord))
-           or ("/" in t and (t.startswith(name + "/") or "/{}/{}/".format(parent, name) in "/" + t + "/"))
-           for t in tokens):
+    if named_in_live_state(task, tokens):
         return "named in the Live state block"
     k = _key(task)
     if any(c == k or c.startswith(k + os.sep) for c in cwds):
@@ -1417,8 +1422,10 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
             by_size.setdefault(size, []).append((f, task, digest))
 
     planning_phase("file candidates and content proofs")
+    tokens = live_state_tokens(cfg) if tasks else set()
     for task, state in tasks:
         planning_checkpoint()
+        named = named_in_live_state(task, tokens)
         if state == "active" and not cfg["staging_roots"] and os.name == "nt" and daily_planning.get() is not None:
             # Nothing in it is a candidate, and the walk that found it active also added up its size.
             count("kept: task folder active (written within active_hours)", _daily_task_facts(task)["bytes"])
@@ -1441,6 +1448,9 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
             # leaves no mtime, so "not written lately" never meant "done". Done = the whole task idle, or closed.
             if state == "active":
                 count("kept: task folder active (written within active_hours)", size)
+                continue
+            if named:                           # kept whole: the live file a copy equals today can change tomorrow
+                count("kept: task folder named in the Live state block", size)
                 continue
             why = guard.why_protected(f)
             if why:
@@ -2112,6 +2122,8 @@ def check(action, cfg, guard: Guard, now: float, memo: _Memo | None = None) -> s
     if action["class"] in ("derived", "recreatable", "build", "link"):
         if memo.task_newest(action["task"]) > now - cfg["active_hours"] * 3600:
             return "task folder written to since the plan (active)"
+        if named_in_live_state(Path(action["task"]), live_state_tokens(cfg)):
+            return "task folder named in the Live state block"
     if action["class"] == "recreatable":
         live = Path(action["live"])
         if os.name == "nt" and (":" in live.name or live.name != live.name.rstrip(" .")):

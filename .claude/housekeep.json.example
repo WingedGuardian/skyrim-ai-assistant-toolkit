@@ -46,6 +46,7 @@
     "roots": [],
     "keep_newest": 2,
     "idle_hours": 48,
+    "low_space_idle_hours": 6,
     "installed": []
   },
   "watched": [],

@@ -15,7 +15,8 @@ Everything else stays: sources, programs, DLLs, libraries, symbols, logs, the CM
 installed, because another build or project may use those without anything here showing it.
 
 WHICH BUILD keeps all of it, whatever else is true:
-- one written to within `idle_hours`, or whose files listed above were read within them, where the system records reads;
+- one written to within `idle_hours`, or whose files listed above were read within them, where the system records reads. The
+  caller sets it to `low_space_idle_hours` while the drive is nearly full (housekeep_daily.py);
 - one that is pinned (.housekeep-keep in it or in its package folder, or above either up to the configured root), or that
   the caller's rules protect;
 - one that another build's CMake or Ninja files name, or whose program or DLL is installed;
@@ -37,7 +38,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-DEFAULTS = {"mode": "report", "roots": [], "keep_newest": 2, "idle_hours": 48, "installed": []}
+DEFAULTS = {"mode": "report", "roots": [], "keep_newest": 2, "idle_hours": 48, "low_space_idle_hours": 6, "installed": []}
 PIN = ".housekeep-keep"
 OBJECTS = {".obj", ".o", ".pch", ".gch", ".ifc", ".ilk", ".iobj", ".ipdb", ".tlog", ".idb"}
 NEVER = {".ess", ".skse", ".esp", ".esm", ".esl", ".bsa", ".ba2"}
