@@ -9,9 +9,10 @@
 # engine would cost every prompt what a guarded Bash call costs (MEASURED on a Windows install: 3.1 s mean
 # over 10 calls).
 #
-# Hot path = bash BUILTINS ONLY (a fork costs 10-70 ms on Git Bash; see .claude/hooks/protect-bash.sh). Once a
-# session's charter exists and it has no ledger, there is nothing to record or print, so it returns without
-# starting Python. The interpreter is setup.sh's, read as data from skyrim-paths.env (never sourced).
+# Python runs on every prompt: until the session has set its ledger's mission the core asks for it, and after that it
+# lists the open rows (#96: an early exit for sessions without a ledger meant that none ever started one). MEASURED on
+# a Windows install: 134 ms, 32 ms without Python. The interpreter is setup.sh's, read as data from skyrim-paths.env
+# (never sourced).
 
 # The read builtin reads a pipe a byte per syscall, but still beats a `cat` fork on Git Bash for any payload up to
 # 50 KB (MEASURED on a Windows install, 8 runs each: 300 B 192 vs 304 ms, 50 KB 266 vs 285 ms, bash start ~195 ms).
@@ -27,8 +28,6 @@ ROOT=""
 CDPATH= cd -- "$TOOLS_DIR/.." >/dev/null 2>&1 && ROOT="$PWD"
 CDPATH= cd -- "$_CWD" >/dev/null 2>&1
 [ -n "$ROOT" ] || exit 0
-
-[ -f "$ROOT/.agent-sessions/$SID.md" ] && [ ! -e "$ROOT/.agent-sessions/$SID.ledger.jsonl" ] && exit 0
 
 PY=""
 for _PATHS in "$ROOT/.claude/skyrim-paths.env" "$ROOT/skyrim-paths.env"; do     # the 3.x location first, so the root file wins

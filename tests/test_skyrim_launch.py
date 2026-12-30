@@ -2,6 +2,7 @@
 a fake queue -- never a real game."""
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -23,9 +24,18 @@ def sl(monkeypatch):
 class FakeQueue:
     """The vr-headless queue helpers, recording the order they were called in."""
 
-    def __init__(self, restored=True):
+    def __init__(self, restored=True, parent=None):
         self.calls = []
         self.restored = restored
+        self.parent = parent                # the pid of a live parent process that holds the turn, if one does
+
+    PARENT_TURN = False
+
+    def parent_still_holds(self, owner):
+        return self.parent
+
+    def leave_parent_turn(self, owner):
+        self.calls.append("leave")
 
     def refuse_foreign_claims(self, owner):
         self.calls.append("foreign")
@@ -36,7 +46,7 @@ class FakeQueue:
 
     def claim_live_test(self, owner):
         self.calls.append("claim")
-        return owner
+        return None if self.PARENT_TURN else owner     # under a parent's turn nothing is claimed for this run
 
     def touch_claim(self, owner):
         pass
@@ -60,7 +70,7 @@ def game(tmp_path, *names):
     return tmp_path
 
 
-def wire(sl, monkeypatch, root, queue, games, restored=True, running=()):
+def wire(sl, monkeypatch, root, queue, games, restored=True, running=(), listed=True):
     """games: the list of (pid, start) lists find_game returns in turn (None = nothing found)."""
     monkeypatch.setattr(sl, "game_dir", lambda: root)
     monkeypatch.setattr(sl, "refuse_running_game",
@@ -73,6 +83,7 @@ def wire(sl, monkeypatch, root, queue, games, restored=True, running=()):
     monkeypatch.setattr(sl, "wait_for_exit", lambda pid, start, touch, **kw: (waited.append(pid),
                                                                               queue.calls.append(("exit", pid))))
     monkeypatch.setattr(sl, "test_files_restored", lambda owner: restored)
+    monkeypatch.setattr(sl, "turn_lists_files", lambda owner: listed)
     started = []
 
     def popen(argv, **kw):
@@ -81,9 +92,9 @@ def wire(sl, monkeypatch, root, queue, games, restored=True, running=()):
     return started, popen
 
 
-def call(sl, queue, popen, hold=False, vanilla=False, files=(), game_files=(), queued=True):
+def call(sl, queue, popen, hold=False, vanilla=False, files=(), game_files=(), queued=True, parent_turn=False):
     return sl.run("tester", list(files), list(game_files), None, "test", 5, hold, vanilla, vr=queue, popen=popen,
-                  sleep=lambda s: None, now=lambda: 1000.0, queue=queued)
+                  sleep=lambda s: None, now=lambda: 1000.0, queue=queued, parent_turn=parent_turn)
 
 
 def test_a_vr_install_is_sent_to_vr_headless(sl, tmp_path, monkeypatch):
@@ -148,7 +159,11 @@ def test_an_unfinished_restore_keeps_the_turn(sl, tmp_path, monkeypatch, capsys)
     _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")], restored=False)
     assert call(sl, queue, popen, files=["C:/x/a.ini"]) == 3
     assert "release" not in queue.calls and "release-live" not in queue.calls
-    assert "KEPT" in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "KEPT" in captured.err
+    # The same key vr-headless.py prints: a runner that starts either launcher looks for one thing.
+    line = json.loads(captured.out.strip().splitlines()[-1])["restoration_unfinished"]
+    assert line["owner"] == "tester" and "do not release" in line["next"] and "restore --owner tester" in line["next"]
 
 
 def test_hold_stops_at_the_turn_without_starting(sl, tmp_path, monkeypatch, capsys):
@@ -182,6 +197,71 @@ def test_the_reconfirmed_run_takes_over_the_held_turn_without_a_second_one(sl, t
     assert queue.calls[:2] == ["claim", "seal"] and queue.calls[-3:] == ["restore", "release", "release-live"]
 
 
+def test_a_turn_held_by_a_live_parent_process_is_left_to_it(sl, tmp_path, monkeypatch, capsys):
+    """Issue #95: a runner that took the turn itself and starts this launcher as its child restores and releases
+    afterwards; the launcher reports what the game did, not a cleanup that is not its own."""
+    queue = FakeQueue(parent=4242)
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")], restored=False)     # the parent has not restored yet
+    monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: True)
+    assert call(sl, queue, popen, queued=False, parent_turn=True) == 0
+    assert not {"restore", "release", "release-live"} & set(queue.calls) and queue.calls[-1] == "leave"
+    captured = capsys.readouterr()
+    assert "KEPT" not in captured.err and "WARNING" not in captured.err
+    left = json.loads(captured.out.strip().splitlines()[-1])["turn_left_to_parent"]
+    assert (left["owner"], left["pid"]) == ("tester", 4242)
+
+
+def test_a_game_still_running_keeps_the_turn_even_under_a_parents_turn(sl, tmp_path, monkeypatch, capsys):
+    queue = FakeQueue(parent=4242)
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")])
+    monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: True)
+    monkeypatch.setattr(sl, "game_still_running", lambda: True)
+    assert call(sl, queue, popen, queued=False, parent_turn=True) == 3
+    captured = capsys.readouterr()
+    assert "KEPT" in captured.err and "leave" in queue.calls
+    line = json.loads(captured.out.strip().splitlines()[-1])["restoration_unfinished"]
+    assert line["owner"] == "tester" and "every game has closed" in line["next"] and "do not release" in line["next"]
+    assert "restore --owner tester" in line["next"]
+
+
+def test_a_kept_turn_that_listed_no_files_is_not_told_to_restore(sl, tmp_path, monkeypatch, capsys):
+    """`restore` refuses a turn with no backed-up files, so a runner told to restore first could never release."""
+    queue = FakeQueue(parent=4242)
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")], listed=False)
+    monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: True)
+    monkeypatch.setattr(sl, "game_still_running", lambda: True)
+    assert call(sl, queue, popen, queued=False, parent_turn=True) == 3
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])["restoration_unfinished"]
+    assert "restore" not in line["next"] and "release SLOT --owner tester" in line["next"]
+    assert "every game has closed" in line["next"]
+
+
+def test_a_parents_turn_is_not_left_to_it_unless_the_parent_asked(sl, tmp_path, monkeypatch):
+    queue = FakeQueue(parent=4242)
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")])
+    monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: True)
+    assert call(sl, queue, popen, queued=False) == 0
+    assert queue.calls[-3:] == ["restore", "release", "release-live"] and "leave" not in queue.calls
+
+
+def test_a_run_whose_parent_is_gone_restores_and_releases_itself(sl, tmp_path, monkeypatch):
+    queue = FakeQueue(parent=None)
+    root = game(tmp_path, "SkyrimSE.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")])
+    monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: True)
+    assert call(sl, queue, popen, queued=False, parent_turn=True) == 0
+    assert queue.calls[-4:] == ["restore", "release", "release-live", "leave"]   # protected until it has restored
+
+
+def test_parent_turn_does_not_go_with_queue(sl, capsys):
+    assert sl.main(["run", "--owner", "tester", "--queue", "--parent-turn"]) == 2
+    assert "--parent-turn" in capsys.readouterr().err
+
+
 def test_a_run_without_queue_and_without_a_held_turn_refuses(sl, tmp_path, monkeypatch):
     queue = FakeQueue()
     root = game(tmp_path, "SkyrimSE.exe")
@@ -190,6 +270,22 @@ def test_a_run_without_queue_and_without_a_held_turn_refuses(sl, tmp_path, monke
     with pytest.raises(sl.Refused, match="no queued turn"):
         call(sl, queue, popen, queued=False)
     assert started == [] and queue.calls == []
+
+
+def test_a_turn_held_in_the_older_ledger_starts_no_game(sl, tmp_path, monkeypatch):
+    """A turn taken with --hold before the update. Reconfirmed without --queue it would start a game that the other
+    toolkits on this PC do not see."""
+    import shared_claims as sc
+    monkeypatch.delenv("SHARED_CLAIMS_LEDGER", raising=False)
+    monkeypatch.setattr(sc, "CONF", tmp_path / "no.conf")
+    monkeypatch.setattr(sc, "OWN_LEDGER", tmp_path / "own" / "shared-claims.json")
+    sc.enqueue("tester", "test", os.getpid(), "current", files=[], path=str(sc.OWN_LEDGER))
+    assert sc.take_turn("tester", path=str(sc.OWN_LEDGER), games=lambda: [])["turn"]
+    started, popen = wire(sl, monkeypatch, game(tmp_path, "SkyrimSE.exe"), FakeQueue(), [(77, "s")])
+    vr = sl._vr()
+    with pytest.raises(vr.Refused, match="other toolkits do not see"):
+        call(sl, vr, popen, queued=False)
+    assert started == [] and all(sc.Ledger(sc.OWN_LEDGER).value[slot] == "tester" for slot in sc.SLOTS)
 
 
 def test_a_game_that_never_appears_restores_releases_and_says_so(sl, tmp_path, monkeypatch):
@@ -337,3 +433,17 @@ def test_devbench_own_reads_the_game_folder_not_the_toolkit_folder(tmp_path, mon
     monkeypatch.setenv("SKYRIM_GAME_ROOT", str(game))
     monkeypatch.setattr(dbo, "ROOT", tmp_path / "toolkit")
     assert dbo._port() == 8920            # read from the game folder; the toolkit folder holds no exe
+
+
+def test_whether_a_turn_listed_files_is_read_from_the_ledger_and_a_failed_read_names_the_restore(sl, tmp_path,
+                                                                                                monkeypatch):
+    import shared_claims
+    monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "claims.json"))
+    monkeypatch.setenv("SHARED_CLAIMS_LOCK", str(tmp_path / "claims.lock"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))          # no machine pin decides this test
+    assert sl.turn_lists_files("tester") is False                               # no turn, so no listed files
+    monkeypatch.setattr(shared_claims, "test_files", lambda owner, path=None: {"folder": "x"})
+    assert sl.turn_lists_files("tester") is True
+    monkeypatch.setattr(shared_claims, "test_files",
+                        lambda owner, path=None: (_ for _ in ()).throw(shared_claims.Refused("two folders")))
+    assert sl.turn_lists_files("tester") is True                                # `restore` then says so itself

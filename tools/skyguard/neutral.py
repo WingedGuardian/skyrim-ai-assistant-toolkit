@@ -21,7 +21,7 @@ KINDS = ("shell", "write", "mcp", "other")
 SHELLS = ("bash", "powershell")
 OPS = ("add", "update", "delete", "move_from", "move_to", "write", "edit")
 FIELDS = frozenset(("v", "agent", "event", "kind", "shell", "command", "paths", "ops", "mcp_tool",
-                    "mcp_args", "cwd", "tool_name", "session_id"))
+                    "mcp_args", "cwd", "tool_name", "session_id", "execution_cwd_known"))
 BAD = ("GUARD INERT: the adapter's request was refused ({}), so the toolkit checked NOTHING. "
        "This is a refusal, not a decision.")
 BAD_DECISION = "GUARD INERT: the engine produced an unknown decision; refusing."
@@ -36,16 +36,23 @@ OWN_ENTRY_AGENTS = ("claude", "codex")
 # kind "other": no rule guards an arbitrary tool. Allowed (blocking every unknown tool would make an adapted agent
 # unusable), but coded and labelled so a reader can never take it for a verdict.
 UNJUDGED = "NOT JUDGED: this tool kind is not guarded; WARN AND ALLOW"
-# kind "mcp" to a server the MCP rules do not judge (only DevBench is): allowed as before, labelled the same way,
-# never status "evaluated", which an adapter would log as checked.
-UNJUDGED_MCP = "NOT JUDGED: only a DevBench MCP server is guarded; WARN AND ALLOW"
+# kind "mcp" to a tool the MCP rules do not judge (they judge DevBench and Outfit Studio servers and a few named tools
+# on any server): allowed as before, labelled the same way, never status "evaluated", which an adapter would log as
+# checked.
+UNJUDGED_MCP = "NOT JUDGED: no toolkit rule covers this MCP tool; WARN AND ALLOW"
 # The shell rules' own INERT texts name protect-bash.sh (Plan 5's rule modules are not edited here); the neutral
 # role keeps their CODE and replaces their wording.
 NO_COMMAND = ("GUARD INERT: the adapter sent a shell request with no command, so the toolkit checked nothing.\n"
               "Investigate the adapter's request before retrying.")
 NO_ROOT = ("GUARD INERT: the toolkit cannot tell which folder is the Skyrim install, so its delete rules checked "
            "nothing.\nRe-run setup.sh from your Skyrim folder.")
-REWORD = {"shell.NO_COMMAND_DENY": NO_COMMAND, "shell.NO_ROOT_DENY": NO_ROOT}
+# execution_cwd_known false (the adapter cannot tell which folder the command runs in): the engine's text is written
+# for Codex. Here it is one call refused, not a guard failure, so it does not start GUARD INERT.
+UNKNOWN_FOLDER = ("REFUSED: the folder this command runs in is not known here (text typed into a running task, or a "
+                  "working directory that differs from the session's), so a change it makes cannot be checked. "
+                  "Run it as a new command with absolute paths.")
+REWORD = {"shell.NO_COMMAND_DENY": NO_COMMAND, "shell.NO_ROOT_DENY": NO_ROOT,
+          "engine.INERT_EXECUTION_CWD": UNKNOWN_FOLDER}
 _BOM = chr(0xFEFF)
 
 
@@ -139,10 +146,18 @@ def parse(raw: str) -> Request:
         raise BadRequest("agent must not be claude or codex: those agents have their own entry")
     margs = _str(d, "mcp_args")
     mcp_args(margs)
+    # false: the adapter cannot tell which folder a shell command runs in (a running task's own shell, or a host that
+    # may or may not honour the tool's Cwd). The engine then refuses any change it cannot place.
+    cwd_known = d.get("execution_cwd_known", True)
+    if type(cwd_known) is not bool:
+        raise BadRequest("execution_cwd_known must be true or false")
+    if not cwd_known and kind != "shell":
+        raise BadRequest("execution_cwd_known is only for kind shell")
     return Request(agent=agent or "neutral", event="pre_tool", kind=kind, shell=shell,
                    command=_str(d, "command"), paths=tuple(paths), ops=tuple(ops),
                    mcp_tool=_str(d, "mcp_tool"), mcp_args=margs, cwd=_str(d, "cwd"),
-                   tool_name=_str(d, "tool_name") or "neutral", session_id=_str(d, "session_id"))
+                   tool_name=_str(d, "tool_name") or "neutral", session_id=_str(d, "session_id"),
+                   execution_cwd_known=cwd_known)
 
 
 def render(v: Verdict) -> str:

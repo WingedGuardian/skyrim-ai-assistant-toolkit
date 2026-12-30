@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Price a guard-rule change over this machine's REAL tool-call history: old engine vs new engine.
 
-    price.py --base <rev> [--new <dir>] --history ~/.claude/projects --out-dir <outside repo> [--only-rule ID]
+    price.py --base <rev> --root <game-root> [--root-win <windows-spelling>]
+             [--new <dir>] --history <history-dir> --out-dir <outside repo> [--only-rule ID]
 
 The base tree is exported from `<rev>:tools` (or --base-dir for an already-exported tree); the new
 tree is --new (a skyguard package directory; default: this checkout's tools/skyguard). Keep its matching
 `modding_harness` sibling and lock beside a detached package: each engine stages its own dependencies.
 Each engine runs in its own subprocess (engine_eval.py, PYTHONPATH = that tree), so two versions never share an
 interpreter. Items are deduplicated on (tool_name, command|file_path|mcp-input, cwd).
+The CLI uses the configured install root when --root is omitted. Both engines must recognize an
+install-relative control before any history is read. Control rows are excluded from the counts.
 
 A rule "newly fires" for an item when its id is in new.fired and not in old.fired. Counted per rule and per
 direction: newly-deny / newly-ask / newly-advise / no-longer-deny / no-longer-ask / no-longer-advise.
@@ -44,6 +47,7 @@ DIRECTIONS = ("newly-deny", "newly-ask", "newly-advise", "no-longer-deny", "no-l
               "newly-error")
 ERROR_RULE = "<engine-error>"
 OWNERSHIP = ".price-owned.json"
+HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def _sample_stamp(path: Path) -> dict:
@@ -131,12 +135,13 @@ def check_out_dir(out_dir: Path) -> Path:
 def export_base(rev: str, dest: Path) -> Path:
     """Export the guard and its own committed optional runtime, never the current checkout's core."""
     listed = subprocess.run(["git", "-C", str(REPO), "ls-tree", "--name-only", f"{rev}:tools", "--",
-                             "skyguard", "modding_harness", "modding-harness.lock.json"], capture_output=True)
+                             "skyguard", "modding_harness", "modding-harness.lock.json"], capture_output=True,
+                            creationflags=HIDDEN)
     names = listed.stdout.decode("utf-8").splitlines()
     if listed.returncode or "skyguard" not in names:
         raise SystemExit(f"cannot find skyguard in {rev}:tools")
     r = subprocess.run(["git", "-c", "core.autocrlf=false", "-C", str(REPO), "archive", "--format=tar", f"{rev}:tools", *names],
-                       capture_output=True)
+                       capture_output=True, creationflags=HIDDEN)
     if r.returncode != 0:
         raise SystemExit(f"git archive {rev}:tools failed: {r.stderr.decode(errors='replace')[:300]}")
     dest.mkdir(parents=True)
@@ -161,7 +166,7 @@ def run_engine(tree: Path, items_path: Path, out_path: Path, root: str, root_win
     env = dict(os.environ, PYTHONPATH=str(tree), PYTHONDONTWRITEBYTECODE="1")
     r = subprocess.run([sys.executable, str(HERE / "engine_eval.py"), "--items", str(items_path),
                         "--out", str(out_path), "--root", root, "--root-win", root_win],
-                       env=env, capture_output=True, text=True)
+                       env=env, capture_output=True, text=True, creationflags=HIDDEN)
     if r.returncode != 0:
         raise SystemExit(f"engine_eval failed for {tree}: {r.stderr[-600:]}")
     return [json.loads(x) for x in out_path.read_text(encoding="utf-8").splitlines() if x.strip()]
@@ -188,6 +193,37 @@ def _dedup(fired) -> list[tuple[str, str]]:
             seen.add(rid)
             out.append((rid, dec))
     return out
+
+
+def replay_roots(root, root_win):
+    if root is None:
+        sys.path.insert(0, str(REPO / "tools"))
+        import skyrim_paths
+
+        found, source = skyrim_paths.game_root(toolkit=REPO)
+        if source == "the toolkit folder" and not any((found / exe).is_file() for exe in ("SkyrimVR.exe", "SkyrimSE.exe")):
+            raise ValueError("no configured Skyrim install; pass --root with the install captured by the history")
+        root = found.as_posix()
+    native = root_win or (root.replace("/", "\\") if re.match(r"^[a-zA-Z]:[/\\]|^[\\/]{2}", root) else root)
+    for value in (root, native):
+        if not value.startswith("/") and not re.match(r"^[a-zA-Z]:[/\\]|^\\\\[^\\]+\\[^\\]+", value):
+            raise ValueError("--root and --root-win must be absolute install paths")
+    return root, native
+
+
+def check_root_control(base_tree, new_tree, root, root_win):
+    root_win = root_win.rstrip("/\\")
+    items = [{"tool_name": "Edit", "tool_input": {"file_path": f"{prefix}/.claude/settings.json"}}
+             for prefix in (root_win, root_win + "-pricing-control-sibling")]
+    with tempfile.TemporaryDirectory(prefix="guard-pricing-control-") as tmp:
+        scratch = Path(tmp)
+        controls = scratch / "controls.jsonl"
+        controls.write_text("".join(json.dumps(row) + "\n" for row in items), encoding="utf-8")
+        for label, tree in (("old", base_tree), ("new", new_tree)):
+            results = run_engine(tree, controls, scratch / f"{label}.jsonl", root, root_win)
+            fired = [{rule for rule, _ in row["fired"]} for row in results if row["decision"] != "error"]
+            if len(fired) != 2 or "W-SELF-GUARD" not in fired[0] or "W-SELF-GUARD" in fired[1]:
+                raise SystemExit(f"{label} engine failed the install-root control; history pricing was not run")
 
 
 def price(base_tree: Path, new_tree: Path, history: Path, out_dir: Path, only_rule: str | None = None,
@@ -264,13 +300,21 @@ def main(argv=None) -> int:
     ap.add_argument("--history", type=Path, default=Path.home() / ".claude" / "projects")
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--only-rule", default=None)
+    ap.add_argument("--root", help="absolute Skyrim install path in the recorded history")
+    ap.add_argument("--root-win", help="Windows spelling of that same install when different")
     a = ap.parse_args(argv)
     check_out_dir(a.out_dir)
+    try:
+        root, root_win = replay_roots(a.root, a.root_win)
+    except ValueError as exc:
+        ap.error(str(exc))
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
         base_tree = export_base(a.base, td / "base") if a.base else stage_tree(a.base_dir, td / "base")
         new_tree = stage_tree(a.new, td / "new")
-        s = price(base_tree, new_tree, a.history, a.out_dir, a.only_rule)
+        check_root_control(base_tree, new_tree, root, root_win)
+        s = price(base_tree, new_tree, a.history, a.out_dir, a.only_rule, root, root_win)
+    print("Install-root controls passed for both engines.")
     print(f"N={s['N']}  per tool: {s['N_per_tool']}  raw tool calls: {s['raw_tool_calls']}")
     print(f"errors old={s['errors']['old']} new={s['errors']['new']}")
     print(f"parse failures old={s['parse_failures']['old']} new={s['parse_failures']['new']}  reason_moved={s['reason_moved']}")

@@ -1,6 +1,8 @@
 """Read an agent's own session transcript and count its tool calls -- the OUTSIDE half of hook coverage.
 
     count_calls(agent, path) -> (surface, {tool_name: n})
+    read_calls(agent, path, since) -> Calls: the same, with the calls before SINCE counted apart
+    started_in(agent, path) -> the folder the session was started in
 
 A hook cannot see the calls it was never run for (a Windows surface that emits no PreToolUse at all, E24),
 so coverage compares what the transcript says ran with what the hook recorded. This module only reads the
@@ -22,8 +24,10 @@ Claude Code (MEASURED, tests/fixtures/claude/transcript-p.jsonl): every line car
 """
 from __future__ import annotations
 
+import datetime
 import json
 from pathlib import Path
+from typing import Dict, NamedTuple
 
 
 class Unmeasurable(Exception):
@@ -47,10 +51,40 @@ CODEX_NON_TOOL_ITEMS = ("UserMessage", "AgentMessage", "Reasoning", "ContextComp
 # all is a shape change, not a quiet session.
 CODEX_MIN_LINES_FOR_ITEMS = 10
 
+HEAD_LINES = 200        # started_in reads no further: a transcript can be hundreds of MB, and names the folder at once
+
 # ---- Claude transcript constants ---------------------------------------------------------------------
 CLAUDE_SURFACE_FIELD = "entrypoint"
 CLAUDE_ASSISTANT = "assistant"
 CLAUDE_TOOL_BLOCK = "tool_use"
+
+
+class Calls(NamedTuple):
+    surface: str
+    counts: Dict[str, int]
+    earlier: Dict[str, int]         # calls whose line is older than `since`
+
+
+def _before(line, since) -> bool:
+    """A transcript line was written before SINCE. One without a readable time is not: its calls count."""
+    try:
+        return datetime.datetime.fromisoformat(line["timestamp"].replace("Z", "+00:00")).timestamp() < since
+    except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def started_in(agent, path) -> str:
+    """The working folder on the transcript's first line that names one (Codex: `session_meta`), "" when none does."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for _, line in zip(range(HEAD_LINES), f):
+                d = json.loads(line) if line.strip() else {}
+                d = d.get("payload") if agent == "codex" and isinstance(d, dict) else d
+                if isinstance(d, dict) and isinstance(d.get("cwd"), str) and d["cwd"]:
+                    return d["cwd"]
+    except (OSError, ValueError):
+        pass
+    return ""
 
 
 def _lines(path):
@@ -74,7 +108,7 @@ def _lines(path):
     return out
 
 
-def _codex(path):
+def _codex(path, since):
     rows = _lines(path)
     meta = rows[0]
     pl = meta.get("payload")
@@ -84,7 +118,7 @@ def _codex(path):
     if not isinstance(orig, str) or not orig:
         raise Unmeasurable("session_meta has no {}".format(CODEX_SURFACE_FIELD))
     surface = CODEX_SURFACES.get(orig, "unclaimed:" + orig)
-    counts, recognised = {}, 0
+    counts, earlier, recognised = {}, {}, 0
     for d in rows[1:]:
         if d.get("type") != CODEX_ITEM_EVENT:
             continue
@@ -109,18 +143,19 @@ def _codex(path):
         else:
             raise Unmeasurable("unrecognised item type {!r}".format(t[:40]))
         recognised += 1
-        counts[name] = counts.get(name, 0) + 1
+        into = earlier if _before(d, since) else counts
+        into[name] = into.get(name, 0) + 1
     if len(rows) > CODEX_MIN_LINES_FOR_ITEMS and recognised == 0:
         # A rollout with real content and not one recognised item: the item event itself was renamed or
         # moved (an unmeasured surface). Reading that as zero calls would read as NOT EXERCISED.
         raise Unmeasurable("{} lines but no recognised {} item".format(len(rows), CODEX_ITEM_DONE))
-    return surface, counts
+    return Calls(surface, counts, earlier)
 
 
-def _claude(path):
+def _claude(path, since):
     rows = _lines(path)
     surface = None
-    counts, seen = {}, set()
+    counts, earlier, seen = {}, {}, set()
     for d in rows:
         e = d.get(CLAUDE_SURFACE_FIELD)
         if isinstance(e, str) and e and surface is None:
@@ -140,15 +175,20 @@ def _claude(path):
                 if isinstance(bid, str) and bid in seen:     # a streamed block can repeat across lines
                     continue
                 seen.add(bid)
-                counts[name] = counts.get(name, 0) + 1
+                into = earlier if _before(d, since) else counts
+                into[name] = into.get(name, 0) + 1
     if surface is None:
         raise Unmeasurable("no line carries {}".format(CLAUDE_SURFACE_FIELD))
-    return "claude:" + surface, counts
+    return Calls("claude:" + surface, counts, earlier)
 
 
 def count_calls(agent, path):
+    return read_calls(agent, path)[:2]
+
+
+def read_calls(agent, path, since=0.0) -> Calls:
     if agent == "codex":
-        return _codex(path)
+        return _codex(path, since)
     if agent == "claude":
-        return _claude(path)
+        return _claude(path, since)
     raise Unmeasurable("no transcript parser for agent {!r}".format(agent))

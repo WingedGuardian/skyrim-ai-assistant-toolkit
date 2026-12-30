@@ -22,6 +22,8 @@ PROTECTED = (ROOT, ROOT + "/Data", CONFIG, CONFIG + "/Saves")
 
 
 class Rules(Audit):
+    holding = False
+
     def __init__(self):
         self.ids = []
 

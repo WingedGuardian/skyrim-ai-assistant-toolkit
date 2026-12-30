@@ -56,7 +56,7 @@ A retry needs fresh approval, with one exception, a **safe retry**: rerun an app
 again if the cause or state is unclear or anything material changed.
 
 **Every launch goes through the shared launch queue** (`tools/shared_claims.py`), so two sessions, or a Skyrim and
-an X4 session on one machine, never start a game over each other: `bash tools/vr-headless.sh run --desktop <choice>
+an X4 session on one machine, never start a game over each other (one queue per PC, without any setup): `bash tools/vr-headless.sh run --desktop <choice>
 --owner <your session name> --queue [--approved-at <when the user approved>]` on Skyrim VR, `python
 tools/skyrim-launch.py run --owner <your session name> --queue [--test-file PATH]... [--game-file PATH]...` on SE/AE
 (it starts skse64_loader.exe, or SkyrimSE.exe with `--vanilla`; the game window opens on the user's desktop and may
@@ -73,8 +73,21 @@ never clear it; `python tools/shared_claims.py status` shows who holds it, and `
 reports `quiet-releasable`. With a machine pin (one ledger for the whole machine), `run` and `launch` refuse without a
 held turn. A user's own play session hands its turn to the game with `shared_claims.py bind-play --owner NAME --pid
 GAME_PID`, which frees as soon as that game closes.
+**Hold a slot only while you write shared files or run your own launch and its restoration, then release it at
+once** (user ruling 2026-12-20). The queue and slots serve agent-run launches, usually headless; the user's own
+headset session is not a queued run. Waiting for the user to start or finish playing is unbounded and never a reason
+to keep a slot: release it, or, when your staged files must stay in place for the user's session, mark your claim
+with `python tools/shared_claims.py await-user --owner NAME [--staged] [--note TEXT]`. A queued test on a private
+background desktop may then take the slot (never while a game runs). It runs on what you staged, its own backup (or,
+for vr-headless, its own journal) puts those files back afterwards, and your `check` names the launch and its queued
+backup, if any, so your restore can tell its changes from yours; your next claim of the slot returns that note once.
+Claim again for your restore; a new claim, or your own queued run, clears the mark. A holder with an unfinished
+restore is never taken over.
 **A test's own launcher must list the files it will change** (user ruling 2026-12-08): `shared_claims.enqueue(...,
-files=[absolute paths])`, or `files=[]` when it changes none or keeps its own journal (vr-headless does). The queue
+files=[absolute paths], honors_holds=True)`, or `files=[]` when it changes none or keeps its own journal (vr-headless
+does). `honors_holds=True` makes the queue check the install's declared launch holds for this run, as the toolkit's
+launchers do: without it a runner gets its turn under another session's do-not-launch file. A runner that sets such a
+hold itself creates the file new and stops if it already exists. The queue
 refuses a test without the list, backs the files up when it grants the turn, and keeps the turn's slots until
 `python tools/shared_claims.py restore --owner NAME` has run after the game closed: it puts the originals back and
 keeps other sessions' edits to the same files. Run `seal --owner NAME` just before starting the game, after staging.

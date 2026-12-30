@@ -36,6 +36,8 @@ def with_charter(text, project, session_id):
                  "open ledger yourself.".format(session_id))
         try:
             from modding_harness import ledger
+            if not ledger.load(ledger.path_for(project, session_id), project).mission:
+                extra += " " + ledger.REQUIRED
             extra += " " + ledger.commands(project, session_id)
         except Exception:                     # noqa: BLE001
             pass
@@ -109,6 +111,68 @@ def _hash_capped(path, size, budget):
     return h.hexdigest()
 
 
+def _mailbox_drift(project):
+    """"" or one banner: an agent-mailbox MCP entry in this install is not what tools/agent-mailbox.py writes now, or is
+    back after `remove`. Claude Code pre-approves the server by NAME (settings.local.json) and Codex auto-approves its
+    tools, so whatever program an entry names runs with those approvals; neither .mcp.json nor the Codex block's `args`
+    is in GUARD-FILES.sha256. Each host with an entry in THIS project's .mcp.json, .codex/config.toml,
+    .agents/mcp_config.json (Antigravity) or .opencode/opencode.json is checked, whoever wrote it. The JSON files are PARSED (a JSON escape such as `agent\u002dmailbox` names the same server; one that
+    does not parse starts no server in Claude Code either, unless it names the server: then it is "not checked"). config.toml is matched as text: any edit outside the trailing block is
+    already a guard-file difference. Not checked: Claude Code's ~/.claude.json (user and local scope; a local entry
+    for this project overrides .mcp.json) and Codex's ~/.codex/config.toml, which can also define a server of that
+    name. "missing" (no entry, or Claude Code's settings no longer enable and allow it) runs nothing
+    unprompted and says nothing."""
+    import json
+    root = Path(project)
+    mentions = []
+    for host, rel in (("claude", ".mcp.json"), ("antigravity", ".agents/mcp_config.json"),
+                      ("opencode", ".opencode/opencode.json")):
+        try:
+            raw = (root / rel).read_bytes()
+        except OSError:
+            continue
+        try:
+            servers = json.loads(raw.decode("utf-8-sig")).get("mcp" if host == "opencode" else "mcpServers")
+            if isinstance(servers, dict) and "agent-mailbox" in servers:
+                mentions.append(host)
+        except (ValueError, AttributeError, RecursionError):
+            # Strict JSON in Claude Code rejects most of what Python rejects, but Node reads invalid UTF-8 with
+            # replacement characters and may still load the entry, and Antigravity takes comments and trailing commas:
+            # if the server is named at all, check it (the check then reports it could not read the file).
+            if b"agent-mailbox" in raw or b"\\u" in raw:
+                mentions.append(host)
+    try:
+        if b"agent-mailbox" in (root / ".codex" / "config.toml").read_bytes():
+            mentions.append("codex")
+    except OSError:
+        pass
+    if not mentions:
+        return ""
+    tool_file = root / "tools" / "agent-mailbox.py"
+    if not tool_file.is_file():
+        return ""                                   # a missing guard file is the guard-drift banner's to name
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("skyguard_agent_mailbox", tool_file)
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        command, args = tool.server()               # its own resolved root and the hooks' interpreter, as setup wrote
+        state = tool.STATE
+        bad = []
+        for host in mentions:
+            st = tool.mcp_registration.check(tool.ROOT, host, tool.NAME, command, args, state)
+            if (state / ("REMOVED-" + host)).exists() and st != "missing":
+                bad.append(host + " back after remove")
+            elif st in ("outdated", "different"):
+                bad.append("%s %s" % (host, st))
+    except Exception as e:  # noqa: BLE001 -- reported, never swallowed
+        return "agent-mailbox entry not checked (%s): python tools/agent-mailbox.py status" % e.__class__.__name__
+    if not bad:
+        return ""
+    return ("agent-mailbox MCP entry is not what setup writes (%s); its program runs with tools approved. "
+            "python tools/agent-mailbox.py status" % ", ".join(bad))
+
+
 def _guard_drift(project):
     """R12: None when there is no manifest, else (release, differ, missing, unchecked). `differ` names only files
     that EXIST inside the project; `missing` is a count (a manifest line is untrusted text and names nothing that is
@@ -142,8 +206,9 @@ def _guard_drift(project):
             continue
         key = rel.replace(chr(92), "/")
         try:
-            if key in guard_hash.CONFIGURED:
-                # Fix round 1 (C1): a file setup.sh configures is hashed in its repo form, and the interpreter it was
+            if guard_hash.normalises(key):
+                # Fix round 1 (C1): a file setup.sh configures is hashed in its repo form (its slots, or the mailbox
+                # block it registered), and the interpreter it was
                 # given is compared across those files (guard_hash). Small files; the same caps apply.
                 got = None
                 fits = st.st_size <= FILE_CAP and budget["bytes"] + st.st_size <= TOTAL_CAP
@@ -295,6 +360,9 @@ def layer2_start(project, source="startup"):
             if unchecked:
                 banners.append(_clip("%d guard files were too large to check within the time limit (%s)."
                                      % (len(unchecked), _names(unchecked))))
+        mail = _mailbox_drift(root)
+        if mail:
+            banners.append(_clip(mail))
         if st.rejected:
             banners.append("STATE-REJECTED: the guard state file was unreadable or altered; treated as guards on.")
         return banners

@@ -1,5 +1,5 @@
 """shared_claims launch queue, vr-headless --queue helpers and the devbench_own guard (fake processes, temp ledger)."""
-import json, os, sys, importlib.util
+import json, os, sys, time, importlib.util
 from pathlib import Path
 import pytest
 REPO = Path(__file__).resolve().parent.parent
@@ -531,6 +531,7 @@ def test_game_files_are_reset_after_the_run_and_their_live_copy_kept(L, tmp_path
     assert turn["game_files"] == [str(settings.resolve())] and turn["context"]
     vrh.seal_test_files("g")
     settings.write_bytes(b"model: rewritten by the game\n")
+    capsys.readouterr()                                    # what the queue said before the run
     vrh.restore_test_files("g")
     assert settings.read_bytes() == b"model: a\n"
     err = capsys.readouterr().err
@@ -642,6 +643,553 @@ def test_a_turn_held_by_a_running_process_is_not_taken_over(L, tmp_path):
     led.save(sc.now_utc())
     with pytest.raises(sc.Refused, match="held by the running process"):
         sc.rebind_turn("t", ME, alive=live)
+
+
+# --- a parent process owns the turn and runs the launcher as its child (issue #95) -------------------------------
+
+def _parent_turn(L, tmp_path, pid=None, start=None, files=True):
+    """This test process takes a queued turn for owner "t" with one declared file, changes it and seals. With `pid`,
+    the turn is then recorded as held by that process instead. `files=False`: a turn that lists no files, as most
+    VR runs take, so nothing but the slots themselves stands between a wrong cleanup and a freed turn."""
+    config = tmp_path / "c.yaml"
+    config.write_bytes(b"a: 1\n")
+    sc.enqueue("t", "test", ME, "background", files=[str(config)] if files else [])
+    sc.take_turn("t", games=none)
+    if files:
+        config.write_bytes(b"a: TEST\n")
+        sc.seal("t")
+    if pid is not None:
+        led = sc.Ledger(L)
+        for slot in sc.SLOTS:
+            led.details(slot).update(pid=pid, pid_start=start)
+        led.save(sc.now_utc())
+    return config
+
+
+def _sleeper():
+    import subprocess
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    return proc
+
+
+def _held_by(L):
+    led = sc.Ledger(L)
+    return {slot: (led.value.get(slot), (led.details(slot) or {}).get("pid")) for slot in sc.SLOTS}
+
+
+CHILD = r"""
+import contextlib, importlib.util, io, json, sys
+sys.path.insert(0, sys.argv[1])
+spec = importlib.util.spec_from_file_location("vrh_child", sys.argv[1] + "/vr-headless.py")
+vrh = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(vrh)
+import shared_claims
+shared_claims.running_games = lambda: []      # no game runs in this test: a refusal below is about the turn's holder
+vrh.PARENT_TURN = "--parent-turn" in sys.argv
+out, err = io.StringIO(), io.StringIO()
+result = {}
+with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+    try:
+        result["claimed"] = vrh.claim_live_test("t")
+    except vrh.Refused as error:
+        result["refused"] = str(error)
+    result["finished"] = vrh.finish_turn("t")
+result.update(out=out.getvalue(), err=err.getvalue())
+print(json.dumps(result))
+"""
+
+
+def _launcher_child(*flags):
+    import subprocess
+    done = subprocess.run([sys.executable, "-B", "-c", CHILD, str(TOOLS)] + list(flags), capture_output=True,
+                          text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_a_live_ancestor_that_holds_the_turn_is_named_as_its_parent(L, tmp_path):
+    import subprocess
+    _parent_turn(L, tmp_path)
+    code = "import sys; sys.path.insert(0, sys.argv[1]); import shared_claims as sc; print(sc.turn_parent('t'))"
+    done = subprocess.run([sys.executable, "-B", "-c", code, str(TOOLS)], capture_output=True, text=True, timeout=60)
+    assert done.stdout.strip() == str(ME), done
+
+
+def test_a_process_is_not_its_own_turns_parent(L, tmp_path):
+    _parent_turn(L, tmp_path)
+    assert sc.turn_parent("t") is None
+
+
+def test_a_live_holder_that_is_not_an_ancestor_is_not_a_parent(L, tmp_path):
+    other = _sleeper()
+    try:
+        _parent_turn(L, tmp_path, pid=other.pid, start=sc.process_start(other.pid))
+        assert sc.turn_parent("t") is None
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_holder_that_has_exited_is_not_a_parent(L, tmp_path):
+    _parent_turn(L, tmp_path, pid=ME + 100000, start="gone")
+    dead = lambda pid, start: False
+    assert sc.turn_parent("t", alive=dead, ancestors=lambda pid: [ME + 100000]) is None
+
+
+def test_an_owner_with_no_turn_has_no_parent(L):
+    assert sc.turn_parent("nobody") is None
+
+
+def test_a_reused_pid_in_the_parent_chain_is_not_an_ancestor():
+    """Windows keeps a process's parent pid after that parent exits, and the number can be given to a new process:
+    a 'parent' that started after its child never started it."""
+    starts = {10: 300.0, 20: 200.0, 30: 250.0, 40: 100.0}
+    parents = {10: 20, 20: 30, 30: 40}                  # 30 started after 20: the pid was reused
+    assert sc.ancestor_pids(10, parents=parents, started=starts.get) == [20]
+    starts[30] = 150.0
+    assert sc.ancestor_pids(10, parents=parents, started=starts.get) == [20, 30, 40]
+
+
+def test_a_parent_chain_that_loops_or_cannot_be_read_ends(L):
+    assert sc.ancestor_pids(10, parents={10: 20, 20: 10}, started={10: 2.0, 20: 1.0}.get) == [20]
+    assert sc.ancestor_pids(10, parents={}, started=lambda pid: 1.0) == []
+    assert sc.ancestor_pids(10, parents={10: 20}, started=lambda pid: None) == []
+
+
+def test_this_process_has_a_real_parent_chain():
+    chain = sc.ancestor_pids()
+    assert chain and chain[0] == os.getppid() and ME not in chain
+
+
+def test_the_launcher_under_a_parents_turn_leaves_the_files_and_the_slots_to_the_parent(L, tmp_path):
+    """Issue #95: the parent restores its declared files and releases its slots after the child has exited. The child
+    must not report a cleanup failure for work that is not its own."""
+    config = _parent_turn(L, tmp_path)
+    child = _launcher_child("--parent-turn")
+    assert "refused" not in child, child                 # it runs under the parent's turn; nothing is taken over
+    assert child["claimed"] is None
+    assert child["finished"] is True
+    assert "WARNING" not in child["err"], child["err"]
+    assert str(ME) in child["out"] and "left to" in child["out"]
+    assert _held_by(L) == {slot: ("t", ME) for slot in sc.SLOTS}             # still the parent's turn
+    assert all("child_run" not in sc.Ledger(L).details(slot) for slot in sc.SLOTS)     # the run has left the turn
+    assert config.read_bytes() == b"a: TEST\n"                                # not restored by the child
+    sc.restore("t", games=none)                                               # the parent finishes its own turn
+    assert config.read_bytes() == b"a: 1\n"
+    for slot in sc.SLOTS:
+        sc.release(slot, "t")
+    assert _held_by(L) == {slot: (None, None) for slot in sc.SLOTS}
+
+
+def test_the_launcher_does_not_run_under_a_turn_held_by_an_unrelated_running_process(L, tmp_path):
+    """Unchanged: a second run for a turn another live process holds is refused, and nothing is released early."""
+    other = _sleeper()
+    try:
+        config = _parent_turn(L, tmp_path, pid=other.pid, start=sc.process_start(other.pid))
+        child = _launcher_child()
+        assert "held by the running process" in child["refused"] and "--parent-turn" not in child["refused"]
+        assert child["finished"] is False
+        assert "still running (process {})".format(other.pid) in child["err"]
+        assert _held_by(L) == {slot: ("t", other.pid) for slot in sc.SLOTS}
+        assert config.read_bytes() == b"a: TEST\n"
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_without_being_asked_the_launcher_does_not_run_under_its_parents_turn(L, tmp_path):
+    """The hand-over is the parent's to ask for (`--parent-turn`): a turn recorded under a long-lived host process
+    must not let every later run from that host through, with nobody left to restore."""
+    config = _parent_turn(L, tmp_path)
+    child = _launcher_child()
+    assert "held by the running process {}".format(ME) in child["refused"]
+    assert "--parent-turn" in child["refused"]                                # the refusal names the way to ask
+    assert child["finished"] is False and "still running (process {})".format(ME) in child["err"]
+    assert config.read_bytes() == b"a: TEST\n" and _held_by(L) == {slot: ("t", ME) for slot in sc.SLOTS}
+
+
+def test_parent_turn_is_refused_when_no_parent_of_the_run_holds_the_turn(L, tmp_path):
+    other = _sleeper()
+    try:
+        _parent_turn(L, tmp_path, pid=other.pid, start=sc.process_start(other.pid))
+        child = _launcher_child("--parent-turn")
+        assert "no running process that started this run holds" in child["refused"]
+        assert _held_by(L) == {slot: ("t", other.pid) for slot in sc.SLOTS}
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_parents_turn_carries_one_run_at_a_time(L, tmp_path):
+    """Two children of one parent must not both prepare and launch: the first run is recorded on the turn."""
+    first = _sleeper()
+    try:
+        config = _parent_turn(L, tmp_path)
+        assert sorted(sc.join_parent_turn("t", first.pid, ME)) == sorted(sc.SLOTS)
+        child = _launcher_child("--parent-turn")
+        assert "already has a run in progress (process {})".format(first.pid) in child["refused"]
+        assert "t's turn stays held" in child["refused"]
+        # A run that never joined the turn has no part in its cleanup: nothing restored or freed, and no warning
+        # about a restore that was never this run's to make.
+        assert child["finished"] is True and "WARNING" not in child["err"], child
+        assert config.read_bytes() == b"a: TEST\n" and _held_by(L) == {slot: ("t", ME) for slot in sc.SLOTS}
+        assert all(sc.Ledger(L).details(slot)["child_run"]["pid"] == first.pid for slot in sc.SLOTS)
+    finally:
+        first.kill()
+        first.wait()
+    assert "refused" not in _launcher_child("--parent-turn")                  # the first run ended: the next may join
+    assert config.read_bytes() == b"a: TEST\n" and _held_by(L) == {slot: ("t", ME) for slot in sc.SLOTS}
+
+
+def test_the_next_session_in_the_queue_gets_its_turn_only_once_the_parent_has_released(L, tmp_path):
+    """Issue #95, seen in a real run on 2026-12-27: the turn listed no files, the child freed the slots as the game closed,
+    and a waiting session took them while the parent still had its staged plugin installed."""
+    _parent_turn(L, tmp_path, files=False)
+    sc.enqueue("next", "another test", ME, "background", files=[])
+    child = _launcher_child("--parent-turn")
+    assert "refused" not in child and child["finished"] is True, child
+    assert not sc.take_turn("next", games=none).get("turn"), "the parent has not finished cleaning up"
+    for slot in sc.SLOTS:
+        sc.release(slot, "t")
+    assert sc.take_turn("next", games=none).get("turn")
+
+
+def test_a_run_after_hold_puts_the_staged_files_back_before_it_frees_the_slots(L, tmp_path):
+    """`--queue --hold`, then the runner stages, then `run`: no live process holds that turn, so the run itself must
+    restore what was listed. The next session in the queue may never start among the staged files (issue #95)."""
+    config = _parent_turn(L, tmp_path, pid=ME + 100000, start="gone")      # the --hold process has exited
+    sc.enqueue("next", "another test", ME, "background", files=[])
+    assert not sc.take_turn("next", games=none).get("turn")
+    child = _launcher_child()
+    assert child.get("finished") is True, child
+    assert config.read_bytes() == b"a: 1\n"
+    assert sc.take_turn("next", games=none).get("turn")
+
+
+def test_a_refused_run_never_releases_the_turn_of_the_running_process_that_holds_it(L, tmp_path):
+    """A turn with no listed files has nothing to restore, so only the release itself protects it: the cleanup of a
+    run that was refused must leave the holder's slots alone (4.6.0 released them)."""
+    _parent_turn(L, tmp_path, files=False)
+    child = _launcher_child()                                                 # the parent did not ask
+    assert "held by the running process {}".format(ME) in child["refused"]
+    assert _held_by(L) == {slot: ("t", ME) for slot in sc.SLOTS}
+
+
+def test_a_refused_parent_turn_run_never_releases_an_unrelated_holders_turn(L, tmp_path):
+    other = _sleeper()
+    try:
+        _parent_turn(L, tmp_path, pid=other.pid, start=sc.process_start(other.pid), files=False)
+        child = _launcher_child("--parent-turn")
+        assert "no running process that started this run holds" in child["refused"]
+        assert _held_by(L) == {slot: ("t", other.pid) for slot in sc.SLOTS}
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_a_second_run_never_releases_the_turn_of_a_run_whose_parent_has_died(L, tmp_path):
+    """The parent is gone and its child run is still going: a second run must neither join, nor take the turn over,
+    nor free it."""
+    first = _sleeper()
+    try:
+        _parent_turn(L, tmp_path, files=False)
+        sc.join_parent_turn("t", first.pid, ME)
+        led = sc.Ledger(L)
+        for slot in sc.SLOTS:                               # the parent has exited
+            led.details(slot).update(pid=ME + 100000, pid_start="gone")
+        led.save(sc.now_utc())
+        for flags, why in ((("--parent-turn",), "no running process that started this run holds"),
+                           ((), "a run under it is in progress (process {})".format(first.pid))):
+            child = _launcher_child(*flags)
+            assert why in child.get("refused", ""), (flags, child)
+            assert _held_by(L) == {slot: ("t", ME + 100000) for slot in sc.SLOTS}, flags
+            assert all(sc.Ledger(L).details(slot)["child_run"]["pid"] == first.pid for slot in sc.SLOTS), flags
+    finally:
+        first.kill()
+        first.wait()
+
+
+def test_a_turn_is_not_taken_over_while_a_run_under_it_is_alive(L, tmp_path):
+    _parent_turn(L, tmp_path, pid=4242, start="s", files=False)
+    led = sc.Ledger(L)
+    for slot in sc.SLOTS:
+        led.details(slot)["child_run"] = {"pid": 5555, "pid_start": "s"}
+    led.save(sc.now_utc())
+    with pytest.raises(sc.Refused, match="a run under it is in progress .process 5555."):
+        sc.rebind_turn("t", ME, alive=lambda pid, start: pid in (5555, ME))    # the parent 4242 has exited
+    assert sorted(sc.rebind_turn("t", ME, alive=lambda pid, start: pid == ME)) == sorted(sc.SLOTS)   # that run too
+
+
+def test_a_turn_whose_parent_died_reads_as_live_while_its_run_is_alive(L, tmp_path):
+    """Never "restore-unfinished" for a running test: that wording invites another session to restore it."""
+    _parent_turn(L, tmp_path, pid=4242, start="s")
+    led = sc.Ledger(L)
+    for slot in sc.SLOTS:
+        led.details(slot)["child_run"] = {"pid": 5555, "pid_start": "s"}
+    led.save(sc.now_utc())
+    running = lambda pid, start: pid == 5555
+    row = sc.verdict(sc.Ledger(L), sc.SLOTS[0], alive=running, games=none)
+    assert row["verdict"] == "live" and "5555" in row["why"]
+    assert sc.verdict(sc.Ledger(L), sc.SLOTS[0], alive=lambda pid, start: False, games=none)["verdict"] == \
+        "restore-unfinished"
+
+
+def test_a_reclaim_by_the_parent_keeps_the_run_recorded_on_its_turn(L, tmp_path):
+    _parent_turn(L, tmp_path, files=False)
+    sc.join_parent_turn("t", ME, ME)                      # any live pid stands in for the child run
+    sc.claim(sc.SLOTS[0], "t", "again", pid=ME)
+    assert sc.Ledger(L).details(sc.SLOTS[0])["child_run"]["pid"] == ME
+
+
+def test_a_run_record_that_is_not_a_record_is_read_as_none(L, tmp_path):
+    _parent_turn(L, tmp_path)
+    led = sc.Ledger(L)
+    for slot in sc.SLOTS:
+        led.details(slot)["child_run"] = "edited by hand"
+    led.save(sc.now_utc())
+    sc.restore("t", games=none)                           # the holder itself: nothing else is alive under the turn
+    assert sorted(sc.join_parent_turn("t", ME, ME)) == sorted(sc.SLOTS)
+
+
+def test_a_run_record_whose_pid_is_not_a_number_is_read_as_none(L, tmp_path):
+    _parent_turn(L, tmp_path)
+    for pid in ("edited by hand", True, None, 1.5):
+        led = sc.Ledger(L)
+        for slot in sc.SLOTS:
+            led.details(slot)["child_run"] = {"pid": pid, "pid_start": "s"}
+        led.save(sc.now_utc())
+        assert sc.verdict(sc.Ledger(L), sc.SLOTS[0], games=none)["verdict"] == "live", pid     # this process holds it
+    sc.restore("t", games=none)
+    assert sorted(sc.join_parent_turn("t", ME, ME)) == sorted(sc.SLOTS)
+
+
+def test_a_run_whose_parent_is_gone_leaves_the_turn_only_after_it_has_restored(L, tmp_path, monkeypatch):
+    """Between leaving and restoring nothing would protect the turn's files from another session's restore."""
+    vrh = _vrh()
+    order = []
+    monkeypatch.setattr(vrh, "PARENT_TURN", True)
+    monkeypatch.setattr(vrh, "JOINED_PARENT", (4242, "s"))
+    monkeypatch.setattr(vrh, "parent_still_holds", lambda owner: None)
+    monkeypatch.setattr(vrh, "restore_test_files", lambda owner: order.append("restore") or True)
+    monkeypatch.setattr(vrh, "release_queued_claims", lambda owner: order.append("release"))
+    monkeypatch.setattr(vrh, "leave_parent_turn", lambda owner: order.append("leave"))
+    assert vrh.finish_turn("t") is True
+    assert order == ["restore", "release", "leave"]
+
+
+def test_a_parent_whose_life_cannot_be_read_is_not_taken_for_gone(L, monkeypatch):
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "JOINED_PARENT", (4242, "s"))
+    monkeypatch.setattr(sc, "process_alive", lambda pid, start: (_ for _ in ()).throw(sc.Unknown("cannot tell")))
+    assert vrh.parent_still_holds("t") == 4242
+    monkeypatch.setattr(sc, "process_alive", lambda pid, start: False)
+    assert vrh.parent_still_holds("t") is None
+    monkeypatch.setattr(vrh, "JOINED_PARENT", (4242, None))
+    assert vrh.parent_still_holds("t") == 4242                               # no start to compare: cannot be read
+    monkeypatch.setattr(vrh, "JOINED_PARENT", None)
+    assert vrh.parent_still_holds("t") is None                               # a run that never joined a parent's turn
+
+
+def test_a_run_does_not_join_the_turn_of_a_parent_that_has_exited(L, tmp_path, monkeypatch):
+    """The parent's start is read before the run is recorded on its turn: a run recorded under a parent it then
+    cannot recognise would treat that parent as gone and clean up a turn that is not its own."""
+    vrh = _vrh()
+    _parent_turn(L, tmp_path, pid=4242, start="s", files=False)
+    read = sc.process_start
+    monkeypatch.setattr(vrh, "PARENT_TURN", True)
+    monkeypatch.setattr(vrh, "parent_owned_turn", lambda owner, ledger=None: 4242)
+    monkeypatch.setattr(sc, "process_start", lambda pid: None if pid == 4242 else read(pid))
+    with pytest.raises(vrh.Refused, match="--parent-turn: process 4242, which held t's turn, has exited. This run "
+                                          "changed nothing and t's turn stays held.*restore --owner t"):
+        vrh.claim_live_test("t")
+    assert vrh.JOINED_PARENT is None
+    assert all("child_run" not in sc.Ledger(L).details(slot) for slot in sc.SLOTS)
+
+
+def test_a_holder_whose_life_cannot_be_read_keeps_its_turn_and_the_note_says_what_to_do(L, tmp_path, monkeypatch,
+                                                                                         capsys):
+    """"Holds the turn" would be a guess; the note names the check that failed and the release that is left."""
+    vrh = _vrh()
+    _parent_turn(L, tmp_path, pid=4242, start="s", files=False)
+    monkeypatch.setattr(sc, "process_alive", lambda pid, start: (_ for _ in ()).throw(sc.Unknown("cannot tell")))
+    vrh.release_queued_claims("t")
+    err = capsys.readouterr().err
+    assert _held_by(L) == {slot: ("t", 4242) for slot in sc.SLOTS}
+    for slot in sc.SLOTS:
+        assert ("{} stays held: process 4242 could not be checked; release it by hand once that process is gone: "
+                "python tools/shared_claims.py release {} --owner t".format(slot, slot)) in err
+    assert "holds t's turn" not in err
+
+
+def test_a_live_holder_is_named_before_a_run_under_it_that_could_not_be_checked(L, tmp_path, monkeypatch, capsys):
+    """The note for an unchecked process invites a release by hand; with the holder confirmed alive that is wrong."""
+    vrh = _vrh()
+    _parent_turn(L, tmp_path, pid=4242, start="s", files=False)
+    led = sc.Ledger(L)
+    for slot in sc.SLOTS:
+        led.details(slot)["child_run"] = {"pid": 5555, "pid_start": "s"}
+    led.save(sc.now_utc())
+
+    def alive(pid, start):
+        if pid == 5555:
+            raise sc.Unknown("cannot tell")
+        return True
+
+    monkeypatch.setattr(sc, "process_alive", alive)
+    vrh.release_queued_claims("t")
+    err = capsys.readouterr().err
+    assert "process 4242 holds t's turn" in err and "could not be checked" not in err
+
+
+def test_a_holder_whose_pid_is_not_a_number_keeps_its_turn(L, tmp_path, monkeypatch, capsys):
+    vrh = _vrh()
+    _parent_turn(L, tmp_path, pid="edited by hand", start="s", files=False)
+    monkeypatch.setattr(sc, "process_alive", lambda pid, start: False)
+    vrh.release_queued_claims("t")
+    assert _held_by(L) == {slot: ("t", "edited by hand") for slot in sc.SLOTS}
+    assert "could not be checked" in capsys.readouterr().err
+
+
+def test_a_parent_turn_run_whose_owner_holds_no_turn_is_not_told_a_turn_stays_held(L, monkeypatch):
+    vrh = _vrh()
+    L.write_text(json.dumps({"updated": None, **{slot: None for slot in sc.SLOTS}}))
+    monkeypatch.setattr(vrh, "PARENT_TURN", True)
+    with pytest.raises(vrh.Refused, match="no running process that started this run holds t's queued turn") as no:
+        vrh.claim_live_test("t")
+    assert "stays held" not in str(no.value)
+
+
+def test_a_parent_turn_run_stopped_by_a_check_that_could_not_run_is_told_the_turn_stays_held(L, tmp_path,
+                                                                                            monkeypatch):
+    vrh = _vrh()
+    _parent_turn(L, tmp_path, pid=4242, start="s", files=False)
+    read = sc.process_start
+    monkeypatch.setattr(vrh, "PARENT_TURN", True)
+    monkeypatch.setattr(vrh, "parent_owned_turn", lambda owner, ledger=None: 4242)
+    monkeypatch.setattr(sc, "process_start",
+                        lambda pid: (_ for _ in ()).throw(sc.Unknown("cannot tell")) if pid == 4242 else read(pid))
+    with pytest.raises(vrh.Refused, match="not launching. This run changed nothing and t's turn stays held"):
+        vrh.claim_live_test("t")
+
+
+def test_a_live_holder_keeps_its_turn_and_the_note_names_it(L, tmp_path, monkeypatch, capsys):
+    vrh = _vrh()
+    _parent_turn(L, tmp_path, pid=4242, start="s", files=False)
+    monkeypatch.setattr(sc, "process_alive", lambda pid, start: True)
+    vrh.release_queued_claims("t")
+    err = capsys.readouterr().err
+    assert _held_by(L) == {slot: ("t", 4242) for slot in sc.SLOTS}
+    assert "stays held: process 4242 holds t's turn or runs under it" in err and "could not be checked" not in err
+
+
+def test_an_unfinished_restoration_is_also_said_in_a_line_a_parent_can_read(L, monkeypatch, capsys):
+    """The exit code cannot say it: 2 is also an ordinary refusal, after which a parent restores and releases."""
+    vrh = _vrh()
+    monkeypatch.setattr(vrh, "state_dir", lambda: Path("C:/nowhere"))
+    monkeypatch.setattr(sc, "mark_restore_pending", lambda *a, **k: [])
+    vrh.keep_claims_for_restore("t")
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert line["restoration_unfinished"]["owner"] == "t" and "do not release" in line["restoration_unfinished"]["next"]
+
+
+def test_joining_and_leaving_a_parents_turn(L, tmp_path):
+    _parent_turn(L, tmp_path, pid=4242, start="s")
+    alive = lambda pid, start: pid in (4242, ME)
+    with pytest.raises(sc.Refused, match="not held by process 9999"):
+        sc.join_parent_turn("t", ME, 9999, alive=alive)
+    assert sorted(sc.join_parent_turn("t", ME, 4242, alive=alive)) == sorted(sc.SLOTS)
+    assert all(sc.Ledger(L).details(slot)["child_run"]["pid"] == ME for slot in sc.SLOTS)
+    assert sorted(sc.join_parent_turn("t", ME, 4242, alive=alive)) == sorted(sc.SLOTS)      # the same run again
+    assert sc.leave_parent_turn("t", ME + 1) == []                             # another process's record stays
+    assert sorted(sc.leave_parent_turn("t", ME)) == sorted(sc.SLOTS)
+    assert all("child_run" not in sc.Ledger(L).details(slot) for slot in sc.SLOTS)
+    assert sc.leave_parent_turn("t", ME) == []
+
+
+def test_a_run_that_ended_without_leaving_does_not_block_the_next(L, tmp_path):
+    _parent_turn(L, tmp_path, pid=4242, start="s")
+    led = sc.Ledger(L)
+    for slot in sc.SLOTS:
+        led.details(slot)["child_run"] = {"pid": 5555, "pid_start": "gone"}
+    led.save(sc.now_utc())
+    assert sorted(sc.join_parent_turn("t", ME, 4242, alive=lambda pid, start: pid in (4242, ME))) == sorted(sc.SLOTS)
+
+
+def test_nobody_restores_a_turn_while_its_child_run_is_alive(L, tmp_path):
+    """The parent may have died: the run on its turn still counts as the turn's test."""
+    run = _sleeper()
+    try:
+        config = _parent_turn(L, tmp_path)
+        sc.join_parent_turn("t", run.pid, ME)
+        with pytest.raises(sc.Refused, match="still running .process {}.".format(run.pid)):
+            sc.restore("t", games=none)                                       # even the parent that holds the turn
+        with pytest.raises(sc.Refused, match="still running"):
+            sc.restore("t", games=none, caller=ME + 1, alive=lambda pid, start: pid == run.pid)   # parent gone
+        sc.restore("t", games=none, caller=run.pid, alive=lambda pid, start: pid == run.pid)      # the run itself
+        assert config.read_bytes() == b"a: 1\n"
+    finally:
+        run.kill()
+        run.wait()
+
+
+def test_only_a_queued_turn_has_a_parent(L):
+    child, started_by_me = ME + 1, lambda pid: [ME]        # a process this one started asks
+    sc.claim(sc.SLOTS[0], "t", "by hand", pid=ME)
+    assert sc.turn_parent("t", pid=child, ancestors=started_by_me) is None
+    sc.release(sc.SLOTS[0], "t")
+    sc.enqueue("t", "test", ME, "background", files=[])
+    sc.take_turn("t", games=none)
+    assert sc.turn_parent("t", pid=child, ancestors=started_by_me) == ME
+
+
+def test_a_parent_that_started_in_the_same_clock_tick_is_still_a_parent():
+    """Creation times are coarse (10 to 16 ms): a launcher shim and the interpreter it starts can share one."""
+    assert sc.ancestor_pids(10, parents={10: 20}, started={10: 1.0, 20: 1.0}.get) == [20]
+
+
+def test_a_launcher_that_owns_its_turn_still_restores_releases_and_reports_a_failed_restore(L, tmp_path, monkeypatch):
+    vrh = _vrh()
+    config = tmp_path / "c.yaml"
+    config.write_bytes(b"a: 1\n")
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    vrh.wait_for_turn("h", "background", "r", None, 1, sleep=lambda s: None, files=[str(config)])
+    config.write_bytes(b"a: TEST\n")
+    vrh.seal_test_files("h")
+    monkeypatch.setattr(sc, "running_games", lambda: ["skyrimvr.exe"])
+    assert vrh.finish_turn("h") is False                                      # a genuine failure is still reported
+    assert _held_by(L) == {slot: ("h", ME) for slot in sc.SLOTS}
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    assert vrh.finish_turn("h") is True
+    assert config.read_bytes() == b"a: 1\n"
+    assert _held_by(L) == {slot: (None, None) for slot in sc.SLOTS}
+
+
+@pytest.mark.parametrize("flags,parent,restored,expected", [
+    (["--parent-turn"], 4242, False, 0), (["--parent-turn"], None, False, 3), ([], 4242, False, 3),
+    ([], None, False, 3), ([], None, True, 0)],
+    ids=["parent-owned", "parent-gone-restore-failed", "not-asked-restore-failed", "own-turn-restore-failed",
+         "own-turn-restored"])
+def test_the_exit_code_is_the_games_unless_a_restore_that_was_the_launchers_failed(L, monkeypatch, flags, parent,
+                                                                                  restored, expected):
+    vrh = _vrh()
+    left = []
+    monkeypatch.setattr(vrh, "cmd_run", lambda desktop, **_: 0)
+    if flags:
+        monkeypatch.setattr(vrh, "JOINED_PARENT", (4242, "s"))     # the stubbed run was recorded on the parent's turn
+    monkeypatch.setattr(vrh, "parent_still_holds", lambda owner: parent)
+    monkeypatch.setattr(sc, "leave_parent_turn", lambda owner, pid, **_: left.append(owner) or [])
+    monkeypatch.setattr(vrh, "restore_test_files", lambda owner: restored)
+    monkeypatch.setattr(vrh, "release_queued_claims", lambda owner: None)
+    assert vrh.main(["run", "--owner", "a", "--desktop", "background"] + flags) == expected
+    assert left == (["a"] if flags else [])                # a run under a parent's turn always leaves it
+
+
+def test_parent_turn_does_not_go_with_queue(L, capsys):
+    vrh = _vrh()
+    waited = []
+    vrh.wait_for_turn = lambda *a, **k: waited.append(a)          # the queue must not even be joined
+    assert vrh.main(["run", "--owner", "a", "--desktop", "background", "--queue", "--parent-turn"]) == 2
+    assert "it does not go with --queue" in capsys.readouterr().err and waited == []
 
 
 def test_restore_give_up_releases_a_file_that_keeps_failing(L, tmp_path, monkeypatch, capsys):
@@ -834,3 +1382,393 @@ def test_give_up_never_skips_a_readable_backup(L, tmp_path, monkeypatch):
     with pytest.raises(module.DeclaredConflict, match="refused"):
         sc.restore("t", games=none, give_up=True)
     assert sc.test_files("t")["restored"] is False
+
+
+# --- declared launch holds: marker files outside the slots that tell sessions not to launch ------------------------
+
+import datetime
+
+NOTE = "set by the study's sealer; clear with its own command"
+
+
+def _declare_hold(L, tmp_path, note=NOTE, path=None):
+    marker = tmp_path / "HOLD"
+    Path(str(L) + sc.HOLDS_SUFFIX).write_text(json.dumps([{"path": path or str(marker), "note": note}]),
+                                              encoding="utf-8")
+    return marker
+
+
+def _set(marker, minutes_ago=0):
+    marker.write_text("why")
+    when = time.time() - minutes_ago * 60
+    os.utime(str(marker), (when, when))
+    return marker
+
+
+def _queued(owner="t", **more):
+    sc.enqueue(owner, "test", ME, "background", files=[], honors_holds=True, **more)
+
+
+def test_a_hold_nobody_holds_a_slot_for_is_reported_as_orphaned(L, tmp_path):
+    """The case that cost a night: both slots free, the queue empty, and a marker file still telling every session
+    not to launch."""
+    marker = _declare_hold(L, tmp_path)
+    assert sc.launch_holds() == []                                           # declared, not set
+    _set(marker, minutes_ago=300)
+    (row,) = sc.launch_holds()
+    assert (row["hold"], row["verdict"], row["note"]) == (str(marker), "orphaned", NOTE)
+    assert 299 <= row["age_minutes"] <= 301 and "no session holds a slot" in row["why"]
+
+
+def test_a_hold_set_under_a_held_slot_is_reported_under_that_claim(L, tmp_path):
+    marker = _declare_hold(L, tmp_path)
+    sc.claim(sc.SLOTS[0], "installer", "writing", pid=ME)
+    _set(marker)
+    (row,) = sc.launch_holds()
+    assert row["verdict"] == "under-claim" and "installer" in row["why"]
+
+
+def test_whose_hold_it_is_is_not_guessed_from_another_sessions_claim(L, tmp_path):
+    """File times and claim times of other sessions prove nothing either way (a reclaim, a copied file, a share's
+    clock): while another session works under a slot, the hold is reported under that claim, whatever its age."""
+    _set(_declare_hold(L, tmp_path), minutes_ago=300)
+    sc.claim(sc.SLOTS[0], "later", "other work", pid=ME)
+    (row,) = sc.launch_holds()
+    assert row["verdict"] == "under-claim" and "later" in row["why"] and "counts as that session's" in row["why"]
+
+
+def test_a_holder_that_only_waits_for_the_user_covers_no_hold_and_is_named(L, tmp_path):
+    marker = _declare_hold(L, tmp_path)
+    sc.claim(sc.SLOTS[0], "installer", "writing", pid=ME)
+    _set(marker)
+    sc.await_user("installer", staged=True)
+    (row,) = sc.launch_holds()
+    assert row["verdict"] == "orphaned" and "installer holds a slot but only waits for the user" in row["why"]
+
+
+def test_slot_details_left_by_another_owner_prove_nothing_about_a_hold(L, tmp_path):
+    """Another tool rewrote the slot to a new owner and left the old owner's details: its waiting mark is not the
+    new owner's."""
+    marker = _declare_hold(L, tmp_path)
+    sc.claim(sc.SLOTS[0], "old", "writing", pid=ME)
+    sc.await_user("old", staged=True)
+    led = sc.Ledger(L)
+    led.value[sc.SLOTS[0]] = "new"
+    led.save(sc.now_utc())
+    _set(marker)
+    (row,) = sc.launch_holds()
+    assert row["verdict"] == "under-claim" and "new" in row["why"]
+
+
+@pytest.mark.parametrize("code,anchor_exists,expected", [(2, True, []), (3, True, []), (3, False, ["unreadable"]),
+                                                         (53, True, ["unreadable"]), (67, True, ["unreadable"])],
+                         ids=["no-file", "no-folder", "no-drive", "host-does-not-answer", "no-such-share"])
+def test_only_a_missing_file_or_folder_means_the_hold_is_not_set(L, tmp_path, monkeypatch, code, anchor_exists,
+                                                                 expected):
+    """Windows calls a drive letter this logon lacks and a share that does not answer "not found" as well."""
+    marker = _declare_hold(L, tmp_path)
+    real_stat, real_exists = Path.stat, Path.exists
+
+    def stat(self, *args, **kwargs):
+        if self == marker:
+            error = FileNotFoundError(2, "not found")
+            error.winerror = code
+            raise error
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(Path, "exists", lambda self: anchor_exists if str(self) == marker.anchor else real_exists(self))
+    assert [row["verdict"] for row in sc.launch_holds()] == expected
+
+
+def test_a_hold_path_with_characters_a_console_cannot_print_is_escaped(L, tmp_path, capsys):
+    marker = tmp_path / "HOLD-\u00e9\u4e2d"
+    Path(str(L) + sc.HOLDS_SUFFIX).write_text(json.dumps([{"path": str(marker), "note": "caf\u00e9"}]),
+                                              encoding="utf-8")
+    _set(marker)
+    (row,) = sc.launch_holds()
+    assert row["hold"].isascii() and row["note"].isascii() and row["why"].isascii()
+    assert sc.main(["status"]) == 0 and capsys.readouterr().out.isascii()
+
+
+def test_a_hold_declaration_that_cannot_be_read_is_reported_not_ignored(L, tmp_path):
+    declared = Path(str(L) + sc.HOLDS_SUFFIX)
+    declared.write_text("{not json", encoding="utf-8")
+    (row,) = sc.launch_holds()
+    assert row["verdict"] == "unreadable" and row["hold"] == str(declared) and str(declared) in row["why"]
+    declared.write_text(json.dumps([{"note": "no path"}]), encoding="utf-8")
+    assert sc.launch_holds()[0]["verdict"] == "unreadable"
+
+
+def test_a_declared_path_that_is_not_a_full_path_is_reported_not_read_as_unset(L, tmp_path, monkeypatch):
+    """Resolved against each caller's folder it would be set for one session and unset for the next."""
+    monkeypatch.chdir(tmp_path)
+    _set(_declare_hold(L, tmp_path, path="HOLD"))
+    (row,) = sc.launch_holds()
+    assert row["verdict"] == "unreadable" and "not a full path" in row["why"]
+
+
+def test_a_hold_file_that_cannot_be_checked_is_reported_not_read_as_unset(L, tmp_path, monkeypatch):
+    marker = _set(_declare_hold(L, tmp_path))
+    real = Path.stat
+
+    def stat(self, *args, **kwargs):
+        if self == marker:
+            raise PermissionError(13, "Access is denied")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    (row,) = sc.launch_holds()
+    assert row["verdict"] == "unreadable" and "cannot be checked" in row["why"]
+
+
+def test_status_shows_a_hold_that_is_set_and_nothing_when_none_is(L, tmp_path, capsys):
+    marker = _declare_hold(L, tmp_path)
+    assert sc.main(["status"]) == 0
+    assert "launch_holds" not in capsys.readouterr().out
+    _set(marker)
+    assert sc.main(["status"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert rows[-1]["launch_holds"][0]["verdict"] == "orphaned" and len(rows) == len(sc.SLOTS) + 1
+
+
+def test_the_queue_gives_no_turn_under_an_orphaned_hold_and_says_it_is_not_a_queue_wait(L, tmp_path):
+    marker = _set(_declare_hold(L, tmp_path), minutes_ago=65)
+    _queued()
+    state = sc.take_turn("t", games=none)
+    assert state["turn"] is False and state["needs_decision"] is True
+    assert str(marker) in state["waiting_for"] and "not a queue wait" in state["waiting_for"]
+    assert NOTE in state["waiting_for"] and "1 h 05 min" in state["waiting_for"]
+    marker.unlink()
+    state = sc.take_turn("t", games=none)
+    assert state["turn"] is True and "undecided_since" not in state          # the first-sight stamp goes with it
+
+
+def test_a_launch_of_another_game_is_not_held_up_by_this_installs_hold(L, tmp_path):
+    """The queue is shared with other games' launchers and the user's play sessions; their loops know no holds."""
+    _set(_declare_hold(L, tmp_path))
+    sc.enqueue("other-game", "test", ME, "main", files=[])
+    assert sc.take_turn("other-game", games=none)["turn"] is True
+
+
+def test_a_queued_launch_under_an_orphaned_hold_is_refused_after_five_minutes_and_its_ticket_removed(L, tmp_path):
+    _set(_declare_hold(L, tmp_path))
+    _queued()
+    start = sc.now_utc()
+    assert sc.take_turn("t", games=none, now=start)["needs_decision"] is True
+    assert sc.take_turn("t", games=none, now=start + datetime.timedelta(minutes=4, seconds=59))["turn"] is False
+    with pytest.raises(sc.Refused, match="needs a decision, not a queue wait.*Tell the user"):
+        sc.take_turn("t", games=none, now=start + datetime.timedelta(minutes=5))
+    assert sc.queue_status() == []                       # a waiter that never dequeues must not block the rest
+
+
+def test_the_five_minutes_start_again_after_a_hold_was_cleared_and_set_anew(L, tmp_path):
+    marker = _set(_declare_hold(L, tmp_path))
+    _queued()
+    start = sc.now_utc()
+    sc.take_turn("t", games=none, now=start)
+    marker.unlink()
+    busy = lambda: ["skyrimvr.exe"]
+    state = sc.take_turn("t", games=busy, now=start + datetime.timedelta(minutes=1))
+    assert "needs_decision" not in state and state["waiting_for"].startswith("game or VR running")
+    _set(marker)
+    later = start + datetime.timedelta(minutes=6)
+    assert sc.take_turn("t", games=none, now=later)["needs_decision"] is True              # counted from here
+    with pytest.raises(sc.Refused, match="needs a decision"):
+        sc.take_turn("t", games=none, now=later + datetime.timedelta(minutes=5))
+
+
+def test_a_waiter_behind_the_head_of_the_queue_is_told_about_the_hold_too(L, tmp_path):
+    marker = _set(_declare_hold(L, tmp_path))
+    sc.enqueue("ahead", "test", ME, "main", files=[])
+    _queued()
+    state = sc.take_turn("t", games=none)
+    assert state["needs_decision"] is True and state["position"] == 2
+    assert "(ahead) is ahead" in state["waiting_for"] and str(marker) in state["waiting_for"]
+    assert state["waiting_for"].endswith("This is not a queue wait")
+
+
+def test_a_hold_of_a_holder_that_only_waits_for_the_user_is_not_launched_under(L, tmp_path):
+    """Its slot may be taken by a background test, but its do-not-launch file still stands: that needs a decision."""
+    marker = _declare_hold(L, tmp_path)
+    sc.claim(sc.SLOTS[0], "installer", "writing", pid=ME)
+    _set(marker)
+    sc.await_user("installer", staged=True)
+    _queued()
+    state = sc.take_turn("t", games=none)
+    assert state["turn"] is False and state["needs_decision"] is True and str(marker) in state["waiting_for"]
+
+
+def test_a_session_that_awaits_the_user_still_gets_its_own_launch_under_its_own_hold(L, tmp_path):
+    """Its own queued run is a supported flow; only OTHER sessions' waiting marks stop covering a hold."""
+    marker = _declare_hold(L, tmp_path)
+    sc.claim(sc.SLOTS[0], "t", "installing", pid=ME)
+    _set(marker)
+    sc.await_user("t", staged=True)
+    _queued()
+    assert sc.take_turn("t", games=none)["turn"] is True
+
+
+def test_a_hold_under_another_sessions_slot_is_an_ordinary_queue_wait(L, tmp_path):
+    marker = _declare_hold(L, tmp_path)
+    sc.claim(sc.SLOTS[0], "installer", "writing", pid=ME)
+    _set(marker)
+    _queued()
+    state = sc.take_turn("t", games=none)
+    assert state["turn"] is False and "needs_decision" not in state and state["waiting_for"].startswith("slot held")
+    # Named all the same: if that session has died, releasing its slot is not the end of this wait.
+    assert "launch hold {} ({}) is set under that claim".format(marker, NOTE) in state["waiting_for"]
+    assert "undecided_since" not in sc.queue_status()[0]
+
+
+def test_a_session_that_set_the_hold_under_its_own_slot_still_gets_its_turn(L, tmp_path):
+    """An installer that holds a slot, set the hold and then queues its check launch waits on nobody."""
+    marker = _declare_hold(L, tmp_path)
+    sc.claim(sc.SLOTS[0], "t", "installing", pid=ME)
+    _set(marker)
+    _queued()
+    state = sc.take_turn("t", games=none)
+    assert state["turn"] is True
+    # Said, not assumed: written while t held its slot does not prove t wrote it.
+    assert [hold["hold"] for hold in state["under_own_holds"]] == [str(marker)]
+    turn = [json.loads(line) for line in Path(str(L) + ".claims-log.jsonl").read_text().splitlines()][-1]
+    assert turn["event"] == "turn" and turn["under_own_holds"] == [str(marker)]
+
+
+def test_a_turn_with_no_hold_set_says_nothing_about_holds(L, tmp_path):
+    _declare_hold(L, tmp_path)
+    _queued()
+    assert "under_own_holds" not in sc.take_turn("t", games=none)
+
+
+def test_a_slot_of_its_own_does_not_let_a_session_launch_under_someone_elses_old_hold(L, tmp_path):
+    _set(_declare_hold(L, tmp_path), minutes_ago=300)
+    sc.claim(sc.SLOTS[0], "t", "other work", pid=ME)
+    _queued()
+    state = sc.take_turn("t", games=none)
+    assert state["turn"] is False and state["needs_decision"] is True
+    assert "set before t's current claim" in state["waiting_for"] and "if t set it" in state["waiting_for"]
+
+
+def test_its_own_slot_does_not_make_a_hold_its_own_while_a_session_that_awaits_the_user_holds_one_too(L, tmp_path):
+    """The other session may have written it: with no slot of its own this launch would be asked for a decision,
+    and holding an unrelated slot must not change that."""
+    marker = _declare_hold(L, tmp_path)
+    sc.claim(sc.SLOTS[1], "t", "earlier work", pid=ME)
+    sc.claim(sc.SLOTS[0], "installer", "writing", pid=ME)
+    _set(marker)
+    sc.await_user("installer", staged=True)
+    _queued()
+    state = sc.take_turn("t", games=none)
+    assert state["turn"] is False and state["needs_decision"] is True
+    assert "installer holds a slot but only waits for the user, and t holds one too" in state["waiting_for"]
+
+
+def test_a_name_only_claim_of_its_own_covers_no_hold(L, tmp_path):
+    """A claim with no recorded time cannot show the hold came after it."""
+    marker = _declare_hold(L, tmp_path)
+    led = sc.Ledger(L)
+    led.value[sc.SLOTS[0]] = "t"
+    led.save(sc.now_utc())
+    _set(marker)
+    _queued()
+    assert sc.take_turn("t", games=none)["needs_decision"] is True
+
+
+def test_an_unreadable_hold_declaration_stops_a_queued_launch_too(L, tmp_path):
+    Path(str(L) + sc.HOLDS_SUFFIX).write_text("{not json", encoding="utf-8")
+    _queued()
+    state = sc.take_turn("t", games=none)
+    assert state["needs_decision"] is True and "cannot be read" in state["waiting_for"]
+
+
+def test_a_waiter_behind_the_head_is_refused_after_the_five_minutes_as_well(L, tmp_path):
+    _set(_declare_hold(L, tmp_path))
+    sc.enqueue("ahead", "test", ME, "main", files=[])
+    _queued()
+    start = sc.now_utc()
+    sc.take_turn("t", games=none, now=start)
+    with pytest.raises(sc.Refused, match="needs a decision"):
+        sc.take_turn("t", games=none, now=start + datetime.timedelta(minutes=5))
+    assert [ticket["owner"] for ticket in sc.queue_status()] == ["ahead"]
+
+
+def test_a_poll_under_a_hold_rewrites_the_ledger_once_not_every_ten_seconds(L, tmp_path):
+    _set(_declare_hold(L, tmp_path))
+    _queued()
+    start = sc.now_utc()
+    sc.take_turn("t", games=none, now=start)
+    first = L.read_bytes()
+    sc.take_turn("t", games=none, now=start + datetime.timedelta(seconds=10))
+    assert L.read_bytes() == first
+
+
+def test_a_first_sight_stamp_nobody_can_read_is_set_again_not_waited_on(L, tmp_path):
+    _set(_declare_hold(L, tmp_path))
+    _queued()
+    for bad in ("not a time", 12, "2999-01-01T00:00:00+00:00"):
+        led = sc.Ledger(L)
+        led.value[sc.QUEUE][0]["undecided_since"] = bad
+        led.save(sc.now_utc())
+        start = sc.now_utc()
+        assert sc.take_turn("t", games=none, now=start)["needs_decision"] is True
+        with pytest.raises(sc.Refused, match="needs a decision"):
+            sc.take_turn("t", games=none, now=start + datetime.timedelta(minutes=5))
+        _queued()
+
+
+def test_hold_files_are_read_before_the_ledger_lock_is_taken(L, tmp_path, monkeypatch):
+    """One may sit on a share that does not answer; every other session's claim waits on that lock."""
+    _set(_declare_hold(L, tmp_path))
+    _queued()
+    order, read, enter = [], sc._hold_markers, sc._Lock.__enter__
+    monkeypatch.setattr(sc, "_hold_markers", lambda *a, **k: (order.append("holds"), read(*a, **k))[1])
+    monkeypatch.setattr(sc._Lock, "__enter__", lambda self: (order.append("lock"), enter(self))[1])
+    sc.take_turn("t", games=none)
+    assert order == ["holds", "lock"]
+
+
+def test_a_look_at_the_queue_that_fails_costs_one_poll_and_judges_nothing(L, tmp_path, monkeypatch):
+    """The ledger is being replaced at that instant: an asking launch is neither let through unchecked nor counted
+    as waiting under a hold, and another game's launch gets its turn without the hold files being read."""
+    _set(_declare_hold(L, tmp_path))
+    _queued()
+    real, calls = sc.Ledger, []
+
+    def ledger(path):
+        calls.append(path)
+        if len(calls) == 1:
+            raise OSError("being replaced")
+        return real(path)
+
+    monkeypatch.setattr(sc, "Ledger", ledger)
+    state = sc.take_turn("t", games=none)
+    assert state == {"turn": False, "position": 1, "of": 1,
+                     "waiting_for": "the launch holds, which could not be checked this time"}
+    assert "undecided_since" not in sc.queue_status()[0]
+    assert sc.take_turn("t", games=none)["needs_decision"] is True           # the next poll reads them
+    sc.dequeue("t")
+    sc.enqueue("other-game", "test", ME, "main", files=[])
+    calls.clear()
+    monkeypatch.setattr(sc, "_hold_markers", lambda *a, **k: pytest.fail("read the hold files"))
+    assert sc.take_turn("other-game", games=none)["turn"] is True
+
+
+def test_a_launch_the_holds_do_not_apply_to_never_reads_the_hold_files(L, tmp_path, monkeypatch):
+    """Another game's launcher polls this queue every two seconds; a hold on a share that does not answer must not
+    cost it anything."""
+    _set(_declare_hold(L, tmp_path))
+    sc.enqueue("other-game", "test", ME, "main", files=[])
+    monkeypatch.setattr(sc, "_hold_markers", lambda *a, **k: pytest.fail("read the hold files"))
+    assert sc.take_turn("other-game", games=none)["turn"] is True
+
+
+def test_the_vr_launcher_queues_as_a_launch_the_holds_apply_to_and_ends_its_wait_on_the_refusal(L, tmp_path,
+                                                                                                monkeypatch):
+    vrh = _vrh()
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    monkeypatch.setattr(sc, "HOLD_GRACE", datetime.timedelta(0))
+    marker = _set(_declare_hold(L, tmp_path))
+    with pytest.raises(vrh.Refused, match="needs a decision, not a queue wait") as refused:
+        vrh.wait_for_turn("t", "background", "r", None, 240, poll=10.0, sleep=lambda s: None, clock=lambda: 0.0)
+    assert str(marker) in str(refused.value) and sc.queue_status() == []

@@ -155,10 +155,34 @@ def test_out_dir_inside_the_repo_is_refused(tmp_path, history):
 
 
 def test_cli_prices_the_working_tree_against_itself(tmp_path, history, capsys):
-    rc = price.main(["--base-dir", str(SKYGUARD), "--history", str(history), "--out-dir", str(tmp_path / "o")])
+    root = "C:/Replay Fixture/Skyrim"
+    with (history / "s.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(_line("Edit", {"file_path": root + "/.claude/settings.json"}) + "\n")
+    output = tmp_path / "o"
+    rc = price.main(["--base-dir", str(SKYGUARD), "--root", root, "--history", str(history), "--out-dir", str(output)])
     assert rc == 0
     out = capsys.readouterr().out
-    assert "N=6" in out and "'newly-deny': 0" in out
+    assert "Install-root controls passed" in out and "N=7" in out and "'newly-deny': 0" in out
+    results = [json.loads(line) for line in (output / "new.results.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert ["W-SELF-GUARD", "advise"] in results[-1]["fired"]
+
+
+def test_cli_uses_the_configured_install_and_requires_an_absolute_path(tmp_path, monkeypatch):
+    monkeypatch.setenv("SKYRIM_GAME_ROOT", "C:/Configured Fixture/Skyrim")
+    assert price.replay_roots(None, None) == ("C:/Configured Fixture/Skyrim", r"C:\Configured Fixture\Skyrim")
+    assert price.replay_roots("/c/Configured Fixture/Skyrim", r"C:\Configured Fixture\Skyrim") == (
+        "/c/Configured Fixture/Skyrim", r"C:\Configured Fixture\Skyrim")
+    with pytest.raises(ValueError, match="absolute"):
+        price.replay_roots("relative/Skyrim", None)
+
+
+def test_cli_refuses_to_read_history_if_the_root_control_does_not_fire(tmp_path, history, monkeypatch):
+    monkeypatch.setattr(price, "run_engine", lambda *a: [{"decision": "allow", "fired": []}] * 2)
+    output = tmp_path / "out"
+    with pytest.raises(SystemExit, match="failed the install-root control"):
+        price.main(["--base-dir", str(SKYGUARD), "--root", "C:/Fixture/Skyrim", "--history", str(history),
+                    "--out-dir", str(output)])
+    assert not output.exists()
 
 
 def test_a_decision_change_on_the_same_rule_is_priced(tmp_path, history):

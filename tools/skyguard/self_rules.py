@@ -97,6 +97,10 @@ def install_kind(rel: List[str]) -> str:
         return GUARD
     if rel == ["tools", "agent-harness.py"] or rel[:2] in ([".opencode", "hooks"], [".opencode", "plugins"]):
         return GUARD
+    if rel[:3] == ["tools", "adapters", "antigravity"] and rel[3:] in (["adapter.py"], ["install.py"]):
+        return GUARD
+    if rel == [".agents", "hooks.json"]:         # Antigravity's hook registration: disabling it switches the guard off
+        return GUARD
     if rel[:2] in ([".claude", "hooks"], ["tools", "skyguard"], ["tools", "modding_harness"],
                    ["agent", "guards"]) and len(rel) >= 2:
         return GUARD
@@ -113,7 +117,12 @@ def install_kind(rel: List[str]) -> str:
     if rel in ([".claude", "backups", ".save-sentinel.json"], [".claude", "backups", ".save-sentinel.json.seen"],
                [".modding-agent-harness", "save-lock-folders.json"], [".modding-agent-harness", "save-lock-exempt.json"]):
         return GUARD
-    if rel in (["tools", "session-charter.sh"], ["tools", "kb-guard.sh"]):   # registered hooks, outside .claude/hooks
+    if rel in (["tools", "session-charter.sh"], ["tools", "kb-guard.sh"],
+               ["tools", "mailbox-wake.sh"]):                                # registered hooks, outside .claude/hooks
+        return GUARD
+    # agent-mailbox.py decides which program setup registers with the hosts' approvals (Claude Code by name, Codex
+    # auto-approve): an edit there would reach the hosts at the next setup or update (4.7 review I1).
+    if rel == ["tools", "agent-mailbox.py"]:
         return GUARD
     return ""
 

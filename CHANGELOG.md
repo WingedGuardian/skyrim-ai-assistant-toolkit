@@ -1,5 +1,102 @@
 # Changelog
 
+## v4.7.0 — 2026-12-30
+
+- **The guard reads shell loops.** `for f in Data; do rm -rf "$f"; done` was allowed, although `rm -rf Data` is refused.
+  A loop is now judged for each name it spells out, and an unknown name under a protected folder that the command names
+  (`rm "Data/$f"`) is refused. Names that only the run knows (`ls | while read f; do rm "$f"; done`) are still not seen.
+- **Skyrim and X4 sessions on one PC wait for each other without any setup.** The launch queue kept a separate list in each
+  toolkit's folder unless a machine setting named a shared one, and no setup wrote that setting. Now there is one list per
+  PC; an existing setting still wins, and a run from before the update is waited for. If `SHARED_CLAIMS_LEDGER` or a
+  `.claude/shared-claims.conf` names another list, a launch says that other toolkits may not see it. The X4 toolkit joins
+  with its next release. Did you point X4 at this toolkit's list yourself (a `shared-queue.json` that names
+  `.claude/shared-claims.json`)? Then queue one Skyrim launch or run `python tools/shared_claims.py claim` and `release` once,
+  and name the full path of the new list there, with forward slashes:
+  `C:/Users/<you>/AppData/Local/modding-agent-harness/shared-claims/shared-claims.json`. Until you do, X4 refuses to start.
+- **The save vault's watcher comes back by itself.** The Windows task now retries every ten minutes, not only at sign-in,
+  and `status/watch.log` keeps when the watcher started and why it stopped. To get the retry, run
+  `python tools/save_vault.py install-task` once if you registered the task with an older version; it keeps your `--folder`s.
+- **The save vault keeps saves while it looks for save folders.** It searches the install every five minutes. On a busy disk
+  one search took over six minutes, and no save was kept meanwhile. Now only the first search, when the watcher starts, comes
+  before the backups; the later ones run beside them.
+- **A headless test leaves nothing in SkyrimNet.** `off --skyrimnet-db keep` could end a test and leave its scenes as memories
+  in your playthrough. Now it answers only a restore that was held for you: because your own play may be in the files, or
+  because it failed. `SkyrimNet.yaml` and the state files of IntelEngine, RumourEngine and STFU are put back too; before, only
+  SkyrimNet's databases were. If you edit such a settings file while a test runs, your version is kept aside and `off` says where.
+- **Updating without Codex:** choose `keep` for `.codex/hooks.json` when the update review asks about it. The 4.6.0 updater
+  offers a merged version of that file too, but refuses it, and changes nothing. Later updates name the choice that works.
+- **A setup guide for OpenCode**, with a check that the guard really blocks: `docs/opencode.md` (#88).
+- **The session ledger starts by itself** (#96). It said nothing while it was empty, so no session ever started one. Now
+  every session is told to set its mission and list what was agreed: at the start, and in Claude Code at every prompt
+  until it has. The instructions for agents carry the rule.
+- **The docs say which modding MCP servers the guard does not judge, and why** (#92). Mod Organizer 2's and House Carl's
+  tools stay allowed: the first go through the mod manager, the second share their names with the toolkit's own gateway.
+- **The hook check no longer reports false gaps** (#85). `hook-canary.sh` and `skydoctor` counted sessions whose logs were
+  copied over from an old install, and calls made before a session's log existed. Both read as "hooks missed calls". Now
+  they are left out and named, and a real gap says which tool it was and where the session's transcript is.
+- **Setup warns when Mod Organizer 2's Root Builder will move the toolkit away.** That plugin moves every file it does not
+  know out of the game folder when the game closes, so only the toolkit's dot folders were left. Setup and `skydoctor`
+  now find it, and `python tools/root_builder.py` prints the exclusions to add and which files were moved already.
+- **Antigravity has its own setup:** `bash setup.sh --agent antigravity` registers the guard's hook, and an update refreshes one
+  that you registered by hand with 4.5 or 4.6 (one you changed is left alone, with a warning). The guard now also judges
+  tools of MCP servers that Antigravity calls (#79, #80, #81, #82, #83, #84).
+- **Antigravity: the guard reads workflow scripts (#91, by @paradoxsmokey-cyber in #93).** A `run_workflow` script, given as
+  text or as a file, that writes or deletes a protected file under a name it spells out is refused like the same shell
+  command. A name the script puts together itself still passes, as with `python -c`.
+- **Agent sessions can message each other, across programs.** Setup adds an `agent-mailbox` MCP server for Claude Code,
+  Codex, Antigravity and OpenCode. A message reaches the other session by itself, idle or working. That session treats it as a
+  teammate's request: it acts on it, answers the sender, and asks you when only you can decide. A message never counts
+  as your approval. See `docs/agent-mailbox.md`.
+- **Sessions are addressed by name or by the title you see**, and listed with what each is doing: idle, busy,
+  interrupted or closed. The sender is told what happened to its message. A closed session is never opened; its messages
+  wait for it.
+- **Limits and an off switch for messages.** One session gets at most 60 deliveries an hour and 500 a day, so two agents
+  cannot answer each other without end; past that the sender is told when the next one goes. `python tools/agent-mailbox.py wake off` stops messages from starting sessions
+  on the whole PC; `python tools/agent-mailbox.py remove` takes the server out, and later setup runs leave it out.
+- **The update adds one hook entry** to `.claude/settings.json` (a turn-end hook that waits for messages,
+  `tools/mailbox-wake.sh`), so the guarded update asks before applying it, as for any hook change. Codex needs no new
+  hook. For Codex, use version 0.180.0 or newer: older ones work on a message without showing it.
+- **Updates work while a session is open.** Windows refuses to replace a script that an open Claude Code session is running;
+  the updater now moves the old one aside instead of failing.
+- **Claude Code's own messaging comes first.** `send` from one running Claude Code session to another is refused and names
+  `ListAgents` and `SendMessage`. A session those cannot reach is sent to with `native_unavailable` set to true.
+- **Sessions keep their mailbox names.** A resumed session gets its own name, mail and description back, and a name is
+  never handed to a different session while its record is kept. A message to a name its session has left follows it.
+- **A test runner can keep its queue turn and start the launcher as a child (#95).** A runner that takes a queue
+  turn with its own process and then starts `vr-headless.py run --owner NAME` (or `skyrim-launch.py run`) was
+  refused at start, because the turn was held by a running process, with two warnings about files and slots that
+  were the runner's to handle. The runner now adds `--parent-turn`: the run goes ahead under the runner's turn,
+  leaves the listed files and the slots to it, says so (`turn_left_to_parent`) and exits with the game's own result.
+  The SkyrimNet databases, `SkyrimNet.yaml` and add-on state files named above are the exception: they go back after
+  every run, so set them again before the next one.
+  One such run at a time, and nobody restores the turn's files while that run is alive. Without `--parent-turn` the
+  refusal stands and now names the option. If the run says its own restoration did not finish, the runner must not
+  release.
+- **A "do not launch" marker file outside the two slots is now visible, and Skyrim's queued launchers no longer
+  wait behind one that no slot claim covers.** An install can declare such files (a study's collector pause, an
+  installer's do-not-start file) in a file beside the launch ledger. `shared_claims.py status` then lists each one
+  that is set, with its age. While another session works under a slot, the hold counts as that session's and the
+  slot is the thing to wait for. With both slots free, or held only by a session that waits for the user, the hold
+  is reported as `orphaned`. Under one, `vr-headless.py run --queue` and `skyrim-launch.py run --queue` get no
+  turn, are told it is not a queue wait, and are refused after five minutes with the file, its note and its age,
+  instead of waiting out their timeout. Other games' launchers and a user's play session in the same queue do not
+  get this check. Nothing in the toolkit clears a declared hold. Without the declaration file nothing changes.
+- **A session that only waits for you no longer holds up queued tests.** When files must stay in place until you play,
+  the agent marks its claim with `python tools/shared_claims.py await-user --owner NAME`. A queued test on a private
+  desktop may then go first, never while a game runs. It uses the files that are in place, puts them back afterwards,
+  and the waiting session is told.
+- **A hidden Skyrim VR start is no longer refused by chance.** SteamVR's starter exits seconds after it started the other
+  SteamVR programs. When the launcher read the process list at that very moment, it took them for someone else's: it
+  refused to go on, and left SteamVR running and the test setup in place for you to undo.
+- **A slow start gets more time.** The launcher gave up when the main menu took longer than 180 seconds, which a large load
+  order can need. It now waits 300, and `VR_HEADLESS_MENU_TIMEOUT_S` sets 60 to 3600.
+- **A queued test can list files over 64 MiB** (#73). Such a test was refused; now files are backed up and restored in
+  small pieces. If another session changed a text file of that size during the test, its version is kept, not merged.
+- **Skyrim VR: House Carl still refuses to write**, as in 4.6.0, until `SKYRIM_RUNTIME_ORDER` is set. Reading that order
+  from the save was planned for this release and is now planned for 4.8.
+- Shared preservation core pinned to dbad749 (adds the agent mailbox, its MCP server, its registration and waking; the
+  ledger's reminder; declared files are backed up and restored as a stream).
+
 ## v4.6.0 — 2026-12-23
 
 - **Recycling no longer pushes your own items out of the Recycle Bin.** When a drive's Recycle Bin would pass its

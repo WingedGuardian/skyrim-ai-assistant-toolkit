@@ -63,7 +63,9 @@ STATE_DIR = TOOLS.parent / ".claude" / "backups" / "skyrim-launch"   # $SKYRIM_L
 
 USAGE = ("usage: python tools/skyrim-launch.py run --owner NAME --queue [--test-file PATH]... [--game-file PATH]... "
          "[--approved-at WHEN] [--reason TEXT] [--queue-timeout MIN] [--hold] [--vanilla]\n"
-         "       python tools/skyrim-launch.py run --owner NAME [--vanilla]    (after --hold, once the user confirms)")
+         "       python tools/skyrim-launch.py run --owner NAME [--vanilla]    (after --hold, once the user confirms)\n"
+         "       python tools/skyrim-launch.py run --owner NAME --parent-turn [--vanilla]    (started by the process that "
+         "holds the turn and restores and releases it afterwards)")
 
 
 class Refused(Exception):
@@ -257,7 +259,7 @@ def holds_queued_turn(owner) -> bool:
     """True when `owner` holds both shared slots from a queue turn (a `--hold` that the user reconfirmed)."""
     import shared_claims
     try:
-        ledger = shared_claims.Ledger(shared_claims.write_ledger_path())
+        ledger = shared_claims.Ledger(shared_claims.write_ledger_path(owner=owner))
     except (shared_claims.Refused, OSError, ValueError) as e:
         raise Refused("the launch ledger cannot be read ({}); not launching".format(e))
     return all(ledger.value.get(slot) == owner
@@ -266,12 +268,14 @@ def holds_queued_turn(owner) -> bool:
 
 
 def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanilla, vr=None,
-        popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic, now=time.time, queue=True) -> int:
+        popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic, now=time.time, queue=True,
+        parent_turn=False) -> int:
     root = game_dir()
     program = pick_program(root, vanilla)
     refuse_running_game()
     refuse_without_steam(root)
     vr = vr or _vr()
+    vr.PARENT_TURN = bool(parent_turn)      # `--parent-turn`: claim_live_test joins the parent's turn (issue #95)
     if queue:
         vr.refuse_foreign_claims(owner)
         vr.wait_for_turn(owner, "current", reason, approved_at, timeout_min, files=files, game_files=game_files)
@@ -330,6 +334,14 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
             print("WARNING: a Skyrim process is still running, so {0}'s turn is KEPT and nothing was restored. Once "
                   "every game has closed: `python tools/shared_claims.py restore --owner {0}` (if files were listed), "
                   "then release each slot".format(owner), file=sys.stderr)
+            say_restoration_unfinished(owner, "once every game has closed")
+        elif parent_turn and (parent := vr.parent_still_holds(owner)) is not None:
+            # A runner that took the turn itself started this launcher as its child and asked for this (issue #95):
+            # it restores the listed files and releases the slots after this process has exited.
+            print(json.dumps({"turn_left_to_parent": {
+                "owner": owner, "pid": parent,
+                "note": "the turn's listed files and slots are left to process {}, which holds the turn".format(parent)}}),
+                flush=True)
         else:
             vr.restore_test_files(owner)
             if test_files_restored(owner):
@@ -340,16 +352,41 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
                 print("WARNING: the listed files were not restored, so {}'s turn is KEPT: no other session may launch "
                       "on a half-restored install. Once the game has closed: `python tools/shared_claims.py restore "
                       "--owner {}`, then release each slot".format(owner, owner), file=sys.stderr)
+                say_restoration_unfinished(owner, "once the game has closed")
+        if parent_turn:
+            # Last: until here this run's record kept other sessions off the turn's files (a parent that is gone left
+            # the restore to this run).
+            vr.leave_parent_turn(owner)
     if kept:
         return 3
     return 0 if appeared else 4
+
+
+def say_restoration_unfinished(owner, when) -> None:
+    """The kept turn as a line a parent process can read. vr-headless.py prints the same key, where the exit code
+    cannot carry it, so a runner that starts either launcher looks for one thing. It names the restore only for a
+    turn that listed files: without any, `restore` refuses, and the line would ask for something that cannot be
+    done."""
+    step = ("python tools/shared_claims.py restore --owner {0}, then release each slot" if turn_lists_files(owner) else
+            "release each slot (python tools/shared_claims.py release SLOT --owner {0})").format(owner)
+    print(json.dumps({"restoration_unfinished": {
+        "owner": owner, "next": "{}: {}; do not release the turn before that".format(when, step)}}), flush=True)
+
+
+def turn_lists_files(owner) -> bool:
+    """True when the turn backed up listed files (or that cannot be read: `restore` then says so itself)."""
+    import shared_claims
+    try:
+        return bool(shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path(owner=owner))))
+    except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError):
+        return True
 
 
 def test_files_restored(owner) -> bool:
     """True when the turn holds no listed files, or their restore finished."""
     import shared_claims
     try:
-        held = shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path()))
+        held = shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path(owner=owner)))
     except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError):
         return False
     return not held or bool(held.get("restored"))
@@ -367,8 +404,8 @@ def main(argv) -> int:
     try:
         while i < len(args):
             a = args[i]
-            if a in ("--queue", "--hold", "--vanilla"):
-                opts[a[2:]] = True
+            if a in ("--queue", "--hold", "--vanilla", "--parent-turn"):
+                opts[a[2:].replace("-", "_")] = True
                 i += 1
                 continue
             if a not in ("--owner", "--test-file", "--game-file", "--approved-at", "--reason", "--queue-timeout"):
@@ -393,13 +430,18 @@ def main(argv) -> int:
     if not opts["owner"]:
         print("skyrim-launch: a launch needs --owner NAME\n" + USAGE, file=sys.stderr)
         return 2
+    if opts.get("parent_turn") and opts["queue"]:
+        print("skyrim-launch: --parent-turn is for a run under a turn its parent process already holds; it does not go "
+              "with --queue\n" + USAGE, file=sys.stderr)
+        return 2
     if not opts["queue"] and (opts["hold"] or opts["files"] or opts["game_files"] or opts["approved_at"]):
         print("skyrim-launch: --hold, --test-file, --game-file and --approved-at go with --queue; a reconfirmed "
               "run after --hold uses only --owner (and --vanilla)\n" + USAGE, file=sys.stderr)
         return 2
     try:
         return run(opts["owner"], opts["files"], opts["game_files"], opts["approved_at"], opts["reason"],
-                   opts["timeout"], opts["hold"], opts["vanilla"], queue=opts["queue"])
+                   opts["timeout"], opts["hold"], opts["vanilla"], queue=opts["queue"],
+                   parent_turn=opts.get("parent_turn", False))
     except Refused as e:
         print("REFUSED: {}".format(e), file=sys.stderr)
         return 2

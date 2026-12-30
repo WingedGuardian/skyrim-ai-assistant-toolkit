@@ -9,7 +9,10 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
+import shlex
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -1193,6 +1196,45 @@ def test_to_a_save_folder_waits_for_the_game(bed):
         v.restore("Save92", to=str(s), apply=True)
 
 
+def test_a_slow_folder_search_does_not_hold_up_the_sweeps(bed, monkeypatch):
+    """The search walks the install. Under disk load one took 6.5 minutes, and no save was kept meanwhile."""
+    monkeypatch.setattr(save_vault, "FOLDER_REFRESH_S", -1)
+    monkeypatch.setattr(save_vault.time, "sleep", lambda s: None)
+    released, searching, during, calls = threading.Event(), threading.Event(), [], []
+
+    def factory():
+        calls.append(1)
+        if len(calls) == 2:
+            searching.set()
+            released.wait(1)
+            searching.clear()
+        return bed["vault"]
+    monkeypatch.setattr(bed["vault"], "sweep", lambda: during.append(1) if searching.is_set() else None)
+    until = time.monotonic() + 5
+    save_vault.watch(factory, lambda: len(during) >= 3 or time.monotonic() > until)
+    released.set()
+    assert len(during) >= 3
+
+
+def test_a_folder_found_by_a_later_search_is_watched_and_the_clocks_go_on(bed, tmp_path, monkeypatch):
+    """The new vault was built while the old one went on sweeping: what the old one knows by then counts."""
+    more = tmp_path / "more"
+    more.mkdir()
+    write_pair(more, "Late", age=3600)
+    monkeypatch.setattr(save_vault, "FOLDER_REFRESH_S", -1)
+    monkeypatch.setattr(save_vault.time, "sleep", lambda s: None)
+    old, built = bed["vault"], []
+
+    def factory():
+        built.append(old if not built else Vault(old.root, [bed["saves"], more], is_busy=lambda: False,
+                                                 clock=bed["clock"], reserve_gb=0))
+        return built[-1]
+    until = time.monotonic() + 5
+    save_vault.watch(factory, lambda: bool(old.versions("Late")) or time.monotonic() > until)
+    assert old.versions("Late")
+    assert built[1].state is old.state
+
+
 def test_a_vault_that_recovers_on_refresh_takes_its_lock(bed, tmp_path, monkeypatch):
     ini_root = tmp_path / "ini-vault"
     tries = {"n": 0}
@@ -1204,17 +1246,17 @@ def test_a_vault_that_recovers_on_refresh_takes_its_lock(bed, tmp_path, monkeypa
         return Vault(ini_root, [], is_busy=lambda: False, reserve_gb=0, exts=save_vault.INI_EXTS)
     monkeypatch.setattr(save_vault, "FOLDER_REFRESH_S", -1)
     monkeypatch.setattr(save_vault.time, "sleep", lambda s: None)
-    seen = {}
+    seen, until = {}, time.monotonic() + 5
 
     def stop():
-        if tries["n"] >= 2:
+        if tries["n"] >= 2:                                 # the search ran; the watcher takes the lock a pass later
             from modding_harness.locking import exclusive
             try:
                 with exclusive(ini_root / "status" / "watch.lock", 0):
                     seen["free"] = True
             except TimeoutError:
                 seen["free"] = False
-            return True
+            return not seen["free"] or time.monotonic() > until
         return False
     save_vault.watch(lambda: bed["vault"], stop, flaky)
     assert seen == {"free": False}
@@ -1445,3 +1487,174 @@ def test_a_null_or_numeric_event_time_does_not_break_status(bed, monkeypatch):
     real, good = v.events, versions(v, "Save70")[-1]
     monkeypatch.setattr(v, "events", lambda: list(real()) + [dict(good, id="n", time=None), dict(good, id="i", time=5)])
     assert {e["id"] for e in v.versions("Save70")} == {"n", "i", good["id"]}
+
+
+TASK_NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+
+
+def test_the_logon_task_also_retries_a_stopped_watcher_every_ten_minutes():
+    """A watcher that never started at logon, or died later, is back within ten minutes. IgnoreNew makes each retry a
+    no-op while one runs, so the retry never starts a second watcher."""
+    import xml.etree.ElementTree as ET
+    task = ET.fromstring(save_vault.task_xml("py", "s.py", "", "DOM\\me").split("?>", 1)[1])
+    assert task.find("t:Triggers/t:LogonTrigger", TASK_NS) is not None
+    timer = task.find("t:Triggers/t:TimeTrigger", TASK_NS)
+    assert timer is not None and timer.findtext("t:StartBoundary", namespaces=TASK_NS)
+    repeat = timer.find("t:Repetition", TASK_NS)
+    assert repeat.findtext("t:Interval", namespaces=TASK_NS) == "PT10M"
+    assert repeat.find("t:Duration", TASK_NS) is None, "a duration would end the retries"
+    assert repeat.findtext("t:StopAtDurationEnd", namespaces=TASK_NS) != "true", "it would stop the running watcher"
+    assert task.findtext("t:Settings/t:MultipleInstancesPolicy", namespaces=TASK_NS) == "IgnoreNew"
+
+
+def test_a_watcher_that_dies_records_why_and_the_status_line_shows_it(bed):
+    log = bed["root"] / "status" / "watch.log"
+
+    def stop():
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        save_vault.watch(lambda: bed["vault"], stop, log=log)
+    text = log.read_text(encoding="utf-8")
+    assert "started (pid {})".format(os.getpid()) in text and "stopped: RuntimeError: boom" in text
+    assert "Traceback" in text
+    alive, line = save_vault.watcher_status(bed["root"])
+    assert alive is False and "NOT RUNNING" in line and "stopped: RuntimeError: boom" in line
+
+
+def test_a_watcher_that_could_start_no_vault_records_why(tmp_path):
+    log = tmp_path / "status" / "watch.log"
+
+    def unreachable():
+        raise OSError("Documents unreachable")
+
+    with pytest.raises(SystemExit):
+        save_vault.watch(unreachable, log=log)
+    text = log.read_text(encoding="utf-8")
+    assert "stopped: no vault could start" in text and "Documents unreachable" in text
+
+
+def test_a_watcher_ended_from_outside_is_named_as_such(tmp_path):
+    save_vault.record_watch(tmp_path / "status" / "watch.log", "started (pid 4242)")
+    alive, line = save_vault.watcher_status(tmp_path)
+    assert alive is False and "pid 4242" in line and "no stop record" in line
+
+
+def test_a_second_watcher_leaves_no_record(bed):
+    log = bed["root"] / "status" / "watch.log"
+    with save_vault.exclusive(bed["root"] / "status" / "watch.lock", 0):
+        assert save_vault.watch(lambda: bed["vault"], lambda: True, log=log) == 0
+    assert not log.exists(), "a refused second watcher would hide why the first one stopped"
+
+
+def test_the_watch_record_stays_small(tmp_path):
+    log = tmp_path / "status" / "watch.log"
+    for i in range(3000):
+        save_vault.record_watch(log, "started (pid {}) ".format(i) + "x" * 60)
+    assert log.stat().st_size <= save_vault.WATCH_LOG_MAX
+    assert "started (pid 2999)" in log.read_text(encoding="utf-8")
+
+
+def test_the_cli_watcher_writes_its_record_beside_the_heartbeat(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(save_vault, "watch", lambda *a, **k: seen.update(k) or 0)
+    assert save_vault.main(["--vault", str(tmp_path / "v"), "watch"]) == 0
+    assert seen["log"] == tmp_path / "v" / "status" / "watch.log"
+
+
+def test_a_vault_that_did_not_start_is_named_in_the_start_record(bed):
+    log = bed["root"] / "status" / "watch.log"
+
+    def unreachable():
+        raise OSError("paths file unreadable")
+
+    def stop():
+        raise RuntimeError("end")
+
+    with pytest.raises(RuntimeError):
+        save_vault.watch(lambda: bed["vault"], stop, unreachable, log=log)
+    assert "not started: OSError: paths file unreadable" in log.read_text(encoding="utf-8")
+    save_vault.record_watch(log, "started (pid 4242); not started: OSError: paths file unreadable")
+    line = save_vault.watcher_status(bed["root"])[1]
+    assert "paths file unreadable" in line and "ended by a shutdown" not in line
+
+
+def test_a_watcher_starting_beside_a_brief_status_probe_still_runs(bed):
+    """watcher_status takes watch.lock for a moment; a watcher starting then must wait, not exit."""
+    import threading
+    lock = save_vault.exclusive(bed["root"] / "status" / "watch.lock", 0)
+    lock.__enter__()
+    threading.Timer(0.5, lambda: lock.__exit__(None, None, None)).start()
+    log = bed["root"] / "status" / "watch.log"
+    assert save_vault.watch(lambda: bed["vault"], lambda: True, log=log) == 0
+    assert "started (pid" in log.read_text(encoding="utf-8")
+
+
+def test_a_retry_beside_a_running_watcher_exits_before_any_discovery(tmp_path, monkeypatch):
+    """The ten-minute retry must cost nothing while a watcher runs: no folder search, no record."""
+    root = tmp_path / "v"
+    (root / "status").mkdir(parents=True)
+    monkeypatch.setattr(save_vault, "discover", lambda *a, **k: pytest.fail("searched for save folders"))
+    with save_vault.exclusive(root / "status" / "watch.lock", 0):
+        assert save_vault.main(["--vault", str(root), "watch"]) == 0
+    assert not (root / "status" / "watch.log").exists()
+
+
+def test_a_stop_record_is_one_capped_line(bed):
+    log = bed["root"] / "status" / "watch.log"
+
+    def stop():
+        raise RuntimeError("first line\nsecond line " + "x" * 5000)
+
+    with pytest.raises(RuntimeError):
+        save_vault.watch(lambda: bed["vault"], stop, log=log)
+    header = [line for line in log.read_text(encoding="utf-8").splitlines() if " stopped: " in line]
+    assert len(header) == 1 and "first line second line" in header[0] and len(header[0]) < 2200
+    assert "first line second line" in save_vault.watcher_status(bed["root"])[1]
+
+
+def test_without_pythonw_the_task_has_no_retry_that_would_open_a_console(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    exe = tmp_path / "python.exe"
+    exe.write_text("")
+    monkeypatch.setattr(save_vault, "os", SimpleNamespace(name="nt", environ={}))
+    monkeypatch.setattr(save_vault.sys, "executable", str(exe))
+    monkeypatch.setattr(save_vault.getpass, "getuser", lambda: "fixture-user")
+    # task_command is the only way install_task reaches schtasks: replaced, so no real task can ever be registered
+    monkeypatch.setattr(save_vault, "task_command", lambda *a, **k: SimpleNamespace(stdout="", stderr="", returncode=0))
+    monkeypatch.setattr(save_vault.subprocess, "run", lambda *a, **k: pytest.fail("ran a process"))
+    monkeypatch.setattr(save_vault, "default_root", lambda: tmp_path)
+    assert save_vault.install_task("") == 0
+    xml = (tmp_path / "status" / "task.xml").read_text(encoding="utf-16")
+    assert "<LogonTrigger>" in xml and "<TimeTrigger>" not in xml
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a Windows task")
+def test_registering_the_task_again_keeps_the_options_it_had(tmp_path, monkeypatch):
+    """`--folder` lives only in the task. The changelog tells users to run a bare install-task once."""
+    import types
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("HARNESS_FIXTURE_ROOT", raising=False)
+    monkeypatch.setenv("SAVE_VAULT_DIR", str(tmp_path / "vault"))
+    monkeypatch.setattr(save_vault.getpass, "getuser", lambda: "fixture-user")
+    had = save_vault.task_xml("C:/Py/pythonw.exe", "C:/x/save_vault.py", '--project "C:/x" --folder "E:/Old & saves" ', "me")
+    monkeypatch.setattr(save_vault, "task_command", lambda *a, **k: types.SimpleNamespace(
+        stdout=had if a[0] == "/Query" else "ok", stderr="", returncode=0))
+    assert save_vault.main(["install-task"]) == 0
+    made = (tmp_path / "vault" / "status" / "task.xml").read_text(encoding="utf-16")
+    assert '--folder "E:/Old &amp; saves"' in made
+    assert save_vault.main(["--folder", "F:/New", "install-task"]) == 0
+    made = (tmp_path / "vault" / "status" / "task.xml").read_text(encoding="utf-16")
+    assert '--folder "F:/New"' in made and '--folder "E:/Old &amp; saves"' in made
+    had, before = had.replace("Old", "???"), made                                    # letters the console cannot write
+    with pytest.raises(SystemExit) as stopped:
+        save_vault.main(["--folder", "G:/Asked for", "install-task"])
+    assert (tmp_path / "vault" / "status" / "task.xml").read_text(encoding="utf-16") == before
+    said = str(stopped.value)
+    assert "???" in said and "G:/Asked for" in said                      # every folder that has to be named again
+    had = ""                                                             # `uninstall-task` has run
+    remove, command = re.findall(r"^  python tools/save_vault\.py (.+)$", said, re.M)
+    assert save_vault.main(shlex.split(remove)) == 0
+    assert save_vault.main(shlex.split(command.replace("FULL PATH", "H:/Typed in"))) in (0, None)
+    made = (tmp_path / "vault" / "status" / "task.xml").read_text(encoding="utf-16")
+    assert '--folder "H:/Typed in"' in made                              # the printed command runs as printed

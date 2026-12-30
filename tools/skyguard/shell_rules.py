@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import os
 import re
+import time
 
 from . import anchored
 from . import audit as _audit
 from . import deletes
 from . import lift_rules
+from . import loops
 from . import mcp_rules
 from . import paths
 from . import rules
@@ -95,8 +97,53 @@ def resaver_native_direct(command: str, parsed) -> str:
     return ""
 
 
+# What a loop does with each of its names counts for these: files that go, or a plugin that is written over. Not for the
+# rules about tools, whose limits were priced on commands as written (a loop of Champollion runs into a scratch folder).
+LOOP_NEVER = frozenset(("S-SAVE-STORE", "S-SAVE-LOCK", "S-SELF-STATE", "S-SELF-TRANSCRIPT"))     # engine.NEVER_SHADOW's
+LOOP_RULES = LOOP_NEVER | {"S-DEL-INSTALL", "S-DEL-CONFIG", "S-DEL-MO2", "S-DEL-UNRESOLVED", "S-MOVE-ROOT", "S-WRITE-PLUGIN"}
+
+
 def decide(command: str, roots: paths.Roots, audit: _audit.Audit, cwd: str = "", shell: str = "",
            env=None, parsed=None, transcript: str = "") -> Verdict:
+    """The verdict on COMMAND as written and, unless that is a refusal, on what its `for` loops run (loops.py)."""
+    verdict = _decide(command, roots, audit, cwd, shell, env, parsed, transcript)
+    if shell not in ("", "bash") or verdict.decision == "deny" and not audit.holding:
+        return verdict
+    first, never, stop = None, None, time.monotonic() + loops.SECONDS
+    for text in loops.written_out(command):
+        if time.monotonic() > stop:
+            break
+        found = _decide_reading(text, roots, cwd, env, transcript)
+        first = first or found
+        if found and found[0] in LOOP_NEVER:
+            never = found[1]
+        # `guards off` (audit.holding) lets an ordinary refusal through, so the other readings are looked at too.
+        if never or found and not audit.holding:
+            break
+    if first and verdict.decision != "deny":
+        audit.rule(HOOK, first[0], "deny", first[1].reason)
+        verdict = first[1]._replace(never=verdict.never or first[1].never)
+    return verdict._replace(never=never) if never and never is not verdict else verdict
+
+
+def _decide_reading(text: str, roots, cwd: str, env, transcript: str):
+    """(rule, refusal) when a text that a loop was written out to is refused by one of LOOP_RULES, else None. A text that
+    cannot be read or judged adds nothing: the command as written has its verdict already."""
+    read = shellparse.parse(text, "bash")
+    if not read.ok:
+        return None
+    quiet = _audit.Audit("")
+    quiet.raw = lambda line: None
+    try:
+        found = _decide(text, roots, quiet, cwd, "bash", env, read, transcript)
+    except Exception:  # noqa: BLE001 -- see above
+        return None
+    rule = next((rule for rule, decision in quiet.fired if decision == "deny"), "")
+    return (rule, found) if found.decision == "deny" and rule in LOOP_RULES else None
+
+
+def _decide(command: str, roots: paths.Roots, audit: _audit.Audit, cwd: str = "", shell: str = "",
+            env=None, parsed=None, transcript: str = "") -> Verdict:
     """cwd: the payload's working directory, RAW (any spelling; targets normalises it). shell: "bash",
     "powershell", "cmd", or "" for unknown (parsed as bash AND PowerShell, R5). Both default so every existing
     caller stays valid (Plan 4 handshake). env: where `~`, $HOME and %USERPROFILE% resolve from (os.environ).

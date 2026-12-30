@@ -4,11 +4,12 @@
 # This script is designed to be run FROM your Skyrim folder, after
 # extracting the toolkit zip into it. It configures everything in-place.
 #
-# Usage: bash setup.sh [--agent claude|codex|all|auto|generic|opencode] [--lock] [--save-lock|--no-save-lock]
+# Usage: bash setup.sh [--agent claude|codex|all|auto|generic|opencode|antigravity] [--lock] [--save-lock|--no-save-lock]
 #   --agent auto    (the default) every agent found on PATH; when none is found, all of them
 #   --agent claude  Claude Code only      --agent codex  Codex only (Windows only)
-#   --agent all     every named adapter (`both` is accepted as another name for it)
+#   --agent all     Claude Code, Codex where supported, and OpenCode (`both` is an alias)
 #   --agent generic portable instructions only; --agent opencode OpenCode V1 plugin files
+#   --agent antigravity  portable instructions and Antigravity workspace hook
 #   --lock          also apply the Layer 2 read-only lock to the vanilla masters and archives.
 #                   OFF unless you pass it (bash tools/skyguard.sh lock unlock <file> lifts it again).
 #   --save-lock     lock the saves so no agent or script can delete or change them (Windows only; unlocking
@@ -21,13 +22,14 @@ set -e
 # --- Options: checked before anything is written ----------------------------------------------------------
 # An unknown option or --agent value is a usage error (exit 2) and nothing is touched.
 usage() {
-    echo "usage: bash setup.sh [--agent claude|codex|all|auto|generic|opencode] [--lock] [--save-lock|--no-save-lock]"
+    echo "usage: bash setup.sh [--agent claude|codex|all|auto|generic|opencode|antigravity] [--lock] [--save-lock|--no-save-lock]"
     echo "  --agent auto    the default: every agent found on PATH (claude, codex, opencode); all of them when none is found"
     echo "  --agent claude  configure Claude Code only"
     echo "  --agent codex   configure Codex only (Windows only)"
     echo "  --agent generic configure the neutral instructions/runtime; host interception must be supplied"
     echo "  --agent opencode configure the OpenCode V1 CLI target (running-host blocking unqualified)"
-    echo "  --agent all     configure both (\`both\` means the same)"
+    echo "  --agent antigravity  configure portable instructions and the Antigravity workspace hook"
+    echo "  --agent all     configure Claude Code, Codex where supported, and OpenCode (\`both\` is an alias)"
     echo "  --lock          also lock the vanilla masters and archives read-only (off unless you ask)"
     echo "  --save-lock     lock the saves against any delete or change (Windows; asked when neither flag is given)"
     echo "  --no-save-lock  leave save locking off without asking"
@@ -63,9 +65,9 @@ while [ $# -gt 0 ]; do
     esac
 done
 case "$AGENT_ARG" in
-    claude|codex|all|auto|generic|opencode) ;;
+    claude|codex|all|auto|generic|opencode|antigravity) ;;
     both) AGENT_ARG="all" ;;
-    *) echo "setup.sh: --agent must be claude, codex, all (or both), auto, generic or opencode, not '$AGENT_ARG'. Nothing was changed." >&2
+    *) echo "setup.sh: unknown --agent value '$AGENT_ARG'. Nothing was changed." >&2
        usage >&2; exit 2 ;;
 esac
 
@@ -105,12 +107,13 @@ if [ "$AGENT_ARG" = "auto" ]; then
 else
     AGENT_SEL="$AGENT_ARG"
 fi
-DO_CLAUDE=""; DO_CODEX=""; DO_PORTABLE=""; DO_OPENCODE=""
+DO_CLAUDE=""; DO_CODEX=""; DO_PORTABLE=""; DO_OPENCODE=""; DO_ANTIGRAVITY=""
 case "$AGENT_SEL" in
     claude) DO_CLAUDE=1 ;;
     codex) DO_CODEX=1 ;;
     generic) DO_PORTABLE=1 ;;
     opencode) DO_OPENCODE=1 ;;
+    antigravity) DO_ANTIGRAVITY=1 ;;
     all) DO_CLAUDE=1; DO_CODEX=1; DO_OPENCODE=1 ;;
 esac
 # --- A toolkit update re-runs setup: the agents this install was set up for, never what PATH holds -----------------
@@ -130,7 +133,7 @@ recorded_agents() {
     [ -f "$AGENTS_RECORD" ] || return 0
     for word in $(tr -d '\r' < "$AGENTS_RECORD"); do
         case "$word" in
-            claude|codex|generic|opencode) case " $out " in *" $word "*) ;; *) out="${out:+$out }$word" ;; esac ;;
+            claude|codex|generic|opencode|antigravity) case " $out " in *" $word "*) ;; *) out="${out:+$out }$word" ;; esac ;;
         esac
     done
     printf '%s' "$out"
@@ -157,7 +160,7 @@ if [ "$AGENT_ARG" = "auto" ] && { [ -n "$GUARDED_UPDATE_PYTHON" ] || [ -n "$UPDA
     fi
     # (legacy_agents always names one, so an update always has a list.) Codex off Windows is left out: the record may
     # come from a Windows shell of the same install, and Codex is not supported here.
-    DO_CLAUDE="" DO_CODEX="" DO_PORTABLE="" DO_OPENCODE=""      # exactly this install's agents
+    DO_CLAUDE="" DO_CODEX="" DO_PORTABLE="" DO_OPENCODE="" DO_ANTIGRAVITY="" # exactly this install's agents
     AGENT_SEL=""
     for word in $UPDATE_AGENTS; do
         case "$word" in
@@ -165,6 +168,7 @@ if [ "$AGENT_ARG" = "auto" ] && { [ -n "$GUARDED_UPDATE_PYTHON" ] || [ -n "$UPDA
             codex) [ -n "$CODEX_WIN" ] || continue; DO_CODEX=1 ;;
             generic) DO_PORTABLE=1 ;;
             opencode) DO_OPENCODE=1 ;;
+            antigravity) DO_ANTIGRAVITY=1 ;;
             *) continue ;;
         esac
         AGENT_SEL="${AGENT_SEL:+$AGENT_SEL }$word"
@@ -783,6 +787,12 @@ if [ -n "$MO2_INSTANCE" ]; then
     echo "    Mods:     $MO2_MODS"
     echo "  NOTE: MO2 builds a VIRTUAL Data/ folder at launch -- there is no merged Data/ on disk."
     echo "        Your mods' real files live under the mods folder above, one folder per mod."
+    # Root Builder moves the toolkit out of the game folder when the game closes, and nothing else would say why.
+    if [ -n "$PYTHON_PATH" ] && [ -f "$GAME_DIR/tools/root_builder.py" ]; then
+        _rb="$("$PYTHON_PATH" -B "$GAME_DIR/tools/root_builder.py" --root "$GAME_DIR" --ini "$MO2_INI" 2>/dev/null)" || {
+            [ -z "$_rb" ] || printf '%s\n' "$_rb" | sed 's/^/  /; 1s/^  /  WARNING: /'
+        }
+    fi
 elif [ -d "$CONFIG_DIR" ]; then
     echo "  Mod manager: not MO2 (stock layout / Vortex -- mods deploy into the game's Data/)"
 fi
@@ -1242,7 +1252,7 @@ DOC_PLACEHOLDERS='{{GAME_ROOT}}\|{{CONFIG_DIR}}\|{{LOADORDER_DIR}}\|{{SKYRIM_FOL
 for DOC in CLAUDE.md AGENTS.md; do
 case "$DOC" in
     CLAUDE.md) DOC_ON="$DO_CLAUDE" ;;
-    *) DOC_ON="${DO_CODEX}${DO_PORTABLE}${DO_OPENCODE}" ;;
+    *) DOC_ON="${DO_CODEX}${DO_PORTABLE}${DO_OPENCODE}${DO_ANTIGRAVITY}" ;;
 esac
 echo ""
 if [ -z "$DOC_ON" ]; then
@@ -1472,6 +1482,41 @@ else
     fi
 fi
 
+# --- Messages between agent sessions (4.7): the shared core's agent-mailbox MCP server ---
+# Registered for the agents this run configures: Claude Code in .mcp.json and settings.local.json, Codex as one marked
+# block in .codex/config.toml (only where its hooks are configured: Codex is Windows-only here), Antigravity in
+# .agents/mcp_config.json (below, once its own hook is registered), OpenCode in .opencode/opencode.json, where its plugin
+# agent-mailbox.js finds it. It runs this install's
+# vendored core with the hooks' interpreter (docs/agent-mailbox.md). `python tools/agent-mailbox.py remove` takes it
+# out, and --unless-removed then keeps this step from adding it back. A refusal (an agent-mailbox entry this toolkit
+# did not write) is a warning, not a failed setup: nothing else depends on the mailbox.
+MBX_HOSTS=""
+if [ -n "$DO_CLAUDE" ]; then MBX_HOSTS="claude"; fi
+if [ -n "$DO_CODEX" ] && [ "$CODEX_STATE" = "configured" ] && [ "$HOOKS_MISSING_CODEX" = 0 ]; then
+    MBX_HOSTS="${MBX_HOSTS:+$MBX_HOSTS,}codex"            # its tools are auto-approved: only where its hooks are whole
+fi
+if [ -n "$DO_OPENCODE" ] && [ -f "$GAME_DIR/.opencode/plugins/agent-mailbox.js" ]; then
+    MBX_HOSTS="${MBX_HOSTS:+$MBX_HOSTS,}opencode"
+fi
+MBX_WARNING=""
+register_mailbox() {                                      # $1: the hosts
+    echo ""
+    echo "Agent mailbox: sessions of different agents on this PC can message each other (docs/agent-mailbox.md)."
+    if [ -z "$PYTHON_PATH" ]; then
+        echo "  Not set up: it needs Python 3.10+. Install it and re-run setup.sh."
+        MBX_WARNING="  - WARNING: the agent mailbox is not set up: it needs Python 3.10+."$'\n'
+    else
+        MBX_RC=0
+        MBX_OUT=$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$PYTHON_PATH" -B "$PY_ROOT/tools/agent-mailbox.py" \
+            setup --unless-removed --hosts "$1" 2>&1) || MBX_RC=$?
+        printf '%s\n' "$MBX_OUT" | sed 's/^/  /'
+        if [ "$MBX_RC" != 0 ]; then
+            MBX_WARNING="  - WARNING: the agent mailbox is not set up for every agent (exit $MBX_RC, above); nothing else depends on it."$'\n'
+        fi
+    fi
+}
+if [ -n "$MBX_HOSTS" ]; then register_mailbox "$MBX_HOSTS"; fi
+
 # --- Which agent ends up configured, said plainly ---
 CLAUDE_STATE="not configured"
 if [ -f "$GAME_DIR/CLAUDE.md" ] && ! grep -q "$DOC_PLACEHOLDERS" "$GAME_DIR/CLAUDE.md"; then CLAUDE_STATE="configured"; fi
@@ -1481,6 +1526,54 @@ if [ -f "$GAME_DIR/AGENTS.md" ] && ! grep -q "$DOC_PLACEHOLDERS" "$GAME_DIR/AGEN
 # What this run could not do. The banner, the agent lines and the exit status must agree: an agent gating on the exit
 # code reported a 3.x upgrade or a lost hook as a success (review 2026-11-04).
 SETUP_PROBLEMS=""
+# Said in the final summary without failing the run (an update must not fail over a hook the user set up by hand).
+SETUP_WARNINGS="$MBX_WARNING"
+ANTIGRAVITY_READY=""
+AG_DISABLED="  - WARNING: Antigravity's hook is registered but disabled (\"enabled\": false in .agents/hooks.json): Antigravity is NOT guarded."$'\n'
+
+if [ -n "$DO_ANTIGRAVITY" ]; then
+    ANTIGRAVITY_INSTALLER="$PY_ROOT/tools/adapters/antigravity/install.py"
+    # An update refreshes the toolkit's entry too. The hook file is outside the update's journal; a rollback re-runs
+    # the restored setup, which from this release on writes the installed registration back. (4.5.x's setup leaves
+    # the refreshed one: its adapter allows the tools it does not know, as before.) Other registrations never change.
+    ANTIGRAVITY_ACTION="--apply"
+    if [ -z "$PYTHON_PATH" ] || [ "$AGENTS_DOC_STATE" != "configured" ] || [ ! -f "$ANTIGRAVITY_INSTALLER" ]; then
+        SETUP_PROBLEMS="$SETUP_PROBLEMS  - Antigravity setup needs Python, portable instructions and its hook installer."$'\n'
+    else
+        AG_RC=0
+        MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$PYTHON_PATH" -B "$ANTIGRAVITY_INSTALLER" \
+            --root "$PY_ROOT" "$ANTIGRAVITY_ACTION" || AG_RC=$?
+        if [ "$AG_RC" = 0 ]; then
+            ANTIGRAVITY_READY=1
+        elif [ "$AG_RC" = 5 ]; then
+            ANTIGRAVITY_READY=1
+            SETUP_WARNINGS="$SETUP_WARNINGS$AG_DISABLED"
+        else
+            SETUP_PROBLEMS="$SETUP_PROBLEMS  - Antigravity hook registration could not be verified. Review the message above, then run bash setup.sh --agent antigravity."$'\n'
+        fi
+    fi
+elif [ -n "$UPDATE_AGENTS_FROM" ] && [ -n "$PYTHON_PATH" ] && [ -f "$GAME_DIR/.agents/hooks.json" ] \
+        && [ -f "$PY_ROOT/tools/adapters/antigravity/install.py" ]; then
+    # 4.5.x had no Antigravity target: its docs had the user run install.py --apply by hand, which no setup record
+    # names. A toolkit update refreshes that entry when it finds one; one it cannot update is reported, never a failure.
+    AG_RC=0
+    MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$PYTHON_PATH" -B "$PY_ROOT/tools/adapters/antigravity/install.py" \
+        --root "$PY_ROOT" --refresh || AG_RC=$?
+    if [ "$AG_RC" = 0 ] || [ "$AG_RC" = 5 ]; then
+        # Recorded, later updates run the full Antigravity setup, which needs the portable instructions configured.
+        if [ "$AGENTS_DOC_STATE" = "configured" ]; then ANTIGRAVITY_READY=1; fi
+    fi
+    if [ "$AG_RC" = 5 ]; then
+        SETUP_WARNINGS="$SETUP_WARNINGS$AG_DISABLED"
+    elif [ "$AG_RC" = 4 ]; then
+        SETUP_WARNINGS="$SETUP_WARNINGS  - WARNING: Antigravity's hook was left unchanged (message above). If the adapter it names is gone, Antigravity is NOT guarded: review .agents/hooks.json, then run bash setup.sh --agent antigravity."$'\n'
+    fi
+fi
+if [ -n "$ANTIGRAVITY_READY" ]; then
+    MBX_WARNING=""
+    register_mailbox antigravity
+    SETUP_WARNINGS="$SETUP_WARNINGS$MBX_WARNING"
+fi
 if [ "$HOOKS_MISSING" != 0 ]; then
     SETUP_PROBLEMS="$SETUP_PROBLEMS  - $HOOKS_MISSING hook file(s) are missing (see MISSING above). Re-extract the toolkit zip."$'\n'
 fi
@@ -1621,6 +1714,9 @@ echo "  House Carl   -- record queries and validated plugin authoring for both a
 echo "                  no game needed). Separate setup: docs/housecarl.md (pinned backend, private environment,"
 echo "                  explicit order authority)."
 echo ""
+if [ -n "$SETUP_WARNINGS" ]; then
+    printf '%s\n' "$SETUP_WARNINGS"
+fi
 if [ -n "$SETUP_PROBLEMS" ]; then
     echo "Setup did NOT finish: fix what is listed under Setup INCOMPLETE above, then run bash setup.sh again."
 else
@@ -1631,7 +1727,7 @@ fi
 # these; see AGENTS_RECORD above). Best effort: a record that cannot be written leaves an update to read the files.
 RECORD_AGENTS="$(recorded_agents)"
 # An update that guessed (an install set up before 4.4.1) records the guess: the next update would guess the same.
-THIS_RUN="${DO_CLAUDE:+claude} ${DO_CODEX:+codex} ${DO_PORTABLE:+generic} ${DO_OPENCODE:+opencode}"
+THIS_RUN="${DO_CLAUDE:+claude} ${DO_CODEX:+codex} ${DO_PORTABLE:+generic} ${DO_OPENCODE:+opencode} ${ANTIGRAVITY_READY:+antigravity}"
 # A plain auto run records the agents it FOUND, never the "all" it widens two found agents (or none) to: that would
 # bring back agents at every later update.
 [ "$AGENT_ARG" = "auto" ] && [ -z "$UPDATE_AGENTS_FROM" ] && THIS_RUN="$AGENTS_FOUND"

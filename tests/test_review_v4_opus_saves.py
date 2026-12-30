@@ -201,7 +201,8 @@ def test_reading_save_locking_stays_allowed(tmp_path, command):
 
 
 @pytest.mark.parametrize("rel", [".claude/backups/.save-sentinel.json", ".modding-agent-harness/save-lock-folders.json",
-                                 ".modding-agent-harness/save-lock-exempt.json", "tools/session-charter.sh"])
+                                 ".modding-agent-harness/save-lock-exempt.json", "tools/session-charter.sh",
+                                 "tools/mailbox-wake.sh"])
 def test_what_the_sentinel_and_the_locks_rely_on_is_a_guard_file(tmp_path, rel):
     assert "S-SELF-GUARD" in _judge(tmp_path, "echo x > " + rel)[1]
 

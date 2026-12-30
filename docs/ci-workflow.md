@@ -2,7 +2,7 @@
 
 > For a development clone: `tests/` and `scripts/prepush-gate.py` are not in the release zip.
 
-CI uses the [core-owned policy](https://github.com/WingedGuardian/modding-agent-harness/blob/50a993ba807d4c1e513cedef19b709fa2cf91ce0/CONTRIBUTING.md),
+CI uses the [core-owned policy](https://github.com/WingedGuardian/modding-agent-harness/blob/43aa26ab84bd5eb0906ecfc6f097b29afa3a8575/CONTRIBUTING.md),
 pinned independently of the runtime harness revision.
 
 ## Pull request and issue text
@@ -53,6 +53,13 @@ load-sensitive suites. Of ten red
 full runs in the last week of October 2026, seven failed on something this gate
 catches at the desk in minutes. The maintainers' clones install it as a git
 `pre-push` hook; `--no-verify` is not a workflow.
+
+The gate checks Git, a working Bash, and a Python 3.10+ environment with the
+locked developer tools before running the suite. Set `TOOLKIT_BASH` to select a
+working Bash when the system command resolves to a WSL launcher. A successful
+run can reuse the selected tests on the same clean commit, comparison base,
+toolchain, and environment. Collection, drift, lint and the private install
+path scan still run. Use `--no-reuse` for a fresh run of all selected tests.
 
 Retry failed jobs on the same revision while retaining original failures and
 passing legs. Reports bind the source head and tested merge candidate and show

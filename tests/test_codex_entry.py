@@ -275,6 +275,66 @@ def test_plugin_write_is_denied(tmp_path, entry):
 
 
 @pytest.mark.parametrize("entry", ENTRIES)
+def test_unread_agent_mail_rides_an_allowed_call_and_never_a_denied_one(tmp_path, entry):
+    """Codex gets no prompt hook from the toolkit, so the agent-mailbox line rides the answer to an allowed tool call
+    (user decision 2026-12-24); a refusal's text stays the rule's alone."""
+    from modding_harness import mailbox, processes
+    root = _install(tmp_path)
+    box = mailbox.Mailbox(tmp_path / "mailbox")
+    # Found by the conversation, as Codex names it in every hook call. This test program is Python, never the hook's host.
+    me = box.join("codex-skyrim", "codex", str(root), host_process=processes.process_identity(os.getpid()),
+                  session_id=json.loads(_benign(root))["session_id"])
+    other = box.join("claude-skyrim", "claude", str(root))
+    try:
+        other.send("codex-skyrim", "the build passed")
+        env = {"MODDING_HARNESS_MAILBOX_DIR": str(tmp_path / "mailbox")}
+        r = _run(entry, root, "pre-tool", _benign(root), env)
+        assert r.returncode == 0, r.stderr
+        body = json.loads(r.stdout)["hookSpecificOutput"]
+        assert "permissionDecision" not in body, body
+        assert "MAILBOX: 1 unread message for you (codex-skyrim) from claude-skyrim" in body["additionalContext"]
+        r = _run(entry, root, "pre-tool", _plugin_write(root), env)
+        body = json.loads(r.stdout)["hookSpecificOutput"]
+        assert body["permissionDecision"] == "deny" and "MAILBOX" not in body["permissionDecisionReason"], body
+    finally:
+        me.close()
+        other.close()
+
+
+def test_a_test_run_never_reads_the_machine_s_mailbox(monkeypatch):
+    from skyguard import run
+    from modding_harness import mailbox
+    monkeypatch.setattr(mailbox, "notice_from_hook", lambda raw: "MAILBOX: from the machine's store")
+    monkeypatch.setattr(run, "_recovery_deadline", lambda: float("inf"))     # run's clock started at import time
+    monkeypatch.delenv("MODDING_HARNESS_MAILBOX_DIR", raising=False)
+    assert run._mail_note("{}") == ""                    # PYTEST_CURRENT_TEST is set: no mailbox was named
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setenv("HARNESS_FIXTURE_ROOT", "x")                 # the other test marker
+    assert run._mail_note("{}") == ""
+    monkeypatch.setenv("MODDING_HARNESS_MAILBOX_DIR", "named-by-the-test")
+    assert run._mail_note("{}") == "MAILBOX: from the machine's store"
+
+
+def test_the_mail_note_comes_before_a_guard_s_own_advice():
+    """codex._cap keeps the head of an oversized context, so a long warning must not push the note out."""
+    from skyguard import run
+    from skyguard.verdict import Verdict
+    v = run._with_note(Verdict("allow", context="x" * 9000), "MAILBOX: 1 unread")
+    assert v.context.startswith("MAILBOX: 1 unread\n\n") and v.decision == "allow"
+    assert run._with_note(Verdict("allow"), "MAILBOX: 1 unread").context == "MAILBOX: 1 unread"
+
+
+def test_the_mail_note_is_skipped_past_the_engine_deadline(monkeypatch):
+    """A slow mailbox folder must not run into the watchdog, whose exit the wrapper turns into a refusal."""
+    from skyguard import run
+    from modding_harness import mailbox
+    monkeypatch.setattr(mailbox, "notice_from_hook", lambda raw: "MAILBOX: x")
+    monkeypatch.setenv("MODDING_HARNESS_MAILBOX_DIR", "named-by-the-test")
+    monkeypatch.setattr(run, "_recovery_deadline", lambda: 0.0)
+    assert run._mail_note("{}") == ""
+
+
+@pytest.mark.parametrize("entry", ENTRIES)
 def test_engine_crash_is_a_deny(tmp_path, entry):
     r = _fire_row(tmp_path, entry, "pre-tool", "exit3")
     assert r.returncode == 0

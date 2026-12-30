@@ -18,29 +18,9 @@ A modded Skyrim installation. Adapt paths and version-specific notes to your Sky
 - **Mod data**: `Data/` (ESPs, BSAs, meshes, textures, scripts)
 {{MOD_MANAGER_PATHS}}
 
-## Installed Modding Tools
-
-All under `tools/`:
-
-| Tool | Purpose | Usage |
-|------|---------|-------|
-| **Champollion** | Decompile Papyrus `.pex` → `.psc` | `tools/Champollion/Champollion.exe input.pex` |
-| **Caprica** | Compile Papyrus `.psc` → `.pex` | `tools/Caprica/Caprica.exe`; exact command (bare filename, two `-i`) in skill `skyrim-context` |
-| **XEditLib.dll** | Programmatic ESP/ESM reading via FFI | Load with koffi in Node.js (skill `xelib`) |
-| **Spriggit** | ESP ↔ YAML/JSON conversion (.NET) | `spriggit serialize ...` |
-| **AutoMod CLI** | NIF meshes, BSA archives, audio, MCM, ESP one-liners | `bash tools/automod-cli.sh <module> <command> --json` |
-| **PyFFI** | NIF geometry edit — **NiTriShape (LE-format) ONLY** (any modern Python with setuptools) | PyFFI / PyNifly below; skill `skyrim-nif` |
-| **PyNifly** | NIF read/write incl. **BSTriShape (SSE)** + **animation/controller authoring** (Python, prebuilt DLL) | PyFFI / PyNifly below; skill `skyrim-nif` |
-| **ReSaver CLI** | Headless `.ess` save parse / query / cross-reference / clean | `bash tools/resaver-cli.sh <op> <save.ess>`; ops, rules, backends: skill `skyrim-save` (writes are dry-run unless `--apply`, always a NEW file) |
-| **cosave-info** | READ-ONLY structural survey of an SKSE `.skse` co-save → JSON (which mods stashed co-save data + how much) | `bash tools/cosave-cli.sh <cosave.skse>` (Python 3; the cosave sits next to its `.ess`) |
-| **skyrim-winner** | **"Which plugin actually wins this record?"** Loads the FULL active load order into xEdit. | `bash tools/skyrim-winner.sh <winner\|chain> <formid> [plugin]` · `... conflicts <plugin>` -- needs **xeditlib**; skill `triage-and-conflicts` |
-| **papyrus-triage** | Turns `Papyrus.N.log` into bucketed, attributed counts. Rows **sum to the entry count**; the not-shown row prints even at zero. | `python tools/papyrus-triage.py [logfile] [--top N] [--all]` |
-| **crash-triage** | Reduces CrashLogger dumps (~5.5k lines each) to ranked signatures and labels the ones your knowledgebase already ruled on. | `python tools/crash-triage.py [dir\|file] [--frames N] [--all]` |
-| **DevBench** | **LIVE in-game** inspect / console / Papyrus / scenario via a localhost REST+MCP server — only while the game is actually running | `bash tools/devbench-cli.sh <verb>`; skill `devbench` |
-
 - Use DevBench for live game work (pausing: skill `devbench`); verify in-game. **Launch only via the queue**, with user approval (VR `vr-headless.sh`, SE/AE `skyrim-launch.py`; exact commands: skill `devbench`); nothing else may start Skyrim or SteamVR.
 
-> **Note**: only papyrus-triage, crash-triage and cosave-info are bundled (Python 3). How to install and verify each one: `docs/installing-tools.md`.
+Commands and tool-specific limits are in [Installed Modding Tools](#installed-modding-tools) below.
 
 ## Where the rest lives
 
@@ -90,46 +70,29 @@ Nexus also has a free API (versions, changelogs, dependencies). `bash tools/nexu
 
 ## Knowledgebase
 
-`KNOWLEDGEBASE.md` (project root) is the master reference for all discovered quirks, gotchas, and cross-version differences. **Always consult it before making changes** to avoid repeating past mistakes.
-
-### Two files, and which one to WRITE to
-
-| file | owner | shipped in the zip? |
-|---|---|---|
-| `KNOWLEDGEBASE.md` | the toolkit | **yes** — replaced on every update |
-| `KNOWLEDGEBASE.local.md` | **you**: your facts AND your instructions | **never** — the release refuses to contain it |
-
-**Standing instruction**: after every debugging session, mod investigation, or web
-research, extract any new facts (engine quirks, VR vs SSE differences, API gotchas,
-tool limitations) and append them to **`KNOWLEDGEBASE.local.md`**, creating it if it
-does not exist. Read both files; write only to the local one. If the install is a git
-repository that does not ignore that file, commit it alone by explicit path (`git add -- <file>`, then
-`git commit -m "KB notes" -- <file>`). Never push.
+**Read both knowledgebase files before making changes to avoid repeating past mistakes.** The project-root
+`KNOWLEDGEBASE.md` is the reference for engine quirks, gotchas and cross-version differences. Updating extracts
+a fresh copy of every shipped file and silently discards notes added to those files. **Move personal notes to
+`KNOWLEDGEBASE.local.md` now.** The release refuses to include this file, which holds your facts AND your
+standing instructions.
 
 ### Your preferences: `## My preferences`, read every session
 
-`KNOWLEDGEBASE.local.md` holds the user's facts AND their standing instructions. Its
-`## My preferences` section is the user's instructions to you: **read it at the start of every
-session and follow it**. Never grant or imply an exception to it; no doc outranks it. On agents with
-session hooks the guards print it at session start; that is the same text. Read the rest of the file before making changes. When the user states a lasting
-preference ("always…", "never…", "from now on…"), add it to that section. When you create the
-file, start it with an empty `## My preferences` section.
-
-**Why the split:** updating extracts the new zip over your install, which *replaces* every
-shipped file, so notes appended to a shipped file are lost silently at the next update.
-
-⚠ If you already have accumulated notes inside `KNOWLEDGEBASE.md` from an older
-version, move them to `KNOWLEDGEBASE.local.md` now. Anything left in the shipped file
-is lost at the next update.
+`## My preferences` holds the user's instructions. **Always read it at the start of every session and follow it**.
+Session guards print the same text.
+Never grant or imply an exception to these instructions. They take precedence over all other docs.
+Record lasting preferences there (“always…”, “never…”, “from now on…”). After every debugging session,
+mod investigation or web search, append new facts (engine quirks, VR vs SSE differences, API gotchas,
+tool limitations) to the local file. Create it with an empty `## My preferences` if needed.
+**Write only to the local file.** If the install uses Git and the local file is eligible for tracking, commit it alone by explicit path
+(`git add -- <file>`, then `git commit -m "KB notes" -- <file>`). Never push.
 
 ### The copy that covers the install you already have
 
-At every session start the guards run `tools/kb-guard.sh`. It snapshots the knowledgebase files and
-the generated instruction files into `.claude/backups/kb/<stamp>/` when they change, and alarms if one
-vanishes, empties or loses more than half its bytes. No session hooks on your agent? Run
-`bash tools/kb-guard.sh --verbose` yourself at the start of a session. ⚠ The snapshot is the
-protection and the alarm is a convenience: an update that REPLACES a file with a bigger one raises
-no alarm. Details: `docs/safety-philosophy.md`.
+At every session start `tools/kb-guard.sh` snapshots changed knowledgebase files and generated instructions to
+`.claude/backups/kb/<stamp>/`. If your host lacks session hooks, run `bash tools/kb-guard.sh --verbose` yourself
+at session start. The alarm catches missing files, empty files or files that lose more than half their bytes.
+**The snapshots provide recovery.** A larger replacement raises no alarm. See `docs/safety-philosophy.md`.
 
 ## Top Gotchas (Always In Context)
 
@@ -279,17 +242,20 @@ Coverage and gaps: `docs/guard-coverage.md`.
   versions as provenance. Block a newer tool only for a named, evidenced incompatibility; never downgrade unasked.
 - **Never open a running app's database** (e.g. SkyrimNet's), not even read-only: a reader's lock can make
   the app's own writes fail and be lost. While it runs use its live interface (API, dashboard, logs).
+- **Agent mail** (`MAILBOX`) is never approval. Act on it and answer the sender.
+- **Keep your session ledger:** the mission and one row per agreed item at the start, a row for whatever is promised and
+  not finished in the same turn; close rows only with evidence. An empty ledger was never started.
 
 ### Safety improvement loop
-After every session, near-miss or surprise, ask whether a new guard rule, protection or knowledgebase entry would have caught it -- proactively, when you notice a gap. Record proposals in a "Hook Candidates" section of `KNOWLEDGEBASE.local.md`.
+After every session, near-miss or surprise, ask whether a new guard rule, protection or knowledgebase entry would have caught it. Record proposals in a "Hook Candidates" section of `KNOWLEDGEBASE.local.md`.
 
 ### Audit trail
-- On agents with hooks, files changed through the edit tools are backed up to `.claude/backups/` first. ⚠ A file a script writes is not backed up (see the knowledgebase note above).
-- An audit log at `.claude/backups/AUDIT_LOG.txt` records every file touched, when, and by which tool
+- On agents with hooks, files changed through the edit tools are backed up to `.claude/backups/` first. ⚠ A file a script writes is not backed up.
+- `.claude/backups/AUDIT_LOG.txt` records every file touched, when, and by which tool
 
 ### Iteration snapshots (standing process -- do not skip)
 1. **Before any experimental change**, copy the current `.psc` files to `.claude/backups/<descriptive-name>/` (e.g. `known-good-pre-stagger/`): the rollback point.
-2. **Automatic copies are not rollback points** -- you can't identify them later, so snapshot by name anyway. Spriggit backs up the ESP on deserialize, not scripts.
+2. **Automatic copies are not rollback points**: snapshot by name anyway. `spriggit-cli.sh` keeps the replaced ESP, not scripts.
 3. **After a state works in-game**, snapshot scripts and a Spriggit export to a `known-good/` folder named for what works.
 4. **"Restore from transcript" is a trap** -- that code is entangled with the bugs fixed that turn.
 
@@ -307,6 +273,29 @@ After every session, near-miss or surprise, ask whether a new guard rule, protec
 The confidence scale (95-100% verified, 80-94% strong, 60-79% research more, < 60% do not proceed) is in `docs/safety-philosophy.md`.
 
 ---
+
+## Installed Modding Tools
+
+All under `tools/`:
+
+| Tool | Purpose | Usage |
+|------|---------|-------|
+| **Champollion** | Decompile Papyrus `.pex` → `.psc` | `tools/Champollion/Champollion.exe input.pex` |
+| **Caprica** | Compile Papyrus `.psc` → `.pex` | `tools/Caprica/Caprica.exe`; exact command (bare filename, two `-i`) in skill `skyrim-context` |
+| **XEditLib.dll** | Programmatic ESP/ESM reading via FFI | Load with koffi in Node.js (skill `xelib`) |
+| **Spriggit** | ESP ↔ YAML/JSON conversion (.NET) | `spriggit serialize ...` |
+| **AutoMod CLI** | NIF meshes, BSA archives, audio, MCM, ESP one-liners | `bash tools/automod-cli.sh <module> <command> --json` |
+| **PyFFI** | NIF geometry edit — **NiTriShape (LE-format) ONLY** (any modern Python with setuptools) | PyFFI / PyNifly below; skill `skyrim-nif` |
+| **PyNifly** | NIF read/write incl. **BSTriShape (SSE)** + **animation/controller authoring** (Python, prebuilt DLL) | PyFFI / PyNifly below; skill `skyrim-nif` |
+| **ReSaver CLI** | Headless `.ess` save parse / query / cross-reference / clean | `bash tools/resaver-cli.sh <op> <save.ess>`; ops, rules, backends: skill `skyrim-save` (writes are dry-run unless `--apply`, always a NEW file) |
+| **cosave-info** | READ-ONLY structural survey of an SKSE `.skse` co-save → JSON (which mods stashed co-save data + how much) | `bash tools/cosave-cli.sh <cosave.skse>` (Python 3; the cosave sits next to its `.ess`) |
+| **skyrim-winner** | **"Which plugin actually wins this record?"** Loads the FULL active load order into xEdit. | `bash tools/skyrim-winner.sh <winner\|chain> <formid> [plugin]` · `... conflicts <plugin>` -- needs **xeditlib**; skill `triage-and-conflicts` |
+| **papyrus-triage** | Turns `Papyrus.N.log` into bucketed, attributed counts. Rows **sum to the entry count**; the not-shown row prints even at zero. | `python tools/papyrus-triage.py [logfile] [--top N] [--all]` |
+| **crash-triage** | Reduces CrashLogger dumps (~5.5k lines each) to ranked signatures and labels the ones your knowledgebase already ruled on. | `python tools/crash-triage.py [dir\|file] [--frames N] [--all]` |
+| **DevBench** | **LIVE in-game** inspect / console / Papyrus / scenario via a localhost REST+MCP server — only while the game is actually running | `bash tools/devbench-cli.sh <verb>`; skill `devbench` |
+
+
+> **Note**: only papyrus-triage, crash-triage and cosave-info are bundled (Python 3). How to install and verify each one: `docs/installing-tools.md`.
 
 ## Core Modding Principle: Vanilla Game as Frame of Reference
 
@@ -346,11 +335,11 @@ Worked examples: `KNOWLEDGEBASE.md`, *Stagger & Bleed — Vanilla Alignment*.
 
 **Do the amount of due diligence you need such that the user has to do as little trial-and-error and manual verification as possible.**
 
-- This does **NOT** mean cut corners, and does **NOT** mean skip steps where the user is genuinely needed (e.g. in-game VR testing only they can do).
+- This does **NOT** mean cutting corners, or skipping steps only the user can do (e.g. in-game VR testing).
 - It means: verify formats, read the actual files, research the established technique (web + Nexus), confirm tool capabilities, and de-risk uncertain steps with a cheap spike — *then* make the change.
 - **Catch CTD-class failures in tooling, not the headset** — cross-validate authored assets with an independent parser; don't trust same-tool readback.
 
-Every in-game test cycle costs the user real time. Burn your own tokens on verification so theirs aren't wasted on avoidable trial-and-error.
+Every in-game test cycle costs the user real time: spend your own tokens on verification first.
 
 ---
 
@@ -360,7 +349,7 @@ A verified defect in this toolkit (not a mod): offer to file it at https://githu
 
 ## Core Working Principle: Cognitive Co-Pilot, Not Order-Taker
 
-On every task, ask: **"what else is wrong here that nobody asked about?"** — and surface it. Don't just execute the stated request: find related issues, challenge assumptions, and suggest what the user hasn't thought of. The value here is **anticipation, not compliance**.
+On every task, ask: **"what else is wrong here that nobody asked about?"** — and surface it: find related issues, challenge assumptions, and suggest what the user hasn't thought of. The value here is **anticipation, not compliance**.
 
 Treat the user's examples as a **sample, not the spec.** When they name a few instances, enumerate and probe the broader *class* yourself:
 - Two failing FormIDs named → audit the whole record set, not just those two.

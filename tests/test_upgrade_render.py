@@ -113,6 +113,15 @@ def test_unrendered_transport_refuses_before_any_installed_publication(tmp_path)
     assert not list(root.iterdir())
 
 
+@pytest.mark.skipif(os.name != "nt", reason="the Codex hook file is filled in on Windows only")
+def test_codex_settings_of_an_install_without_codex_name_the_choice_that_works(tmp_path):
+    """The review offers a merged version of them that keeps the installed placeholders, and applying that is refused."""
+    raw = (REPO / ".codex/hooks.json").read_bytes()
+    assert b"{{" in raw
+    with pytest.raises(ValueError, match="if Codex is not set up in this install, choose keep for it"):
+        upgrade_render.validate(tmp_path, ({"path": ".codex/hooks.json", "data": raw},))
+
+
 @pytest.mark.parametrize("problem", ["relative", "control", "incomplete_mo2", "wrong_profile", "conflicting_installed"])
 def test_invalid_or_conflicting_configuration_leaves_no_complete_review(tmp_path, problem):
     root, source, bundle, manifest = fixture(tmp_path, ("AGENTS.md",))

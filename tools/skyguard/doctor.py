@@ -565,6 +565,18 @@ def _housecarl(root):
         return [Row("Optional integrations", "House Carl", NOT_LIVE, _txt(exc), counted=False)]
 
 
+def _root_builder(root):
+    """MO2's Root Builder moves the toolkit out of the game folder when the game closes, unless its exclusions name it."""
+    import root_builder
+    found = root_builder.look(root)
+    if found is None:
+        return []
+    said = root_builder.advice(found)
+    return [Row("Mod manager", "Root Builder", NOT_LIVE if said else LIVE,
+                "it moves toolkit files out of the game folder: run python tools/root_builder.py for what to add in MO2" if said
+                else "its exclusions leave the toolkit in the game folder")]
+
+
 def collect(root, now=None, toolchain=None, codex_config=None, home=None):
     """-> (rows, the expired lifts this call cleared). `toolchain`: None runs tools/toolchain-check.sh, False skips
     it (reported as unknown), a callable(root) -> (rc, output) replaces it."""
@@ -592,6 +604,7 @@ def collect(root, now=None, toolchain=None, codex_config=None, home=None):
     rows += _guarded("Layer 3 adapted", _layer3_adapted, root, now)
     rows += _guarded("Guards", _guards, st, os.path.lexists(str(sf)), now)
     rows += _guarded("Integrity", _integrity, root)
+    rows += _guarded("Mod manager", _root_builder, root)
     rows += _housecarl(root)
     return rows, cleared
 

@@ -1,6 +1,7 @@
 """Shared ownership claims: the release rule, the owner's view, and the ledger bytes other tools read."""
 import datetime
 import json
+from pathlib import Path
 import os
 import re
 import subprocess
@@ -307,12 +308,24 @@ def test_game_processes_are_unknown_off_windows(monkeypatch):
         sc.running_games()
 
 
+def test_the_entry_point_is_the_cores_module_however_it_is_loaded(tmp_path):
+    """x4run loads the file by its path; sessions import it. A copy of the rules would drift."""
+    import importlib.util
+    path = REPO / "tools" / "shared_claims.py"
+    spec = importlib.util.spec_from_file_location("queue_provider", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    for loaded in (module, sc):
+        assert Path(loaded.take_turn.__code__.co_filename) == REPO / "tools" / "modding_harness" / "shared_claims.py"
+
+
 def test_the_conf_file_names_the_ledger(tmp_path, monkeypatch):
     monkeypatch.delenv("SHARED_CLAIMS_LEDGER", raising=False)
     conf = tmp_path / "shared-claims.conf"
     monkeypatch.setattr(sc, "CONF", conf)
     monkeypatch.setattr(sc, "TOOLKIT_ROOT", tmp_path)
-    assert sc.resolve_ledger() == (sc.DEFAULT_LEDGER, False)
+    monkeypatch.setattr(sc, "OWN_LEDGER", tmp_path / "no-older-ledger.json")
+    assert sc.resolve_ledger() == (sc.machine_ledger(), False)                      # one per PC, shared with X4
     conf.write_text("# machine-local\nledger = _CLAUDE_OUTPUT/work-status.json\n")
     assert sc.resolve_ledger() == (tmp_path / "_CLAUDE_OUTPUT/work-status.json", True)
     conf.write_text("nothing here\n")
