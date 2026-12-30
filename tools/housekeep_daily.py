@@ -668,14 +668,8 @@ def builds_due(cfg) -> bool:
         return False                                        # the daily run lists them first
     if 0 <= age < 50 * 60:
         return False
-    try:
-        settled = (Path(cfg["root"]) / ".claude" / "housekeep.json").stat().st_mtime
-    except OSError:
-        settled = 0.0
     for root in build_settings(cfg)["roots"]:
-        # A person gets a day to object to what is on the list for a folder, or has written the approval after it was made.
-        if os.path.isdir(root) and (not _number(since.get(root)) or
-                                    now - since[root] < cfg["daily_every_hours"] * 3600 and settled <= since[root]):
+        if os.path.isdir(root) and (_number(since.get(root)) is None or now - since[root] < cfg["daily_every_hours"] * 3600):
             return False
     return not running_games(COMPILERS)
 
@@ -760,7 +754,9 @@ def clean_builds(cfg, dry=False) -> str:
     lines += ["- {}  {}: {}".format(size([row]), row["path"], row["why"]) for row in sorted(doc["kept"], key=lambda r: -r["bytes"])]
     lines += ["", "What was deleted, file by file: {}".format(f(cfg, "LOG").name) if act else "Nothing was deleted."]
     atomic_text(f(cfg, "BUILDS"), "\n".join(lines) + "\n")
-    facts = {"listed": listed, "by": code_sha256(), "since": {root: since.get(root, now) for root in listed}}
+    # Since when the hourly looks may go by the list: a folder named later gets a day in which somebody can object to it. One
+    # that was listed before this code was approved needs none (0): the approval came after the list.
+    facts = {"listed": listed, "by": code_sha256(), "since": {root: since.get(root, now if approved(cfg) else 0) for root in listed}}
     if not dry:
         atomic_text(record_file, json.dumps(dict(doc, **facts)))     # and what a killed run had in hand
     if not doc["clean"]:

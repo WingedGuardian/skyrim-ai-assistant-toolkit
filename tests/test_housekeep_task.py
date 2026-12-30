@@ -443,8 +443,9 @@ def test_old_builds_wait(quiet_hour, monkeypatch, why):
         quiet_hour.write(by="0" * 64)
     if why == "a folder never listed":
         quiet_hour.write(since={})
-    if why == "a folder listed today":
+    if why == "a folder listed today":                                      # and settings written since for another reason
         quiet_hour.write(since={quiet_hour.folder: time.time() - 7200})
+        (quiet_hour.cfg["root"] / ".claude/housekeep.json").write_text("{}")
     if why == "nothing could go last time":
         quiet_hour.write(nothing=True)
     if why == "just looked":
@@ -462,10 +463,7 @@ def test_old_builds_wait(quiet_hour, monkeypatch, why):
 
 
 def test_a_list_that_was_approved_after_it_was_made_needs_no_second_day(quiet_hour):
-    """Whoever wrote the approval into the settings has seen the list."""
-    quiet_hour.write(since={quiet_hour.folder: time.time() - 7200})
-    settings = quiet_hour.cfg["root"] / ".claude/housekeep.json"
-    settings.write_text("{}")
+    quiet_hour.write(since={quiet_hour.folder: 0})
     h.session(quiet_hour.cfg, quiet_hour.note, hourly=True)
     assert quiet_hour.ran == ["builds"]
 

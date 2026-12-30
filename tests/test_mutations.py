@@ -2185,7 +2185,7 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
            'tests/test_housekeep_task.py::test_old_builds_wait[not approved]'),
           ('hourly-builds-without-the-daily-run', 'tools/housekeep_daily.py', '    if not cfg["daily_enabled"] or build_mode(cfg)', '    if build_mode(cfg)',
            'tests/test_housekeep_task.py::test_old_builds_wait[no daily run]'),
-          ('hourly-builds-before-anybody-saw-the-list', 'tools/housekeep_daily.py', ' and settled <= since[root]):\n', ' and False):\n',
+          ('hourly-builds-before-anybody-saw-the-list', 'tools/housekeep_daily.py', ' or now - since[root] < cfg["daily_every_hours"] * 3600):\n', '):\n',
            'tests/test_housekeep_task.py::test_old_builds_wait[a folder listed today]'),
           ('hourly-builds-reset-the-sweep-clock', 'tools/housekeep.py', '        if dates:\n', '        if False:\n',
            'tests/test_housekeep_task.py::test_old_builds_are_looked_at_every_hour_and_not_once_a_day'),

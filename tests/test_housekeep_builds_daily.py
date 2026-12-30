@@ -128,7 +128,11 @@ def test_the_list_says_since_when_a_folder_is_on_it(install):
     assert since() == first == NOW
     record.write_text(json.dumps({"by": "0" * 64, "listed": [root], "since": {root: 5}}))
     hd.clean_builds(cfg)
-    assert since() > 5                                                      # another version's list counts for nothing
+    assert since() == NOW                                                   # another version's list counts for nothing
+    record.unlink()
+    cfg["approved_sha256"] = ""
+    hd.clean_builds(cfg)
+    assert since() == 0                                                     # the approval comes after this list
 
 
 def test_another_drive_that_is_nearly_full_changes_nothing_here(monkeypatch):
