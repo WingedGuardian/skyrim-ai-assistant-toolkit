@@ -67,7 +67,7 @@ def possible(root) -> bool:
 
 
 def name(root) -> str:
-    return "SkyrimToolkitHousekeep-" + hashlib.sha256(os.path.normcase(os.path.realpath(root)).encode()).hexdigest()[:8]
+    return "SkyrimToolkitHousekeep-" + hashlib.sha256((os.path.normcase(os.path.realpath(root)) + "|" + getpass.getuser()).encode()).hexdigest()[:8]
 
 
 def schtasks(*args):
@@ -78,13 +78,14 @@ def schtasks(*args):
         raise OSError("Windows' Task Scheduler did not answer") from exc
 
 
-def last_session(root) -> float:
-    """When a session last did something here, or 0."""
+def last_session(root, now) -> float:
+    """When a session last did something here, or 0. A file from the future (a clock that was wrong) says nothing."""
     last = 0.0
     logs = Path(root) / SESSIONS
     for log in [*logs.glob("*/sessions/*.log"), *(p for p in logs.glob("*") if p.is_file())]:
         try:
-            last = max(last, log.stat().st_mtime)
+            when = log.stat().st_mtime
+            last = max(last, when if when <= now + 300 else 0.0)
         except OSError:
             continue                                        # retired this moment; the newest ones are not
     return last
@@ -119,7 +120,8 @@ def remove(root) -> None:
         done = schtasks("/Delete", "/TN", name(root), "/F")
         if done.returncode:
             raise OSError("the hourly task could not be removed: {}".format((done.stderr or done.stdout).strip()))
-    (Path(root) / STATE).unlink(missing_ok=True)
+    for left in (Path(root) / STATE, (Path(root) / STATE).with_suffix(".xml")):
+        left.unlink(missing_ok=True)
 
 
 def _register(root, now, ends, asked) -> None:
@@ -153,8 +155,8 @@ def end(root) -> None:
 
 
 def _due_to_end(root, now) -> float:
-    """The end date as the last session says. A log or a note of ours from the future (a clock that was wrong) counts as now."""
-    return max(min(last_session(root), now) + LASTS, min(_ends(root), now + LASTS))
+    """The end date as the last session says; never more than a week from now."""
+    return min(max(last_session(root, now) + LASTS, _ends(root)), now + LASTS)
 
 
 def may_run(root, now) -> bool:
@@ -171,5 +173,5 @@ def keep(root, now, *, session, asked=False) -> None:
         remove(root)
         return
     ends = now + LASTS if session else _due_to_end(root, now)
-    if session or ends - _ends(root) >= MOVE_BY:
+    if session or abs(ends - _ends(root)) >= MOVE_BY:
         _register(root, now, ends, asked)

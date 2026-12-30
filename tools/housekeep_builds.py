@@ -18,13 +18,14 @@ WHICH BUILD keeps all of it, whatever else is true:
 - one written to within `idle_hours`; every compile writes. Reading does not count: a search, a backup or a look at sizes
   reads every file (2026-12-30: one `du` made nine finished builds look used for two more days). The caller may ask for a
   shorter time while a build's drive is nearly full (`hours`, see housekeep_daily.py);
-- one that is pinned (.housekeep-keep in it or in its package folder, or above either up to the configured root), or that
+- one that is pinned (.housekeep-keep in it or in its package folder, or anywhere above either), or that
   the caller's rules protect;
 - one that another build's CMake or Ninja files name, or whose program or DLL is installed;
 - one whose source folder is gone, or is the build folder itself;
 - one that cannot be read, or whose git repository does not answer. What is unclear stays.
 
-Not seen, so it has to be pinned: a build whose object files are used by a project that is not built with CMake, that names
+Not seen, so it has to be pinned: a build whose object files somebody only reads for longer than the wait, as a debugger does
+with /DEBUG:FASTLINK symbols and an editor with precompiled headers or C++ modules; a build whose object files are used by a project that is not built with CMake, that names
 them only in a Visual Studio project file or by a relative path, or that lies outside the configured roots.
 Nothing is deleted unless `mode` is "delete"; the default only reports.
 """
@@ -247,14 +248,8 @@ def _installed(folders) -> dict:
     return found
 
 
-def _pinned_above(build, root) -> bool:
-    folder = build
-    while True:
-        if (folder / PIN).exists():
-            return True
-        if _key(folder) == _key(root) or folder == folder.parent:
-            return False
-        folder = folder.parent
+def _pinned_above(build) -> bool:
+    return any((folder / PIN).exists() for folder in (build, *build.parents))
 
 
 def _built_with(path, build) -> bool:
@@ -270,7 +265,7 @@ def _why_kept(build, cfg, protected, now, live) -> str:
     hours = cfg["hours"](str(build["root"])) if "hours" in cfg else cfg["idle_hours"]       # asked anew before each build
     if now - build["newest"] < hours * 3600:
         return "written to within {:g} hours".format(hours)
-    if build["pinned"] or any(_pinned_above(folder, build["root"]) for folder in build["folders"]):
+    if build["pinned"] or any(_pinned_above(folder) for folder in build["folders"]):
         return "pinned ({})".format(PIN)
     source = build["source"]
     if not source or not (Path(source) / "CMakeLists.txt").is_file():

@@ -116,6 +116,11 @@ def _session_snapshot(project, source, audit) -> None:
 DISK_NOTE = Path(".claude") / "diag" / "housekeep-session.txt"
 
 
+def _hourly_task_there(project) -> bool:
+    """housekeep_task.py keeps this file while Windows starts housekeep by the hour."""
+    return (Path(project) / ".claude" / "diag" / "housekeep" / "task.json").is_file()
+
+
 def _disk_note(project) -> str:
     """The previous session-start sweep's note (empty unless something needs the user), and a fresh sweep launched
     DETACHED: deleting a few thousand temp dirs can take minutes, and the engine budget is seconds. housekeep
@@ -141,6 +146,13 @@ def _disk_note(project) -> str:
     in_test = ((os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("HARNESS_FIXTURE_ROOT"))
                and not os.environ.get("HOUSEKEEP_REAL_BIN_IN_TESTS"))
     off = os.environ.get("SKYGUARD_HOUSEKEEP_SWEEP", "").strip().lower() == "off"
+    if off and own and not in_test and _hourly_task_there(project):
+        # Windows starts that task without knowing the switch. This start removes it and does nothing else.
+        try:
+            from skyguard import hidden
+            hidden.spawn_background([sys.executable, "-B", str(tool), "session", str(state)], project)
+        except Exception:
+            pass
     if tool.is_file() and own and not off and not in_test:
         # Announce the daily cleanup BEFORE it starts (user ruling 2026-10-29: never blindsided). Fast: no planning.
         try:

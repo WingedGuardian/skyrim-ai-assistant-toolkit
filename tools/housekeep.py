@@ -885,7 +885,7 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
     over = cfg["budget_gib"] and total > cfg["budget_gib"] * GIB
     for _, _, t, days, fp, idle, closed, from_root in info:
         planning_checkpoint()
-        if (t / KEEP_PIN).exists() and fp[1] >= cfg["pin_warn_gib"] * GIB:
+        if marked(t) and fp[1] >= cfg["pin_warn_gib"] * GIB:
             pins.append((t, fp[1]))
 
         def due():
@@ -971,6 +971,19 @@ ROLLING_SNAPSHOT_STORE = "auto_snapshots"
 def marked(folder) -> bool:
     """A .housekeep-keep in FOLDER or in any folder above it: a mark on a folder is meant for everything in it."""
     return any((parent / KEEP_PIN).exists() for parent in (Path(folder), *Path(folder).parents))
+
+
+def marks_above(cfg) -> list:
+    """A mark in or above a whole work folder keeps all of it: said every time, because it may just have been forgotten there."""
+    builds = cfg["builds"] if isinstance(cfg["builds"], dict) else {}
+    roots = [_abs(cfg, root) for root in dict.fromkeys([*cfg["agent_output"], *cfg["nested_task_roots"], *cfg["archive_roots"],
+                                                      *builds.get("roots", []), *cfg["launch_logs"], *cfg["staging_roots"]])]
+    found = {}
+    for root in roots:
+        mark = next((parent / KEEP_PIN for parent in (root, *root.parents) if (parent / KEEP_PIN).exists()), None)
+        if mark:
+            found.setdefault(str(mark), []).append(str(root))
+    return ["nothing is cleaned in {}, because of the mark {}".format(", ".join(kept), mark) for mark, kept in found.items()]
 
 
 def under_pin(path: Path, top: Path) -> bool:
@@ -1441,6 +1454,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
             # Nothing in it is a candidate, and the walk that found it active also added up its size.
             count("kept: task folder active (written within active_hours)", _daily_task_facts(task)["bytes"])
             continue
+        task_marked = marked(task)
         for f in walk_files(task):
             if wants("superseded") and any(not staging_root_refusal(_abs(cfg, r), cfg) and
                                            _strictly_inside(_real(f), _real(_abs(cfg, r)))
@@ -1467,7 +1481,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
             if why:
                 count("kept: protected ({})".format(why), size)
                 continue
-            if under_pin(f, task):
+            if task_marked or under_pin(f, task):
                 count("kept: pinned (.housekeep-keep)", size)
                 continue
             if st.st_nlink != 1:
@@ -2127,7 +2141,7 @@ def check(action, cfg, guard: Guard, now: float, memo: _Memo | None = None) -> s
     p = Path(action["path"])
     if not p.exists():
         return "gone since the plan"
-    if action["class"] in ("derived", "recreatable", "build", "link", "gzip", "launch") and marked(p if p.is_dir() else p.parent):
+    if action["class"] != "expire" and marked(p if p.is_dir() else p.parent):
         return "pinned since the plan (.housekeep-keep)"
     if action["class"] in ("derived", "recreatable", "build", "link", "gzip"):
         why = guard.why_protected(p)
@@ -2170,7 +2184,7 @@ def check(action, cfg, guard: Guard, now: float, memo: _Memo | None = None) -> s
             return 'canonical copy is outside agent output'
         if not c.is_file() or memo.hash(c) != action["hash"]:
             return "canonical copy changed or gone"
-        if guard.why_protected(c):
+        if guard.why_protected(c) or marked(c.parent):
             return "canonical copy is protected"
         # Both names become read-only, so nobody may be working beside the kept copy either.
         if not action.get("canonical_task") or not _strictly_inside(_real(c), _real(Path(action["canonical_task"]))) or \
@@ -2856,10 +2870,15 @@ def _unread(cfg) -> list:
 
 def _keep_unread(cfg, lines) -> None:
     path = Path(cfg["root"]) / UNREAD
-    path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_name(path.name + ".part")
-    part.write_text(json.dumps(lines[-UNREAD_KEPT:]), encoding="utf-8")
-    os.replace(part, path)
+    os.makedirs(path.parent, exist_ok=True)
+    part = path.with_name("{}.{}".format(path.name, os.getpid()))
+    for wait in (0.1, 0.5, 0):
+        try:
+            part.write_text(json.dumps(lines[-UNREAD_KEPT:]), encoding="utf-8")
+            os.replace(part, path)
+            return
+        except OSError:                                     # held for a moment; the log has it all, so no work waits for this
+            time.sleep(wait)
 
 
 def session_has_read(cfg, state: Path) -> None:
@@ -2919,7 +2938,10 @@ def session(cfg, state: Path, *, hourly=False) -> int:
     off = sweep_switched_off() or hourly and not housekeep_task.may_run(cfg["root"], now)
     try:
         if off:
-            (housekeep_task.remove if hourly else housekeep_task.end)(cfg["root"])
+            if hourly:                                      # started by the task of this toolkit, whatever root its settings name
+                housekeep_task.remove(cfg["root"] if housekeep_task.possible(cfg["root"]) else housekeep_task.TOOLKIT)
+            else:
+                housekeep_task.end(cfg["root"])
         else:
             housekeep_task.keep(cfg["root"], now, session=not hourly)
     except OSError as exc:
@@ -2964,6 +2986,7 @@ def session(cfg, state: Path, *, hourly=False) -> int:
             notes.append(note)
     except (OSError, ValueError) as exc:
         notes.append('task archive review unavailable: {}'.format(exc))
+    notes += marks_above(cfg)
     held_from = len(BIN_HELD)
     sweep_held = {}
     if sweep_due and consent.may(cfg["root"], "temp") and daily.approved(cfg):      # its plan comes first
@@ -2976,7 +2999,7 @@ def session(cfg, state: Path, *, hourly=False) -> int:
             res, temp_raised = {"rows": {"recycled": 0, "failed": 1}, "failed": []}, True
             notes.append("temp sweep failed ({}: {})".format(type(e).__name__, str(e)[:200]))
         try:
-            if not res.get("preflight_error"):    # a protection that could not be evaluated: no recycling at all
+            if not res.get("preflight_error") and not gives_way():      # a protection that could not be evaluated: no recycling
                 with _told(cfg, "cleanup of the guard's old files") as did:
                     ret = sweep_retired([cfg["root"]] + [p for p in [_project_of(state)] if p is not None])
                     if ret["rows"]["recycled"]:
@@ -2989,7 +3012,7 @@ def session(cfg, state: Path, *, hourly=False) -> int:
         try:                                      # first: the parts below can take an hour, and it saves what it did
             with _told(cfg, "daily run") as did:
                 notes.append(daily.run(cfg))
-                if " GiB done" in notes[-1]:
+                if re.search(r" (?!0\.00 )[0-9.]+ GiB done", notes[-1]):
                     did(notes[-1])
             stuck = daily.never_finishes(cfg)
             if stuck:

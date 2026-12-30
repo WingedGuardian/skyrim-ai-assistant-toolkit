@@ -16,6 +16,18 @@ import time
 import pytest
 from pathlib import Path
 
+@pytest.fixture(autouse=True)
+def no_game_runs(monkeypatch):
+    """What runs on this machine is not what these tests are about: a session start does nothing while a game runs."""
+    real = hk._daily_module
+
+    def without_games():
+        module = real()
+        module.running_games = lambda names, **kw: []
+        return module
+    monkeypatch.setattr(hk, "_daily_module", without_games)
+
+
 @pytest.mark.parametrize("failure", ["exit", "launch", "timeout"])
 @pytest.mark.parametrize("query,label", [("tracked_files", "tracked-file protection"), ("worktree_count", "worktree")])
 def test_git_failures_refuse_protection_and_inventory(tmp_path, monkeypatch, failure, query, label):

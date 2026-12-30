@@ -269,8 +269,13 @@ def test_a_date_in_the_future_does_not_keep_the_task_alive(windows):
     consent.record(windows.root, "clean")
     task.keep(windows.root, NOW, session=True)
     session_wrote(windows.root, NOW + 400 * DAY)
-    task.keep(windows.root, NOW + DAY, session=False)
-    assert end_of(windows.known) <= NOW + 8 * DAY + 2
+    for day in range(1, 7):
+        task.keep(windows.root, NOW + day * DAY, session=False)
+    assert abs(end_of(windows.known) - (NOW + 7 * DAY)) < 2                 # not moved on by a clock that was wrong
+    assert not task.may_run(windows.root, NOW + 7 * DAY + 60)
+    task._remember(windows.root, NOW + 400 * DAY)
+    task.keep(windows.root, NOW + 6 * DAY, session=False)
+    assert task._ends(windows.root) <= NOW + 13 * DAY + 2
 
 
 def test_a_task_switched_off_in_windows_does_not_come_back_when_windows_has_removed_it(windows):
@@ -310,10 +315,58 @@ def test_a_run_that_was_killed_is_told_and_a_session_that_did_not_see_it_does_no
     monkeypatch.setattr(hd, "run", lambda cfg: (_ for _ in ()).throw(KeyboardInterrupt()))
     with pytest.raises(KeyboardInterrupt):
         h.session(install.cfg, install.note, hourly=True)
-    h.session_has_read(install.cfg, install.note)
+    h._keep_unread(install.cfg, [*h._unread(install.cfg), "something else"])
+    h.session_has_read(install.cfg, install.note)                           # one line of two stood in the note
     monkeypatch.setattr(hd, "run", lambda cfg: "housekeep: today's run (2): nothing to do")
     h.session(install.cfg, install.note, hourly=True)
     assert "was cut off" in install.note.read_text(encoding="utf-8")
+
+
+def test_runs_that_did_nothing_do_not_push_out_the_news(install):
+    session_wrote(install.cfg["root"], time.time())
+    install.says = "housekeep: today's run (1): 40.00 GiB done; 0 refused/failed"
+    h.session(install.cfg, install.note, hourly=True)
+    for n in range(2, 12):
+        install.says = "housekeep: today's run ({}): 0.00 GiB done; 0 refused/failed".format(n)
+        h.session(install.cfg, install.note, hourly=True)
+    assert "40.00 GiB done" in install.note.read_text(encoding="utf-8")
+
+
+def test_news_that_cannot_be_written_down_stops_no_work(install, monkeypatch):
+    session_wrote(install.cfg["root"], time.time())
+    monkeypatch.setattr(h.os, "replace", lambda *a: (_ for _ in ()).throw(PermissionError("in use")))
+    monkeypatch.setattr(h.time, "sleep", lambda s: None)
+    monkeypatch.setattr(task, "keep", lambda *a, **kw: None)
+    monkeypatch.setattr(hd, "worked", lambda cfg, part: None)
+    monkeypatch.setattr(hd, "run", lambda cfg: install.ran.append("run") or install.says)
+    h.session(install.cfg, install.note, hourly=True)
+    assert "run" in install.ran and "FAILED" not in install.note.read_text(encoding="utf-8")
+
+
+def test_a_game_that_starts_during_the_temp_sweep_stops_the_next_part(install, monkeypatch):
+    session_wrote(install.cfg["root"], time.time())
+    quiet = {"rows": {"recycled": 0, "failed": 0}, "failed": []}
+    monkeypatch.setattr(h, "sweep_temp", lambda cfg, stop=None: install.games.append("SkyrimVR.exe") or quiet)
+    monkeypatch.setattr(h, "sweep_retired", lambda roots: pytest.fail("went on during a game"))
+    h.session(install.cfg, install.note, hourly=True)
+
+
+def test_an_install_named_by_another_ones_settings_keeps_its_task(install, monkeypatch):
+    gone = []
+    monkeypatch.setattr(task, "possible", lambda root: False)
+    monkeypatch.setattr(task, "remove", lambda root: gone.append(root))
+    h.session(install.cfg, install.note, hourly=True)
+    assert gone == [task.TOOLKIT]
+
+
+def test_a_mark_above_a_work_folder_is_said(install, tmp_path):
+    session_wrote(install.cfg["root"], time.time())
+    (tmp_path / "work").mkdir()
+    (tmp_path / h.KEEP_PIN).write_text("")
+    install.cfg["agent_output"] = [str(tmp_path / "work")]
+    h.session(install.cfg, install.note, hourly=True)
+    told = install.note.read_text(encoding="utf-8")
+    assert "nothing is cleaned in" in told and str(tmp_path / h.KEEP_PIN) in told
 
 
 def test_the_temp_folders_it_moved_are_told_too(install, monkeypatch):

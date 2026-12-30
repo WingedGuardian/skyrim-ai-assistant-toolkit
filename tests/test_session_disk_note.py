@@ -120,6 +120,17 @@ def test_the_switch_stops_the_session_sweep(monkeypatch):
     assert launched == []
 
 
+def test_the_switch_still_takes_the_hourly_task_away(tmp_path, monkeypatch):
+    """Windows starts that task without knowing the switch, so a session has to remove it."""
+    launched = []
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: launched.append(argv))
+    _markers(monkeypatch, "HOUSEKEEP_REAL_BIN_IN_TESTS")
+    monkeypatch.setenv("SKYGUARD_HOUSEKEEP_SWEEP", "off")
+    monkeypatch.setattr(run, "_hourly_task_there", lambda project: True)
+    run._disk_note(str(REPO))
+    assert len(launched) == 1 and "session" in launched[0]
+
+
 @pytest.fixture
 def installed(tmp_path, monkeypatch):
     """A toolkit of its own, so that its settings and answer are not this checkout's."""

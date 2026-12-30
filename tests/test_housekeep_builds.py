@@ -183,6 +183,11 @@ class WhichBuilds(Base):
         os.utime(path, (NOW - 60, NOW - 9 * DAY))
         self.assertEqual([row["path"] for row in self.plan()["clean"]], [str(old)])
 
+    def test_a_mark_above_the_configured_folder_counts(self):
+        old = self.old_one()
+        (self.top.parent / PIN).write_text("")
+        self.assertIn("pinned", self.why(old))
+
     def test_a_build_without_its_source_stays(self):
         old = self.old_one()
         (old.parent / "CMakeLists.txt").unlink()
