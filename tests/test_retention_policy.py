@@ -12,7 +12,7 @@ import re
 
 from conftest import REPO
 
-PINNED = "3ce305972d39e41af267d8ca15bfdc7a216dbfa11256909d4a2203473efd26b0"
+PINNED = "ddc8722fc4f133f34d9305492a193bcffc55b82bae6bc8e69c8105682de2f7a9"
 DOC = REPO / "docs" / "RETENTION.md"
 
 

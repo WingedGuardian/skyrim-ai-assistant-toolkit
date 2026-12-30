@@ -202,7 +202,9 @@ def run_session(monkeypatch, tmp_path, **parts):
     monkeypatch.setattr(h, "sweep_switched_off", lambda: False)
     monkeypatch.setattr(hd, "due", lambda cfg: "")
     monkeypatch.setattr(h, "_daily_module", lambda: hd)
-    monkeypatch.setattr(h, "sweep_temp", parts.pop("sweep", lambda cfg: {"rows": dict(quiet), "failed": []}))
+    monkeypatch.setattr(h, "sweep_temp", (lambda sweep: lambda cfg, stop=None: sweep(cfg))(
+        parts.pop("sweep", lambda cfg: {"rows": dict(quiet), "failed": []})))
+    monkeypatch.setattr(hd, "running_games", lambda names, **kw: [])
     monkeypatch.setattr(h, "sweep_retired", lambda roots: {"rows": dict(quiet, **{"waiting: no Recycle Bin here": 0}), "waiting_bytes": 0})
     for name in ("run", "look", "clean_builds", "space_note"):
         monkeypatch.setattr(hd, name, parts.get(name, lambda cfg: ""))

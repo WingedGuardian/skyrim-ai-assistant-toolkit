@@ -59,12 +59,13 @@ LOOK_EVERY_S = 20 * 3600
 WALK_DAYS = 30                      # a walk that took longer tells about folders as they were a month ago: start over
 
 
-def system_files() -> int:
-    """Bytes of the larger of Windows' page file and hibernation file; 0 without them. From the folder listing: nobody can open them."""
+def system_files(drive) -> int:
+    """Bytes of the larger of Windows' page file and hibernation file on DRIVE ("C:"); 0 without them. From the folder listing:
+    nobody can open them."""
     if os.name != "nt":
         return 0
     try:
-        with os.scandir(os.environ.get("SystemDrive", "C:") + "\\") as listing:
+        with os.scandir(drive + "\\") as listing:
             return max((e.stat(follow_symlinks=False).st_size for e in listing if e.name.lower() in ("pagefile.sys", "hiberfil.sys")),
                        default=0)
     except OSError:

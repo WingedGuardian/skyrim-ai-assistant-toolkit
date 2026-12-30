@@ -177,11 +177,11 @@ class WhichBuilds(Base):
             self.age(user, 3)
             self.assertEqual(self.goes(), ["old"])
 
-    def test_a_build_read_within_the_idle_time_stays(self):
+    def test_a_search_that_read_every_file_does_not_make_a_build_look_used(self):
         old = self.old_one()
         path = old / "CMakeFiles/core.dir/pch.pch"
         os.utime(path, (NOW - 60, NOW - 9 * DAY))
-        self.assertIn("read within", self.why(old))
+        self.assertEqual([row["path"] for row in self.plan()["clean"]], [str(old)])
 
     def test_a_build_without_its_source_stays(self):
         old = self.old_one()

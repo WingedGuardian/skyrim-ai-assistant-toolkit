@@ -120,7 +120,7 @@ Cleanup is the second line of defence; writing less is the first:
 
 Ordinary task archives and the optional cold-backup vault are separate inventories. Both are reviewed; one is
 not coverage for the other. `archive_review_days` defaults to 30, with `archive_review_seconds` 15 per ordinary
-archive review, from an open session only. A failed/partial review retries sooner and offers no retirement.
+archive review, when a session or the hourly start runs. A failed/partial review retries sooner and offers no retirement.
 `archive_retention_days` is accepted for compatibility; age is never authority to remove an archive, and setting
 it to zero does not disable certainty-based review. Unknown usefulness stays indefinitely.
 
@@ -214,7 +214,7 @@ path. `--only derived,superseded` restricts the scans; no staging location is en
 - **The temp sweep** recycles only directories with this toolkit's own name prefixes (its test runs live under
   `skyrim-harness-`), never pytest's `pytest-of-<user>`, which every project's runs share. Session start launches it only when the hook's project is the toolkit
   install the hook belongs to, never under the test harness. `SKYGUARD_HOUSEKEEP_SWEEP=off` turns it off, and
-  that process makes no real Recycle Bin call.
+  that process makes no real Recycle Bin call. The next session start with that switch also removes the hourly task.
 - **The guard's own stores are Rolling tool stores, pruned by retiring, not deleting** (user ruling 2026-10-24).
   Script snapshots (`.claude/backups/auto_snapshots`) and config recovery snapshots
   (`.claude/backups/recovery_snapshots`) keep everything younger than 14 days, the newest snapshot, and the newest
@@ -284,11 +284,17 @@ after approval; age or a line-count limit does not establish their obsolescence.
 On Windows, a yes to housekeep also sets up one hidden task per install, `SkyrimToolkitHousekeep-<id>`. It starts
 `housekeep.py hourly` once an hour, which stops at once when nothing is due, and it gives way to games. A task that
 only started with sessions left a drive uncleaned for a day while one session stayed open and games were played.
-The task ends one week after the last sign of a session: the end date is in the task, and Windows removes an ended task
+Nothing of it runs while a game does. The task ends one week after the last sign of a session: the end date is in the task, and Windows removes an ended task
 by itself, even when the toolkit is gone. Every session moves the date on; the task alone never does. What it did is
 told to the next session. `python tools/housekeep.py consent off` removes it at once, and a task you disable in
 Windows' Task Scheduler stays disabled. People who agreed before this existed are asked again first. On Linux,
 housekeep starts with sessions only.
+
+Old builds (`builds` in `.claude/housekeep.json`) lose what the compiler makes again once nothing was written to them for
+`idle_hours` (48). While the drive a build is on has no more free space than Windows' page file or hibernation file on it
+takes, that is `low_space_idle_hours` (6), until there is room again. Only writing counts, and every compile writes: a
+search or a backup that reads the files does not make a build look used. The `keep_newest` (2) builds of a project and
+marked ones stay.
 
 When you start a Claude Code session, the session-start hook checks whether the daily run is due (at most once every
 `daily_every_hours`, 20; not while a process in `pause_while_running` runs, such as the game or SteamVR). If it is,

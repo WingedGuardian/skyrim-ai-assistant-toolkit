@@ -105,10 +105,11 @@ def test_a_session_still_at_work_renews_it_and_the_task_alone_never_does(windows
     consent.record(windows.root, "clean")
     task.keep(windows.root, NOW, session=True)
     session_wrote(windows.root, NOW + 2 * DAY, agent)
-    assert task.keep(windows.root, NOW + 2 * DAY + 60, session=False)
+    task.keep(windows.root, NOW + 2 * DAY + 60, session=False)
     assert abs(end_of(windows.known) - (NOW + 9 * DAY)) < 2
     for later in (3, 5, 8):
-        assert task.keep(windows.root, NOW + later * DAY, session=False)
+        assert task.may_run(windows.root, NOW + later * DAY)
+        task.keep(windows.root, NOW + later * DAY, session=False)
     assert abs(end_of(windows.known) - (NOW + 9 * DAY)) < 2
 
 
@@ -116,7 +117,8 @@ def test_a_week_after_the_last_session_it_does_nothing_and_is_gone(windows):
     consent.record(windows.root, "clean")
     task.keep(windows.root, NOW, session=True)
     session_wrote(windows.root, NOW)
-    assert task.keep(windows.root, NOW + 7 * DAY + 60, session=False) is False
+    assert not task.may_run(windows.root, NOW + 7 * DAY + 60)
+    task.keep(windows.root, NOW + 7 * DAY + 60, session=False)
     assert windows.known == {}
 
 
@@ -168,7 +170,7 @@ def test_no_test_and_no_other_folder_reaches_the_real_scheduler(tmp_path, monkey
 @pytest.fixture
 def install(windows, monkeypatch):
     cfg = dict(h.DEFAULTS, root=windows.root, live_roots=[], approved_sha256=hd.code_sha256(), builds={"roots": ["C:/projects"]})
-    state = SimpleNamespace(cfg=cfg, note=windows.root / "note.txt", known=windows.known, ran=[], due="", outcome="completed",
+    state = SimpleNamespace(cfg=cfg, note=windows.root / "note.txt", known=windows.known, ran=[], due="", outcome="completed", games=[],
                             says="housekeep: today's run (1): 3.00 GiB done")
 
     def run(cfg):
@@ -178,7 +180,8 @@ def install(windows, monkeypatch):
     quiet = {"rows": {"recycled": 0, "failed": 0, "waiting: no Recycle Bin here": 0}, "waiting_bytes": 0, "failed": []}
     hd.f(cfg, "STAMP").parent.mkdir(parents=True)
     for module, name, value in ((h, "sweep_switched_off", lambda: False), (h, "_daily_module", lambda: hd),
-                                (hd, "due", lambda cfg, now=None: state.due), (h, "sweep_temp", lambda cfg: quiet),
+                                (hd, "due", lambda cfg, now=None: state.due), (h, "sweep_temp", lambda cfg, stop=None: state.ran.append("sweep") or quiet),
+                                (hd, "running_games", lambda names, **kw: state.games),
                                 (h, "sweep_retired", lambda roots: quiet), (hd, "run", run), (hd, "clean_builds", lambda cfg: ""),
                                 (hd, "look", lambda cfg: ""), (hd, "space_note", lambda cfg: ""), (h, "dir_size", lambda path: 0),
                                 (h, "worktree_count", lambda root: 0)):
@@ -209,7 +212,7 @@ def test_what_was_done_without_a_session_is_all_told_to_the_next_one_and_only_on
     h.session(install.cfg, install.note, hourly=True)
     told = install.note.read_text(encoding="utf-8")
     assert "run 1: 3.00" in told and "run 2: 3.00" in told
-    h.session_has_read(install.cfg)
+    h.session_has_read(install.cfg, install.note)
     install.outcome, install.says = "completed", "housekeep: run 3: 3.00 GiB done"
     h.session(install.cfg, install.note, hourly=True)
     told = install.note.read_text(encoding="utf-8")
@@ -229,6 +232,111 @@ def test_a_task_that_cannot_be_set_up_costs_no_cleaning_and_is_said(install, mon
     monkeypatch.setattr(task, "keep", lambda *args, **kw: (_ for _ in ()).throw(OSError("Access is denied")))
     h.session(install.cfg, install.note)
     assert install.ran and "Access is denied" in install.note.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("why", ["the week is over", "only report", "another folder"])
+def test_an_hourly_start_that_may_not_run_does_nothing_even_when_windows_does_not_answer(install, monkeypatch, why):
+    session_wrote(install.cfg["root"], time.time() - (8 * DAY if why == "the week is over" else 0))
+    if why == "only report":
+        consent.record(install.cfg["root"], "report")
+    if why == "another folder":
+        monkeypatch.setattr(task, "possible", lambda root: False)
+    monkeypatch.setattr(task, "schtasks", lambda *args: (_ for _ in ()).throw(OSError("Windows' Task Scheduler did not answer")))
+    h.session(install.cfg, install.note, hourly=True)
+    assert not install.ran and not install.note.exists()
+
+
+def test_nothing_at_all_runs_while_a_game_runs(install):
+    session_wrote(install.cfg["root"], time.time())
+    install.games = ["SkyrimVR.exe"]
+    h.session(install.cfg, install.note, hourly=True)
+    assert not install.ran and not install.note.exists()
+    install.due = "a game runs"
+    h.session(install.cfg, install.note)
+    assert not install.ran
+
+
+def test_the_switch_in_the_settings_takes_the_task_away_too(install, monkeypatch):
+    h.session(install.cfg, install.note)
+    assert install.known
+    monkeypatch.setattr(h, "sweep_switched_off", lambda: True)
+    install.ran.clear()
+    assert h.session(install.cfg, install.note) == 0
+    assert install.known == {} and not install.ran
+
+
+def test_a_date_in_the_future_does_not_keep_the_task_alive(windows):
+    consent.record(windows.root, "clean")
+    task.keep(windows.root, NOW, session=True)
+    session_wrote(windows.root, NOW + 400 * DAY)
+    task.keep(windows.root, NOW + DAY, session=False)
+    assert end_of(windows.known) <= NOW + 8 * DAY + 2
+
+
+def test_a_task_switched_off_in_windows_does_not_come_back_when_windows_has_removed_it(windows):
+    consent.record(windows.root, "clean")
+    task.keep(windows.root, NOW, session=True)
+    (name, text), = windows.known.items()
+    windows.known[name] = text.replace("<Settings>", "<Settings><Enabled>false</Enabled>")
+    task.keep(windows.root, NOW + DAY, session=True)
+    windows.known.clear()                                                   # its week ended
+    task.keep(windows.root, NOW + 9 * DAY, session=True)
+    assert windows.known == {}
+    task.keep(windows.root, NOW + 9 * DAY, session=True, asked=True)        # the user says yes again
+    assert windows.known
+
+
+def test_what_a_session_start_did_is_not_lost_when_the_next_hour_writes_its_note(install):
+    session_wrote(install.cfg["root"], time.time())
+    install.says = "housekeep: today's run (1): 40.00 GiB done"
+    h.session(install.cfg, install.note)
+    install.says = "housekeep: today's run (2): nothing to do"
+    h.session(install.cfg, install.note, hourly=True)
+    assert "40.00 GiB done" in install.note.read_text(encoding="utf-8")
+
+
+def test_a_run_that_stopped_for_a_game_after_it_deleted_something_is_told(install):
+    session_wrote(install.cfg["root"], time.time())
+    install.outcome, install.says = "paused", "housekeep: today's run (1): 7.00 GiB done (apply paused because a game runs)"
+    h.session(install.cfg, install.note, hourly=True)
+    install.outcome, install.says = "completed", "housekeep: today's run (2): nothing to do"
+    h.session(install.cfg, install.note, hourly=True)
+    assert "7.00 GiB done" in install.note.read_text(encoding="utf-8")
+
+
+def test_a_run_that_was_killed_is_told_and_a_session_that_did_not_see_it_does_not_forget_it(install, monkeypatch):
+    session_wrote(install.cfg["root"], time.time())
+    install.note.write_text("DISK: something else", encoding="utf-8")
+    monkeypatch.setattr(hd, "run", lambda cfg: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        h.session(install.cfg, install.note, hourly=True)
+    h.session_has_read(install.cfg, install.note)
+    monkeypatch.setattr(hd, "run", lambda cfg: "housekeep: today's run (2): nothing to do")
+    h.session(install.cfg, install.note, hourly=True)
+    assert "was cut off" in install.note.read_text(encoding="utf-8")
+
+
+def test_the_temp_folders_it_moved_are_told_too(install, monkeypatch):
+    session_wrote(install.cfg["root"], time.time())
+    moved = {"rows": {"recycled": 3, "failed": 0}, "failed": []}
+    monkeypatch.setattr(h, "sweep_temp", lambda cfg, stop=None: moved)
+    h.session(install.cfg, install.note, hourly=True)
+    moved["rows"]["recycled"] = 0
+    os.utime(install.note, (1, 1))
+    h.session(install.cfg, install.note, hourly=True)
+    assert "moved 3 leftover temp dir" in install.note.read_text(encoding="utf-8")
+
+
+def test_the_command_windows_starts_runs_capped_and_once(install, monkeypatch):
+    """`housekeep.py hourly`, through the same door as a session start."""
+    from modding_harness import housekeep_budget
+    seen = []
+    monkeypatch.setattr(h, "load_config", lambda path: install.cfg)
+    monkeypatch.setattr(h, "add_bin_note", lambda cfg, state: None)
+    monkeypatch.setattr(housekeep_budget, "run", lambda root, work, **kw: seen.append(kw) or work())
+    session_wrote(install.cfg["root"], time.time())
+    assert h.main(["hourly", str(install.note)], cli=True) == 0
+    assert seen == [{"busy_code": 0}] and "run" in install.ran
 
 
 @pytest.mark.parametrize("answer, there", [("clean", True), ("off", False), ("report", False)])

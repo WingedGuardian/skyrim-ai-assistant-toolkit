@@ -768,6 +768,7 @@ def test_a_size_that_turns_out_smaller_no_longer_counts_against_the_budget(folde
 
 def test_what_is_planned_already_does_not_count_when_a_later_folder_turns_out_larger(folders, monkeypatch):
     cfg, _ = folders
+    monkeypatch.setattr(h.shutil, "disk_usage", lambda path: h.shutil._ntuple_diskusage(10 ** 13, 0, 10 ** 13))      # not this PC's drive
     ages, sizes = {"a": 30, "b": 20, "c": 9, "d": 8}, {"a": 50, "b": 3, "c": 30, "d": 16}         # GiB; 99 with the old size of b
     real, exact = h._scan_task, h.archive_facts
     now = time.time()

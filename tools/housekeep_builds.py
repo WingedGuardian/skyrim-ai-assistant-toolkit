@@ -15,8 +15,9 @@ Everything else stays: sources, programs, DLLs, libraries, symbols, logs, the CM
 installed, because another build or project may use those without anything here showing it.
 
 WHICH BUILD keeps all of it, whatever else is true:
-- one written to within `idle_hours`, or whose files listed above were read within them, where the system records reads. The
-  caller sets it to `low_space_idle_hours` while the drive is nearly full (housekeep_daily.py);
+- one written to within `idle_hours`; every compile writes. Reading does not count: a search, a backup or a look at sizes
+  reads every file (2026-12-30: one `du` made nine finished builds look used for two more days). The caller may ask for a
+  shorter time while a build's drive is nearly full (`hours`, see housekeep_daily.py);
 - one that is pinned (.housekeep-keep in it or in its package folder, or above either up to the configured root), or that
   the caller's rules protect;
 - one that another build's CMake or Ninja files name, or whose program or DLL is installed;
@@ -172,7 +173,7 @@ def _study(build, root, check=lambda: None) -> dict:
     """What the rules ask of one build. Raises OSError when any of it cannot be read."""
     cache = _text(build / "CMakeCache.txt")
     source, name = _cached(cache, "CMAKE_HOME_DIRECTORY"), _cached(cache, "CMAKE_PROJECT_NAME")
-    out = {"path": build, "root": root, "newest": 0.0, "read": 0.0, "products": [], "files": [], "pinned": False,
+    out = {"path": build, "root": root, "newest": 0.0, "products": [], "files": [], "pinned": False,
            "folders": [build], "source": source, "packages": None}
     common = _git(build.parent, "rev-parse", "--path-format=absolute", "--git-common-dir")
     where = os.path.realpath(common.strip()) if common else os.path.realpath(source or str(build))
@@ -211,7 +212,6 @@ def _study(build, root, check=lambda: None) -> dict:
             elif vcpkgs or made:
                 if ext not in NEVER and (vcpkgs or ext in OBJECTS) and not _linked_on_purpose(path, info):
                     out["files"].append([path, info.st_size, info.st_mtime_ns])
-                    out["read"] = max(out["read"], info.st_atime)
             elif ext in (".dll", ".exe"):
                 out["products"].append((path, info.st_size))
     for folder in out["folders"]:
@@ -267,9 +267,9 @@ def _built_with(path, build) -> bool:
 
 
 def _why_kept(build, cfg, protected, now, live) -> str:
-    for what, when in (("written to", build["newest"]), ("read", build["read"])):
-        if now - when < cfg["idle_hours"] * 3600:
-            return "{} within {:g} hours".format(what, cfg["idle_hours"])
+    hours = cfg["hours"](str(build["root"])) if "hours" in cfg else cfg["idle_hours"]       # asked anew before each build
+    if now - build["newest"] < hours * 3600:
+        return "written to within {:g} hours".format(hours)
     if build["pinned"] or any(_pinned_above(folder, build["root"]) for folder in build["folders"]):
         return "pinned ({})".format(PIN)
     source = build["source"]

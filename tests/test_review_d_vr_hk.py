@@ -239,14 +239,14 @@ def test_unsafe_staging_allows_other_commands_with_one_warning(tmp_path, monkeyp
         monkeypatch.setattr(hk, "report", lambda cfg: calls.append(command) or 0)
         args = [command]
     elif command == "sweep-temp":
-        monkeypatch.setattr(hk, "sweep_temp", lambda cfg: calls.append(command) or
+        monkeypatch.setattr(hk, "sweep_temp", lambda cfg, **kw: calls.append(command) or
                             {"rows": {}, "temp": str(tmp_path), "failed": []})
         args = [command]
     elif command == "session":
-        monkeypatch.setattr(hk, "session", lambda *a: calls.append(command) or 0)
+        monkeypatch.setattr(hk, "session", lambda *a, **kw: calls.append(command) or 0)
         args = [command, str(tmp_path / "note")]
     else:
-        monkeypatch.setattr(hk, "recycle_refusal", lambda *a: "")
+        monkeypatch.setattr(hk, "recycle_refusal", lambda *a, **kw: "")
         monkeypatch.setattr(hk, "recycle", lambda paths: calls.append(command) or {p: None for p in paths})
         args = [command, str(tmp_path / "scratch")]
     assert hk.main(["--config", str(config), *args]) == 0

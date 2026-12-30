@@ -106,7 +106,8 @@ def question(cfg) -> str:
         " and {} more".format(len(folders) - NAMED) if len(folders) > NAMED else "")
     again = read(cfg["root"])["answer"] == "clean"
     place = cfg.get("archive_root") if cfg.get("archive_named") else ""
-    newest, low = builds.get("keep_newest", 2), builds.get("low_space_idle_hours", 6)
+    newest, idle = builds.get("keep_newest", 2), builds.get("idle_hours", 48)
+    low = min(builds.get("low_space_idle_hours", 6), idle)
     hourly = ", and once an hour after that, also when no session is open. The hourly start is a hidden Windows task. It ends by " \
              "itself one week after your last session, and the next session brings it back" if sys.platform == "win32" else ""
     gone = ["files a compiler makes again, from old builds (your newest {} of each project lose only what their finished libraries were built with)".format(newest)]
@@ -130,7 +131,7 @@ def question(cfg) -> str:
         "- **Packed, not lost:** finished work becomes a zip. The original goes {}only after the zip was compared with it "
         "file by file. One command brings it back.".format("" if cfg["after_archive"] == "delete" else "to the Recycle Bin, and "),
         "- **Never touched:** saves, your installed game and mods, files under version control, anything you mark to keep, and "
-        "work written to in the last {:g} hours ({:g} for old builds when the drive is almost full).".format(cfg["active_hours"], low),
+        "work written to in the last {:g} hours (old builds: {:g}, or {:g} when the drive is almost full).".format(cfg["active_hours"], idle, low),
         "- **How sure it is:** it acts only on what it can prove, and when in doubt it leaves things alone. Everything is "
         "checked again right before it goes, and the daily log says what it did. The first run only shows you its plan, and "
         "nothing is cleaned before you approve that.",

@@ -45,6 +45,7 @@ Exit: 0 ok · 1 an action was refused or failed · 2 bad usage or config.
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import functools
 import gzip
@@ -711,7 +712,7 @@ def named_in_live_state(task: Path, tokens: set) -> bool:
 def is_done(task: Path, idle_days: float, tokens: set, cwds: list, guard) -> str:
     """'' when `task` is finished work; otherwise why it is still in use or must stay. idle_days is measured by the
     caller. Written-recently is the weakest signal (a read leaves no mtime), so every other gate is independent."""
-    if (task / KEEP_PIN).exists():
+    if marked(task):
         return "pinned (.housekeep-keep)"
     if cwds is None:
         return "the rb ledger could not be read, so a running job may work here"
@@ -965,6 +966,11 @@ def walk_files(target: Path, strict=False):
 # before goes to the Recycle Bin), although the store sits under .claude/backups/. Only this one tool store: saves
 # inside it, a backup folder inside a stamp, and every other backup folder stay Forever.
 ROLLING_SNAPSHOT_STORE = "auto_snapshots"
+
+
+def marked(folder) -> bool:
+    """A .housekeep-keep in FOLDER or in any folder above it: a mark on a folder is meant for everything in it."""
+    return any((parent / KEEP_PIN).exists() for parent in (Path(folder), *Path(folder).parents))
 
 
 def under_pin(path: Path, top: Path) -> bool:
@@ -1543,6 +1549,9 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
             if not m:
                 count("kept: launch log, labelled or not a launch folder (Forever)", size)
                 continue
+            if marked(p):
+                count("kept: pinned (.housekeep-keep)", size)
+                continue
             age = (now - time.mktime(time.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S"))) / 86400
             why = protected_inside(guard, p) if age >= cfg["recycle_after_days"] else ""
             if why:
@@ -2118,6 +2127,8 @@ def check(action, cfg, guard: Guard, now: float, memo: _Memo | None = None) -> s
     p = Path(action["path"])
     if not p.exists():
         return "gone since the plan"
+    if action["class"] in ("derived", "recreatable", "build", "link", "gzip", "launch") and marked(p if p.is_dir() else p.parent):
+        return "pinned since the plan (.housekeep-keep)"
     if action["class"] in ("derived", "recreatable", "build", "link", "gzip"):
         why = guard.why_protected(p)
         if why:
@@ -2663,9 +2674,9 @@ def _temp_kept(p: Path, cfg, guard, cutoff) -> str:
     return "kept: in use" if _in_use(p) else ""
 
 
-def sweep_temp(cfg, temp: Path | None = None, now: float | None = None, recycler=None) -> dict:
+def sweep_temp(cfg, temp: Path | None = None, now: float | None = None, recycler=None, stop=lambda: "") -> dict:
     """Recycle every candidate that passes the gates, in one batch. What the bin refuses stays where it is, and what the
-    time limit leaves waits for the next run."""
+    time limit leaves waits for the next run. STOP is asked now and then and before the batch: a reason leaves the rest too."""
     temp = Path(temp or tempfile.gettempdir())
     now = time.time() if now is None else now
     cutoff = now - cfg["temp_after_hours"] * 3600
@@ -2682,7 +2693,7 @@ def sweep_temp(cfg, temp: Path | None = None, now: float | None = None, recycler
         rows["failed"] = 1
         return {"rows": rows, "failed": [str(exc)], "temp": str(temp), "preflight_error": str(exc)}
     for number, (p, _why) in enumerate(candidates):
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline or number % 25 == 24 and stop():
             rows["left for the next run"] += len(candidates) - number
             break
         try:
@@ -2698,6 +2709,9 @@ def sweep_temp(cfg, temp: Path | None = None, now: float | None = None, recycler
             rows[kept] += 1
         else:
             ready.append(p)
+    if ready and stop():
+        rows["left for the next run"] += len(ready)
+        ready = []
     for p, err in _recycle_batch(recycler or recycle, ready, deadline + SWEEP_BIN_S).items():
         if err:
             rows["failed"] += 1
@@ -2840,10 +2854,57 @@ def _unread(cfg) -> list:
         return []
 
 
-def session_has_read(cfg) -> None:
-    """A session starts, and its hook has just shown the note: what runs without a session did is told."""
-    if _unread(cfg):
-        (Path(cfg["root"]) / UNREAD).write_text("[]", encoding="utf-8")
+def _keep_unread(cfg, lines) -> None:
+    path = Path(cfg["root"]) / UNREAD
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".part")
+    part.write_text(json.dumps(lines[-UNREAD_KEPT:]), encoding="utf-8")
+    os.replace(part, path)
+
+
+def session_has_read(cfg, state: Path) -> None:
+    """A session starts, and its hook has just shown the note in STATE: what stands there is told, and nothing else."""
+    lines = _unread(cfg)
+    try:
+        shown = state.read_text(encoding="utf-8")
+    except OSError:
+        shown = ""
+    if any(line in shown for line in lines):
+        _keep_unread(cfg, [line for line in lines if line not in shown])
+
+
+@contextlib.contextmanager
+def _told(cfg, part):
+    """Around PART, which may delete things: did(line) keeps what it did until a session has read it, whoever started this run
+    and whatever ends it. A run that is killed in the middle leaves a line that says so."""
+    cut_off = "housekeep started its {} on {} and was cut off; what it had done by then: {}".format(
+        part, time.strftime("%Y-%m-%d %H:%M"), Path(".claude") / "diag" / "housekeep" / "daily.log")
+    lines, killed = [], True
+    _keep_unread(cfg, [*_unread(cfg), cut_off])
+    try:
+        yield lines.append
+        killed = False
+    except Exception:                                       # the part failed, and session() says so itself
+        killed = False
+        raise
+    finally:
+        if not killed:
+            told = _unread(cfg)
+            if cut_off in told:
+                del told[len(told) - 1 - told[::-1].index(cut_off)]         # this run's own, not one of a killed run
+            _keep_unread(cfg, [*told, *lines])
+
+
+def _moved_temp(rows) -> str:
+    return "moved {} leftover temp dir(s) to the Recycle Bin{}".format(
+        rows["recycled"], "; {} could not be recycled and were LEFT IN PLACE (ask the user before any permanent "
+                          "delete)".format(rows["failed"]) if rows["failed"] else "")
+
+
+def _moved_retired(rows) -> str:
+    return "moved {} batch(es) of pruned guard-store files to the Recycle Bin{}".format(
+        rows["recycled"], "; {} could not be recycled and were LEFT IN PLACE in .claude/retired (ask the user "
+                          "before any permanent delete)".format(rows["failed"]) if rows["failed"] else "")
 
 
 def session(cfg, state: Path, *, hourly=False) -> int:
@@ -2851,16 +2912,20 @@ def session(cfg, state: Path, *, hourly=False) -> int:
     something needs the user (free space near the floor, Codex sessions or worktrees past their threshold).
     The sweep runs at most once per sweep_every_hours (the state file's age is the clock). The daily run has its own
     clock (housekeep_daily.due) and is announced by the session-start hook before this process starts; its summary
-    becomes the next session's note. HOURLY: started by Windows (housekeep_task.py) and not by a session, so what it did
-    is kept until a session has read it. SKYGUARD_HOUSEKEEP_SWEEP=off: nothing."""
-    if sweep_switched_off():
-        return 0
-    no_task = ""
+    becomes the next session's note. HOURLY: started by Windows (housekeep_task.py) and not by a session. What was deleted
+    is kept until a session has read it. SKYGUARD_HOUSEKEEP_SWEEP=off: nothing, and no hourly start either: Windows would
+    not know about that switch."""
+    now, no_task = time.time(), ""
+    off = sweep_switched_off() or hourly and not housekeep_task.may_run(cfg["root"], now)
     try:
-        if not housekeep_task.keep(cfg["root"], time.time(), session=not hourly) and hourly:
-            return 0
+        if off:
+            (housekeep_task.remove if hourly else housekeep_task.end)(cfg["root"])
+        else:
+            housekeep_task.keep(cfg["root"], now, session=not hourly)
     except OSError as exc:
         no_task = str(exc)
+    if off:
+        return 0
     if not consent.may_look(cfg["root"]):                 # no answer yet, or "off": it does not even look
         if state.is_file():
             state.write_text("", encoding="utf-8")        # what an earlier run had to say is not repeated either
@@ -2872,10 +2937,15 @@ def session(cfg, state: Path, *, hourly=False) -> int:
         sweep_due = True
     daily = _daily_module()
     daily_due = daily.due(cfg) == ""
-    if not sweep_due and not daily_due:
+
+    def game():
+        return ", ".join(daily.running_games(cfg["pause_while_running"]))
+
+    def gives_way():
+        return game() or ("" if consent.may(cfg["root"], "temp") else "the user switched it off")
+    if not sweep_due and not daily_due or game():
         return 0
     notes, urgent, temp_raised, measured = [], [], False, True
-    did = []                                              # what a session has to hear about, if none is here now
     if no_task:
         notes.append("housekeep only runs when a session starts: " + no_task)
     r = {"recycled": 0, "failed": 0}
@@ -2898,22 +2968,29 @@ def session(cfg, state: Path, *, hourly=False) -> int:
     sweep_held = {}
     if sweep_due and consent.may(cfg["root"], "temp") and daily.approved(cfg):      # its plan comes first
         try:
-            res = sweep_temp(cfg)
+            with _told(cfg, "cleanup of temp folders") as did:
+                res = sweep_temp(cfg, stop=gives_way)
+                if res["rows"]["recycled"]:
+                    did(_moved_temp(res["rows"]))
         except Exception as e:                # the state file must still be written, or the throttle never engages
             res, temp_raised = {"rows": {"recycled": 0, "failed": 1}, "failed": []}, True
             notes.append("temp sweep failed ({}: {})".format(type(e).__name__, str(e)[:200]))
         try:
             if not res.get("preflight_error"):    # a protection that could not be evaluated: no recycling at all
-                ret = sweep_retired([cfg["root"]] + [p for p in [_project_of(state)] if p is not None])
+                with _told(cfg, "cleanup of the guard's old files") as did:
+                    ret = sweep_retired([cfg["root"]] + [p for p in [_project_of(state)] if p is not None])
+                    if ret["rows"]["recycled"]:
+                        did(_moved_retired(ret["rows"]))
         except Exception as e:                # same rule: the state file is still written
             notes.append("retired-store sweep failed ({}: {})".format(type(e).__name__, str(e)[:200]))
         r = res["rows"]
         sweep_held = held_by_drive(BIN_HELD[held_from:])   # read before the daily run clears the list
     if daily_due:
         try:                                      # first: the parts below can take an hour, and it saves what it did
-            notes.append(daily.run(cfg))
-            if daily.last_stamp(cfg).get("outcome") == "completed":
-                did.append(notes[-1])
+            with _told(cfg, "daily run") as did:
+                notes.append(daily.run(cfg))
+                if " GiB done" in notes[-1]:
+                    did(notes[-1])
             stuck = daily.never_finishes(cfg)
             if stuck:
                 urgent.append(stuck)
@@ -2936,11 +3013,13 @@ def session(cfg, state: Path, *, hourly=False) -> int:
             urgent.append(daily.failed(cfg, "look at the work folders", e))
         urgent.append(daily.look_overdue(cfg))
         try:
-            note = daily.clean_builds(cfg)
+            with _told(cfg, "cleanup of old builds") as did:
+                note = daily.clean_builds(cfg)
+                if note.startswith("deleted "):
+                    did(note)
             daily.worked(cfg, "build cleanup")
             if note:
                 notes.append(note)
-                did.append(note)
         except daily.DailyDeferred as e:
             notes.append("housekeep: the build cleanup waits ({})".format(e))
             urgent.append(daily.put_off(cfg, "build cleanup", e))
@@ -2962,15 +3041,11 @@ def session(cfg, state: Path, *, hourly=False) -> int:
         notes.append("temp cleanup skipped; no recycling attempted")
     # Its own flag, not "no note yet": a retired-store failure note must not hide dirs the temp sweep LEFT IN PLACE.
     elif r["recycled"] or (r["failed"] and not temp_raised):
-        notes.append("moved {} leftover temp dir(s) to the Recycle Bin{}".format(
-            r["recycled"], "; {} could not be recycled and were LEFT IN PLACE (ask the user before any permanent "
-                           "delete)".format(r["failed"]) if r["failed"] else ""))
+        notes.append(_moved_temp(r))
     notes.extend(res.get("failed", [])[:3])
     rr = ret["rows"]
     if rr["recycled"] or rr["failed"]:
-        notes.append("moved {} batch(es) of pruned guard-store files to the Recycle Bin{}".format(
-            rr["recycled"], "; {} could not be recycled and were LEFT IN PLACE in .claude/retired (ask the user "
-                            "before any permanent delete)".format(rr["failed"]) if rr["failed"] else ""))
+        notes.append(_moved_retired(rr))
     for root, why in sweep_held.items():
         notes.append("cleanup held because the Recycle Bin on {} {}".format(root, why))
     if rr["waiting: no Recycle Bin here"]:
@@ -3002,11 +3077,7 @@ def session(cfg, state: Path, *, hourly=False) -> int:
     free = shutil.disk_usage(str(cfg["root"])).free / GIB
     if floor and free - floor < 20:
         notes.append("{:.0f} GiB free, floor {} GiB".format(free, floor))
-    if hourly:
-        earlier = _unread(cfg)
-        notes += ["earlier, without a session: " + line for line in earlier]
-        if did:
-            daily.atomic_text(Path(cfg["root"]) / UNREAD, json.dumps([*earlier, *did][-UNREAD_KEPT:]))
+    notes += ["earlier: " + line for line in _unread(cfg) if line not in notes]
     state.parent.mkdir(parents=True, exist_ok=True)
     # What needs a person goes first, as an instruction: for two weeks a "FAILED" inside the long line below reached nobody.
     urgent = " ".join(" ".join(text.split()) for text in urgent if text)
@@ -3139,13 +3210,13 @@ def main(argv, *, cli=False) -> int:
         return 2
     cmd = args.pop(0) if args else "report"
     try:
-        if cli and cmd == "session":
-            session_has_read(cfg)
+        if cli and cmd == "session" and args:
+            session_has_read(cfg, Path(args[0]))
         if cli and cmd in ("session", "hourly"):
             # The session sweep is background work nobody asked for: it runs under the resource caps, and skips
             # quietly when another worker is active.
-            if sweep_switched_off():
-                return 0
+            if sweep_switched_off() or cmd == "hourly" and not housekeep_task.may_run(cfg["root"], time.time()):
+                return _run(cmd, args, cfg)                 # it only takes the hourly task away
             from modding_harness import housekeep_budget
             games = functools.partial(_daily_module().running_games, cfg["pause_while_running"], strict=True)
             with housekeep_pace.faster_while_away(cfg, housekeep_budget, games):
@@ -3200,7 +3271,7 @@ def _run(cmd, args, cfg) -> int:
                 print(exc, file=sys.stderr)
                 return 2
             try:
-                housekeep_task.keep(cfg["root"], time.time(), session=True)
+                housekeep_task.keep(cfg["root"], time.time(), session=True, asked=True)
             except OSError as exc:
                 print("housekeep: {}".format(exc), file=sys.stderr)
         told = consent.read(cfg["root"])

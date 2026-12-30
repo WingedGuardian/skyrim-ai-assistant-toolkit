@@ -20,14 +20,12 @@ class SystemFiles(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             for name, size in (("pagefile.sys", 30), ("hiberfil.sys", 70), ("swapfile.sys", 900)):
                 (Path(folder) / name).write_bytes(b"x" * size)
-            with unittest.mock.patch.dict(os.environ, {"SystemDrive": folder}):
-                self.assertEqual(hs.system_files(), 70)
-                (Path(folder) / "hiberfil.sys").unlink()
-                self.assertEqual(hs.system_files(), 30)
-                (Path(folder) / "pagefile.sys").unlink()
-                self.assertEqual(hs.system_files(), 0)
-            with unittest.mock.patch.dict(os.environ, {"SystemDrive": str(Path(folder) / "gone")}):
-                self.assertEqual(hs.system_files(), 0)
+            self.assertEqual(hs.system_files(folder), 70)
+            (Path(folder) / "hiberfil.sys").unlink()
+            self.assertEqual(hs.system_files(folder), 30)
+            (Path(folder) / "pagefile.sys").unlink()
+            self.assertEqual(hs.system_files(folder), 0)
+            self.assertEqual(hs.system_files(str(Path(folder) / "gone")), 0)
 
 
 class Measuring(unittest.TestCase):

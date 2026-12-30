@@ -25,7 +25,7 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setattr(h, "_daily_module", lambda: hd)
     monkeypatch.setattr(hd, "due", lambda cfg, now=None: "")
     quiet = {"rows": {"recycled": 0, "failed": 0, "waiting: no Recycle Bin here": 0}, "waiting_bytes": 0, "failed": []}
-    monkeypatch.setattr(h, "sweep_temp", lambda cfg: did.append("sweep") or quiet)
+    monkeypatch.setattr(h, "sweep_temp", lambda cfg, **kw: did.append("sweep") or quiet)
     monkeypatch.setattr(h, "sweep_retired", lambda roots: did.append("retired") or quiet)
     monkeypatch.setattr(hd, "run", lambda cfg: did.append("run") or "housekeep: ran")
     monkeypatch.setattr(hd, "clean_builds", lambda cfg: did.append("builds") or "")
@@ -225,7 +225,7 @@ def test_the_question_says_what_the_user_wants_to_know(install):
                  "Only tell me", "Off", str(cfg["root"] / "out"), "projects"):
         assert part in text, part
     assert text.index("recommended") < text.index("Only tell me")
-    for part in ("When it runs", "Packed, not lost", "switch single parts off", "6 for old builds"):
+    for part in ("When it runs", "Packed, not lost", "switch single parts off", "old builds: 48, or 6 when"):
         assert part in text, part
     assert text.index("When it runs") < text.index("Deleted for good")
     deleted = text.split("- **Deleted for good:**")[1].split("\n")[0]

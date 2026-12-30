@@ -117,7 +117,7 @@ def session(install, monkeypatch, tmp_path, run, builds=lambda cfg: ""):
     monkeypatch.setattr(h, "sweep_switched_off", lambda: False)
     monkeypatch.setattr(hd, "due", lambda cfg: "")
     monkeypatch.setattr(h, "_daily_module", lambda: hd)
-    monkeypatch.setattr(h, "sweep_temp", lambda cfg: {"rows": {"recycled": 0, "failed": 0}, "failed": []})
+    monkeypatch.setattr(h, "sweep_temp", lambda cfg, **kw: {"rows": {"recycled": 0, "failed": 0}, "failed": []})
     monkeypatch.setattr(h, "sweep_retired", lambda roots: {"rows": {"recycled": 0, "failed": 0, "waiting: no Recycle Bin here": 0},
                                                            "waiting_bytes": 0})
     monkeypatch.setattr(hd, "run", run)

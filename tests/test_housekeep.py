@@ -73,7 +73,8 @@ def test_session_preflight_failure_never_claims_a_recycle_attempt(tmp_path, monk
     monkeypatch.setattr(hk, "worktree_count", inventory_failed)
     monkeypatch.setattr(hk.certainty, "periodic_note", lambda cfg: "")
     if hasattr(hk, "_daily_module"):
-        monkeypatch.setattr(hk, "_daily_module", lambda: SimpleNamespace(approved=lambda cfg: True, due=lambda cfg: "disabled"))
+        monkeypatch.setattr(hk, "_daily_module", lambda: SimpleNamespace(approved=lambda cfg: True, due=lambda cfg: "disabled",
+                                                                        running_games=lambda names: []))
     state = tmp_path / "startup-note.txt"
     assert hk.session(cfg, state) == 1
     note = state.read_text(encoding="utf-8")
@@ -643,6 +644,22 @@ def test_launch_logs_gzip_after_a_week_recycle_after_ninety_days_and_labelled_fo
     assert not (week / "SkyrimNet.log").exists() and not old.exists() and labelled.exists()
 
 
+@pytest.mark.parametrize("where", ["launches/{}", "launches"])
+@pytest.mark.parametrize("days", [10, 100])
+def test_a_marked_launch_folder_stays_as_it_is(tree, monkeypatch, where, days):
+    monkeypatch.setattr(hk, "has_recycle_bin", lambda: True)
+    name = time.strftime("launch-%Y%m%d-%H%M%S", time.localtime(time.time() - days * DAY))
+    folder = launch(tree, name, days)
+    cfg = cfg_for(tree)
+    declare_obsolete(cfg, folder)
+    before = hk.plan(cfg)
+    assert planned(before)
+    write(tree / where.format(name) / hk.KEEP_PIN, b"", days=days)
+    assert not planned(hk.plan(cfg))
+    hk.apply(before, cfg, recycler=FakeBin(tree))                         # marked after the plan was made
+    assert (folder / "SkyrimNet.log").exists() and not (folder / "SkyrimNet.log.gz").exists()
+
+
 def test_a_gzip_that_does_not_round_trip_keeps_the_original(tree, monkeypatch):
     f = write(tree / "launches" / "x" / "SkyrimNet.log", blob("log", 100_000))
     # The source still matches its planned hash; only the compressed copy is wrong (a truncating copy). So the
@@ -981,7 +998,7 @@ def test_a_failed_retired_sweep_never_hides_temp_dirs_left_in_place(tmp_path, mo
     cfg.update(codex_sessions_warn_gib=10 ** 6, worktrees_warn=10 ** 6, free_floor_gib=0, root=tmp_path,
                sweep_every_hours=6)
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
-    monkeypatch.setattr(hk, "sweep_temp", lambda cfg: {"rows": {"recycled": 0, "failed": 2}})
+    monkeypatch.setattr(hk, "sweep_temp", lambda cfg, **kw: {"rows": {"recycled": 0, "failed": 2}})
 
     def exploded(roots):
         raise OSError("retired scan exploded")
@@ -1001,7 +1018,7 @@ def test_the_session_note_names_the_full_bin_that_held_its_sweep(tmp_path, monke
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     monkeypatch.setattr(hk, "BIN_HELD", [])
 
-    def held_sweep(cfg):
+    def held_sweep(cfg, **kw):
         hk.BIN_HELD.append(("C:\\", "is full (95.0 of 97.0 GiB): empty it to let cleanup run"))
         return {"rows": {"recycled": 0, "failed": 1}}
 

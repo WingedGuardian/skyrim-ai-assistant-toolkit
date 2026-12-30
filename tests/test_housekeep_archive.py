@@ -324,6 +324,11 @@ class DoneTest(Base):
         touch(t / h.KEEP_PIN, b"")
         self.assertIn("pinned", self.done(t))
 
+    def test_a_keep_pin_on_the_folder_around_the_tasks_blocks_too(self):
+        t = self.task()
+        touch(t.parent / h.KEEP_PIN, b"")
+        self.assertIn("pinned", self.done(t))
+
     def test_live_state_entry_blocks(self):
         self.assertIn("Live state", self.done(self.task("souls-run"), tokens={"souls-run"}))
 

@@ -72,7 +72,7 @@ def test_without_your_approval_or_switch_it_only_lists_what_it_would_do(install,
 def test_an_old_build_is_idle_sooner_when_no_more_than_the_page_or_hibernation_file_is_free(install, monkeypatch, free, idle_days, goes):
     """The user's rule of 2026-12-29: two days, but six hours once no more is free than the larger of the two files."""
     cfg, old = install
-    monkeypatch.setattr(hd.housekeep_space, "system_files", lambda: 40 * h_GIB)
+    monkeypatch.setattr(hd.housekeep_space, "system_files", lambda drive: 40 * h_GIB)
     monkeypatch.setattr(hd.shutil, "disk_usage", lambda path: SimpleNamespace(free=free * h_GIB, total=1000 * h_GIB, used=0))
     for name, days in (("one", 0.01), ("two", 0.02), ("old", idle_days)):
         for path in (cfg["root"] / "projects" / name).rglob("*"):
@@ -81,6 +81,43 @@ def test_an_old_build_is_idle_sooner_when_no_more_than_the_page_or_hibernation_f
     assert old.exists() is not goes
     assert (cfg["root"] / "projects/two/build/CMakeFiles/a.obj").exists()                  # the newest two stay whole
     assert "{} hours".format(6 if free == 40 else 48) in hd.f(cfg, "BUILDS").read_text(encoding="utf-8")
+
+
+def test_the_shorter_time_is_for_the_full_drive_only_and_ends_when_there_is_room_again(install, monkeypatch):
+    cfg, old = install
+    builds = cfg["root"] / "projects"
+    for name, days in (("one", 0.01), ("two", 0.02), ("old", 1), ("older", 1.2)):
+        if name == "older":
+            hd.shutil.copytree(builds / "old", builds / name)
+            cache = builds / name / "build/CMakeCache.txt"
+            cache.write_text(cache.read_text().replace("/old", "/older"))
+        for path in (builds / name).rglob("*"):
+            os.utime(path, (NOW - days * DAY,) * 2)
+    older = builds / "older/build/CMakeFiles/a.obj"
+    monkeypatch.setattr(hd.housekeep_space, "system_files", lambda drive: 40 * h_GIB)
+    room = {"free": 30 * h_GIB}
+    monkeypatch.setattr(hd.shutil, "disk_usage", lambda path: SimpleNamespace(free=room["free"], total=1000 * h_GIB, used=0))
+    unlink = os.unlink
+
+    def frees(path, *args, **kwargs):
+        unlink(path, *args, **kwargs)
+        room["free"] = 90 * h_GIB
+    monkeypatch.setattr(hd.housekeep_builds.os, "unlink", frees)
+    hd.clean_builds(cfg)
+    assert [old.exists(), older.exists()].count(True) == 1                                # the first one made room enough
+
+
+def test_another_drive_that_is_nearly_full_changes_nothing_here(monkeypatch):
+    monkeypatch.setattr(hd.housekeep_space, "system_files", lambda drive: 40 * h_GIB if drive.upper().startswith("C:") else 0)
+    monkeypatch.setattr(hd.shutil, "disk_usage", lambda path: SimpleNamespace(free=(30 if path.startswith("C:") else 35) * h_GIB))
+    hours = hd.idle_hours_by_drive({"idle_hours": 48, "low_space_idle_hours": 6})
+    assert hours("C:/projects") == 6 and hours("D:/projects") == 48
+
+
+def test_a_short_idle_time_of_ones_own_needs_no_second_setting(install):
+    cfg, _ = install
+    cfg["builds"]["idle_hours"] = 3
+    assert hd.build_settings(cfg)["low_space_idle_hours"] == 3
 
 
 @pytest.mark.parametrize("value", [0, "6", True, 49])
@@ -381,7 +418,7 @@ def test_the_rest_of_housekeep_failing_does_not_stop_it(install, monkeypatch, tm
     monkeypatch.setattr(hd, "due", lambda cfg: "")
     monkeypatch.setattr(h, "sweep_switched_off", lambda: False)
     monkeypatch.setattr(h, "_daily_module", lambda: hd)
-    monkeypatch.setattr(h, "sweep_temp", lambda cfg: {"rows": {"recycled": 0, "failed": 0}, "failed": []})
+    monkeypatch.setattr(h, "sweep_temp", lambda cfg, **kw: {"rows": {"recycled": 0, "failed": 0}, "failed": []})
     monkeypatch.setattr(h, "sweep_retired", lambda roots: {"rows": {"recycled": 0, "failed": 0, "waiting: no Recycle Bin here": 0}, "waiting_bytes": 0})
     state = tmp_path / "session.txt"
     h.session(cfg, state)

@@ -615,6 +615,8 @@ def build_settings(cfg) -> dict:
     for name, least in (("keep_newest", 1), ("idle_hours", 1)):
         if isinstance(out[name], bool) or not isinstance(out[name], (int, float)) or not out[name] >= least:
             raise ValueError("builds.{} must be a number of at least {}".format(name, least))
+    if "low_space_idle_hours" not in given:                 # a shorter time of one's own came before this setting
+        out["low_space_idle_hours"] = min(out["low_space_idle_hours"], out["idle_hours"])
     low = out["low_space_idle_hours"]
     if isinstance(low, bool) or not isinstance(low, (int, float)) or not 1 <= low <= out["idle_hours"]:
         raise ValueError("builds.low_space_idle_hours must be a number from 1 to idle_hours")
@@ -639,6 +641,20 @@ def build_mode(cfg) -> str:
     return housekeep.consent.build_mode(cfg)
 
 
+def idle_hours_by_drive(settings):
+    """hours(root): how long a build below ROOT must be idle. At a busy pace of builds a drive fills up in days: while it has no
+    more free than Windows' own page or hibernation file on it takes, an old build goes sooner (user, 2026-12-29). Asked again
+    before each build, so the shorter time ends as soon as there is room."""
+    def hours(root):
+        try:
+            reserve = housekeep_space.system_files(os.path.splitdrive(root)[0])
+            low = 0 < reserve and shutil.disk_usage(root).free <= reserve
+        except OSError:
+            low = False
+        return settings["low_space_idle_hours"] if low else settings["idle_hours"]
+    return hours
+
+
 def clean_builds(cfg, dry=False) -> str:
     """Old builds lose what CMake and vcpkg make again (housekeep_builds.py) -> one line for the session, or "". It deletes
     only with this code approved AND builds.mode "delete"; otherwise it only writes the list, OLD-BUILDS.md. Housekeep's own
@@ -646,11 +662,8 @@ def clean_builds(cfg, dry=False) -> str:
     settings = dict(build_settings(cfg), mode=build_mode(cfg))
     if settings["mode"] == "off" or not settings["roots"]:
         return ""
-    # At this pace of builds a drive fills up in days: with no more free than Windows' own page or hibernation file takes,
-    # an old build goes sooner (user, 2026-12-29).
-    reserve = housekeep_space.system_files()
-    if any(os.path.isdir(root) and shutil.disk_usage(root).free <= reserve for root in settings["roots"]):
-        settings["idle_hours"] = settings["low_space_idle_hours"]
+    settings["hours"] = hours = idle_hours_by_drive(settings)
+    shown_hours = min((hours(root) for root in settings["roots"] if os.path.isdir(root)), default=settings["idle_hours"])
     low_priority()
     guard, tokens = housekeep.Guard(cfg), housekeep.live_state_tokens(cfg)
     roots = sorted((Path(os.path.realpath(root)) for root in settings["roots"]), key=lambda root: len(root.parts))
@@ -712,7 +725,7 @@ def clean_builds(cfg, dry=False) -> str:
     f(cfg, "BUILDS").parent.mkdir(parents=True, exist_ok=True)
     lines = ["# Old builds", "", "Files that CMake and vcpkg make again: all of them from older builds, and from the newest {} of a project only what "
              "vcpkg built its libraries with; not used for {:g} hours, and not needed by anything (tools/housekeep_builds.py).".format(
-                 settings["keep_newest"], settings["idle_hours"]),
+                 settings["keep_newest"], shown_hours),
              "Made {} by housekeep code {}.".format(datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M"), code_sha256()[:12]),
              "", "## Can go ({})".format(size(doc["clean"])), ""]
     lines += ["- {}  {}{}".format(size([row]), row["path"], ": one of the newest, only vcpkg's workshop" if row.get("newest") else "")
