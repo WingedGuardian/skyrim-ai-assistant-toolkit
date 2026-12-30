@@ -1,4 +1,5 @@
 """Housekeep's own hourly start: only after a yes that covers it, renewed by sessions for a week, gone when nobody comes back."""
+import json
 import os
 import sys
 import time
@@ -392,14 +393,22 @@ def test_the_temp_folders_it_moved_are_told_too(install, monkeypatch):
 
 
 @pytest.fixture
-def quiet_hour(install, monkeypatch):
+def quiet_hour(install, monkeypatch, tmp_path):
     """The daily run and the temp sweep are done for now, and the last look at old builds is an hour old."""
     session_wrote(install.cfg["root"], time.time())
     install.due = "ran 2 h ago"
     install.note.write_text("DISK: something for the user" + h.DISK_TAIL, encoding="utf-8")
     listed = hd.f(install.cfg, "BUILDS").with_suffix(".json")
-    listed.write_text("{}")
-    os.utime(listed, (time.time() - 3600,) * 2)
+    folder = str(tmp_path / "projects")
+    (tmp_path / "projects").mkdir()
+    install.cfg["builds"] = {"mode": "delete", "roots": [folder]}
+
+    def write(**facts):
+        """The list as the daily run left it: made by this code, with the folder first listed a day ago."""
+        listed.write_text(json.dumps(dict({"by": hd.code_sha256(), "since": {folder: time.time() - DAY}}, **facts)))
+        os.utime(listed, (time.time() - 3600,) * 2)
+    write()
+    install.write, install.folder = write, folder
     install.listed = listed
     monkeypatch.setattr(hd, "clean_builds", lambda cfg: install.ran.append("builds") or install.builds)
     install.builds = "deleted 30.0 GiB that compilers make again, from builds not in use (list: daily.log)"
@@ -422,20 +431,50 @@ def test_an_hour_in_which_no_build_went_leaves_the_note_alone(quiet_hour):
     assert quiet_hour.note.read_text(encoding="utf-8") == before
 
 
-@pytest.mark.parametrize("why", ["just looked", "not approved", "only listing", "a game", "no session's yes", "a session start"])
+@pytest.mark.parametrize("why", ["just looked", "not approved", "only listing", "a game", "no session's yes", "a session start",
+                                 "no daily run", "a compiler", "a list of other code", "a folder never listed",
+                                 "a folder listed today", "nothing could go last time"])
 def test_old_builds_wait(quiet_hour, monkeypatch, why):
+    if why == "no daily run":
+        quiet_hour.cfg["daily_enabled"] = False
+    if why == "a compiler":
+        monkeypatch.setattr(hd, "running_games", lambda names, **kw: [n for n in names if n == "ninja.exe"])
+    if why == "a list of other code":
+        quiet_hour.write(by="0" * 64)
+    if why == "a folder never listed":
+        quiet_hour.write(since={})
+    if why == "a folder listed today":
+        quiet_hour.write(since={quiet_hour.folder: time.time() - 7200})
+    if why == "nothing could go last time":
+        quiet_hour.write(nothing=True)
     if why == "just looked":
         os.utime(quiet_hour.listed)
     if why == "not approved":
         quiet_hour.cfg["approved_sha256"] = ""
     if why == "only listing":
-        quiet_hour.cfg["builds"] = {"mode": "report", "roots": ["C:/projects"]}
+        quiet_hour.cfg["builds"]["mode"] = "report"
     if why == "a game":
         quiet_hour.games = ["X4.exe"]
     if why == "no session's yes":
         consent.record(quiet_hour.cfg["root"], "report")
     h.session(quiet_hour.cfg, quiet_hour.note, hourly=why != "a session start")
     assert not quiet_hour.ran
+
+
+def test_a_list_that_was_approved_after_it_was_made_needs_no_second_day(quiet_hour):
+    """Whoever wrote the approval into the settings has seen the list."""
+    quiet_hour.write(since={quiet_hour.folder: time.time() - 7200})
+    settings = quiet_hour.cfg["root"] / ".claude/housekeep.json"
+    settings.write_text("{}")
+    h.session(quiet_hour.cfg, quiet_hour.note, hourly=True)
+    assert quiet_hour.ran == ["builds"]
+
+
+def test_the_same_news_is_kept_once(install):
+    for _ in range(3):
+        with h._told(install.cfg, "cleanup") as did:
+            did("deleted 1.0 GiB")
+    assert h._unread(install.cfg) == ["deleted 1.0 GiB"]
 
 
 def test_a_build_cleanup_that_fails_in_its_hour_costs_nobody_the_note(quiet_hour, monkeypatch):

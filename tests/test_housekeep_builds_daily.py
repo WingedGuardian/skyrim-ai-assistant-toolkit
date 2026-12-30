@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -105,6 +106,30 @@ def test_the_shorter_time_is_for_the_full_drive_only_and_ends_when_there_is_room
     monkeypatch.setattr(hd.housekeep_builds.os, "unlink", frees)
     hd.clean_builds(cfg)
     assert [old.exists(), older.exists()].count(True) == 1                                # the first one made room enough
+
+
+def test_a_run_that_could_delete_nothing_does_not_say_deleted(install, monkeypatch):
+    cfg, old = install
+    monkeypatch.setattr(hd.housekeep_builds.os, "unlink", lambda *a, **kw: (_ for _ in ()).throw(PermissionError("in use")))
+    note = hd.clean_builds(cfg)
+    assert old.exists() and not note.startswith("deleted ") and "in use" in note
+    assert json.loads(hd.f(cfg, "BUILDS").with_suffix(".json").read_text(encoding="utf-8"))["nothing"] is True
+
+
+def test_the_list_says_since_when_a_folder_is_on_it(install):
+    cfg, _ = install
+    record = hd.f(cfg, "BUILDS").with_suffix(".json")
+    root = str(cfg["root"] / "projects")
+
+    def since():
+        return json.loads(record.read_text(encoding="utf-8"))["since"][root]
+    hd.clean_builds(cfg)
+    first = since()
+    hd.clean_builds(cfg)
+    assert since() == first and abs(first - time.time()) < 60
+    record.write_text(json.dumps({"by": "0" * 64, "listed": [root], "since": {root: 5}}))
+    hd.clean_builds(cfg)
+    assert since() > 5                                                      # another version's list counts for nothing
 
 
 def test_another_drive_that_is_nearly_full_changes_nothing_here(monkeypatch):

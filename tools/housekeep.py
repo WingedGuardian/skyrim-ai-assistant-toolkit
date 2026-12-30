@@ -2917,7 +2917,7 @@ def _told(cfg, part):
             told = _unread(cfg)
             if cut_off in told:
                 del told[len(told) - 1 - told[::-1].index(cut_off)]         # this run's own, not one of a killed run
-            _keep_unread(cfg, [*told, *lines])
+            _keep_unread(cfg, [*told, *(line for line in lines if line not in told)])
 
 
 def _moved_temp(rows) -> str:

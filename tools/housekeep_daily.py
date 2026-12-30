@@ -658,13 +658,26 @@ def idle_hours_by_drive(settings):
 def builds_due(cfg) -> bool:
     """Whether an hourly start should look at old builds on its own: a day's builds can fill a drive, and the daily run is up to
     20 hours away. Only where it may delete; the list itself is a matter of the daily run. The list's age is the clock."""
-    if build_mode(cfg) != "delete" or not approved(cfg):
+    if not cfg["daily_enabled"] or build_mode(cfg) != "delete" or not approved(cfg):
+        return False
+    now, record = time.time(), f(cfg, "BUILDS").with_suffix(".json")
+    try:
+        age, last = now - record.stat().st_mtime, json.loads(record.read_text(encoding="utf-8"))
+        since = last["since"] if last["by"] == code_sha256() and not last.get("nothing") else {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False                                        # the daily run lists them first
+    if 0 <= age < 50 * 60:
         return False
     try:
-        age = time.time() - f(cfg, "BUILDS").with_suffix(".json").stat().st_mtime
+        settled = (Path(cfg["root"]) / ".claude" / "housekeep.json").stat().st_mtime
     except OSError:
-        return False                                        # the daily run lists them first
-    return not 0 <= age < 50 * 60
+        settled = 0.0
+    for root in build_settings(cfg)["roots"]:
+        # A person gets a day to object to what is on the list for a folder, or has written the approval after it was made.
+        if os.path.isdir(root) and (not _number(since.get(root)) or
+                                    now - since[root] < cfg["daily_every_hours"] * 3600 and settled <= since[root]):
+            return False
+    return not running_games(COMPILERS)
 
 
 def clean_builds(cfg, dry=False) -> str:
@@ -727,9 +740,10 @@ def clean_builds(cfg, dry=False) -> str:
     record_file = f(cfg, "BUILDS").with_suffix(".json")
     try:
         last = json.loads(record_file.read_text(encoding="utf-8"))
-        shown = last.get("listed", []) if last.get("by") == code_sha256() else []       # another version's list is not this one's
-    except (OSError, ValueError, AttributeError):
-        shown = []
+        last = last if last.get("by") == code_sha256() else {}                          # another version's list is not this one's
+        shown, since = last.get("listed", []), dict(last.get("since", {}))
+    except (OSError, ValueError, AttributeError, TypeError):
+        shown, since = [], {}
     allowed = settings["mode"] == "delete" and approved(cfg)
     # A folder named since then, or new code, is listed first. One that is not there now holds no build and nothing up.
     there = [root for root in settings["roots"] if os.path.isdir(root)]
@@ -746,8 +760,9 @@ def clean_builds(cfg, dry=False) -> str:
     lines += ["- {}  {}: {}".format(size([row]), row["path"], row["why"]) for row in sorted(doc["kept"], key=lambda r: -r["bytes"])]
     lines += ["", "What was deleted, file by file: {}".format(f(cfg, "LOG").name) if act else "Nothing was deleted."]
     atomic_text(f(cfg, "BUILDS"), "\n".join(lines) + "\n")
+    facts = {"listed": listed, "by": code_sha256(), "since": {root: since.get(root, now) for root in listed}}
     if not dry:
-        atomic_text(record_file, json.dumps(dict(doc, listed=listed, by=code_sha256())))     # and what a killed run had in hand
+        atomic_text(record_file, json.dumps(dict(doc, **facts)))     # and what a killed run had in hand
     if not doc["clean"]:
         return ""
     if not act:
@@ -761,6 +776,9 @@ def clean_builds(cfg, dry=False) -> str:
     gave_way = limit.get("gave way") or done.get("gave way")
     if not done["files"] and gave_way:
         raise DailyDeferred(gave_way)                       # nothing was done, so it does not count as done
+    if not done["files"]:                                   # the hourly looks need not try the same again: see builds_due
+        atomic_text(record_file, json.dumps(dict(doc, nothing=True, **facts)))
+        return "no old build could be cleaned; first: {}: {}".format(*done["left"][0]) if done["left"] else ""
     note = "deleted {:.1f} GiB that compilers make again, from builds not in use (list: {})".format(done["bytes"] / GIB, f(cfg, "LOG"))
     return note + ("; {} left, first: {}: {}".format(len(done["left"]), *done["left"][0]) if done["left"] else "")
 
