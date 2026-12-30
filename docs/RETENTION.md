@@ -293,7 +293,8 @@ housekeep starts with sessions only.
 Old builds (`builds` in `.claude/housekeep.json`) lose what the compiler makes again once nothing was written to them for
 `idle_hours` (48). While the drive a build is on has no more free space than Windows' page file or hibernation file on it
 takes, that is `low_space_idle_hours` (6), until there is room again. Only writing counts, and every compile writes: a
-search or a backup that reads the files does not make a build look used. The `keep_newest` (2) builds of a project and
+search or a backup that reads the files does not make a build look used. The hourly start looks at the known builds every
+time, once cleaning is approved; the daily run finds new ones. The `keep_newest` (2) builds of a project and
 marked ones stay.
 
 When you start a Claude Code session, the session-start hook checks whether the daily run is due (at most once every

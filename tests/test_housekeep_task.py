@@ -391,6 +391,60 @@ def test_the_temp_folders_it_moved_are_told_too(install, monkeypatch):
     assert "moved 3 leftover temp dir" in install.note.read_text(encoding="utf-8")
 
 
+@pytest.fixture
+def quiet_hour(install, monkeypatch):
+    """The daily run and the temp sweep are done for now, and the last look at old builds is an hour old."""
+    session_wrote(install.cfg["root"], time.time())
+    install.due = "ran 2 h ago"
+    install.note.write_text("DISK: something for the user" + h.DISK_TAIL, encoding="utf-8")
+    listed = hd.f(install.cfg, "BUILDS").with_suffix(".json")
+    listed.write_text("{}")
+    os.utime(listed, (time.time() - 3600,) * 2)
+    install.listed = listed
+    monkeypatch.setattr(hd, "clean_builds", lambda cfg: install.ran.append("builds") or install.builds)
+    install.builds = "deleted 30.0 GiB that compilers make again, from builds not in use (list: daily.log)"
+    return install
+
+
+def test_old_builds_are_looked_at_every_hour_and_not_once_a_day(quiet_hour):
+    swept = quiet_hour.note.stat().st_mtime
+    h.session(quiet_hour.cfg, quiet_hour.note, hourly=True)
+    assert quiet_hour.ran == ["builds"]
+    told = quiet_hour.note.read_text(encoding="utf-8")
+    assert "something for the user" in told and "deleted 30.0 GiB" in told and told.count("DISK: ") == 1
+    assert quiet_hour.note.stat().st_mtime == swept                         # its age is the clock of the temp sweep
+
+
+def test_an_hour_in_which_no_build_went_leaves_the_note_alone(quiet_hour):
+    before = quiet_hour.note.read_text(encoding="utf-8")
+    quiet_hour.builds = "2 build(s) would free 3.0 GiB: see OLD-BUILDS.md"
+    h.session(quiet_hour.cfg, quiet_hour.note, hourly=True)
+    assert quiet_hour.note.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("why", ["just looked", "not approved", "only listing", "a game", "no session's yes", "a session start"])
+def test_old_builds_wait(quiet_hour, monkeypatch, why):
+    if why == "just looked":
+        os.utime(quiet_hour.listed)
+    if why == "not approved":
+        quiet_hour.cfg["approved_sha256"] = ""
+    if why == "only listing":
+        quiet_hour.cfg["builds"] = {"mode": "report", "roots": ["C:/projects"]}
+    if why == "a game":
+        quiet_hour.games = ["X4.exe"]
+    if why == "no session's yes":
+        consent.record(quiet_hour.cfg["root"], "report")
+    h.session(quiet_hour.cfg, quiet_hour.note, hourly=why != "a session start")
+    assert not quiet_hour.ran
+
+
+def test_a_build_cleanup_that_fails_in_its_hour_costs_nobody_the_note(quiet_hour, monkeypatch):
+    monkeypatch.setattr(hd, "clean_builds", lambda cfg: (_ for _ in ()).throw(OSError("disk")))
+    h.session(quiet_hour.cfg, quiet_hour.note, hourly=True)
+    assert "something for the user" in quiet_hour.note.read_text(encoding="utf-8")
+    assert "disk" in (hd._diag(quiet_hour.cfg) / "failures.json").read_text(encoding="utf-8")
+
+
 def test_the_command_windows_starts_runs_capped_and_once(install, monkeypatch):
     """`housekeep.py hourly`, through the same door as a session start."""
     from modding_harness import housekeep_budget

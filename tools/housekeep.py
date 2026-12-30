@@ -2839,12 +2839,16 @@ def add_bin_note(cfg, state: Path) -> None:
     except Exception as exc:
         sense = "Storage Sense check failed ({}: {})".format(type(exc).__name__, str(exc)[:200])
     note = "; ".join(n for n in (note, sense) if n)
-    if not note:
-        return
+    if note:
+        _add_to_note(state, note)
+
+
+def _add_to_note(state: Path, note) -> None:
+    """NOTE as well, in what the next session is shown. The file keeps its date: that is the clock of the temp sweep."""
     try:
-        text = state.read_text(encoding="utf-8")
+        text, dates = state.read_text(encoding="utf-8"), state.stat()
     except OSError:
-        text = ""
+        text, dates = "", None
     if note in text:
         return
     first, text = _urgent_line(text)
@@ -2852,8 +2856,10 @@ def add_bin_note(cfg, state: Path) -> None:
     try:
         state.parent.mkdir(parents=True, exist_ok=True)
         state.write_text(first + "DISK: " + "; ".join(n for n in (old, note) if n) + DISK_TAIL, encoding="utf-8")
+        if dates:
+            os.utime(state, ns=(dates.st_atime_ns, dates.st_mtime_ns))
     except OSError:
-        pass  # silent-ok: the note is a convenience; the cached answer is shown by the next session that can write it
+        pass  # silent-ok: the note is a convenience; a later run says it again
 
 
 UNREAD = Path(".claude") / "diag" / "housekeep" / "unread.json"
@@ -2926,6 +2932,23 @@ def _moved_retired(rows) -> str:
                           "before any permanent delete)".format(rows["failed"]) if rows["failed"] else "")
 
 
+def _builds_alone(cfg, state: Path, daily) -> None:
+    """Old builds between two daily runs. What stands in the note stays there."""
+    try:
+        with _told(cfg, "cleanup of old builds") as did:
+            note = daily.clean_builds(cfg)
+            if note.startswith("deleted "):
+                did(note)
+        daily.worked(cfg, "build cleanup")
+    except daily.DailyDeferred:
+        return                                              # a game or a compiler started; the next hour is soon enough
+    except Exception as e:
+        daily.failed(cfg, "build cleanup", e)               # the daily run tells the user when it goes on failing
+        return
+    if note.startswith("deleted "):
+        _add_to_note(state, note)
+
+
 def session(cfg, state: Path, *, hourly=False) -> int:
     """The session-start job: sweep the toolkit's temp dirs, then write a one-line note for the next banner when
     something needs the user (free space near the floor, Codex sessions or worktrees past their threshold).
@@ -2965,7 +2988,11 @@ def session(cfg, state: Path, *, hourly=False) -> int:
 
     def gives_way():
         return game() or ("" if consent.may(cfg["root"], "temp") else "the user switched it off")
-    if not sweep_due and not daily_due or game():
+    if game():
+        return 0
+    if not sweep_due and not daily_due:
+        if hourly and daily.builds_due(cfg):
+            _builds_alone(cfg, state, daily)
         return 0
     notes, urgent, temp_raised, measured = [], [], False, True
     if no_task:

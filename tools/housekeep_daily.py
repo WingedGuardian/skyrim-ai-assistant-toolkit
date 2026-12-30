@@ -655,6 +655,18 @@ def idle_hours_by_drive(settings):
     return hours
 
 
+def builds_due(cfg) -> bool:
+    """Whether an hourly start should look at old builds on its own: a day's builds can fill a drive, and the daily run is up to
+    20 hours away. Only where it may delete; the list itself is a matter of the daily run. The list's age is the clock."""
+    if build_mode(cfg) != "delete" or not approved(cfg):
+        return False
+    try:
+        age = time.time() - f(cfg, "BUILDS").with_suffix(".json").stat().st_mtime
+    except OSError:
+        return False                                        # the daily run lists them first
+    return not 0 <= age < 50 * 60
+
+
 def clean_builds(cfg, dry=False) -> str:
     """Old builds lose what CMake and vcpkg make again (housekeep_builds.py) -> one line for the session, or "". It deletes
     only with this code approved AND builds.mode "delete"; otherwise it only writes the list, OLD-BUILDS.md. Housekeep's own
