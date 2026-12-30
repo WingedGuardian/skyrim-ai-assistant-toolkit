@@ -1217,9 +1217,10 @@ def main(argv=None):
                   "will not see its watcher. Set SAVE_VAULT_DIR to that folder instead.".format(a.vault), file=sys.stderr)
         kept = [f for f in task_folders() if f not in a.folder] if os.name == "nt" else []
         if any("?" in f or "\ufffd" in f for f in kept):
-            raise SystemExit("save vault: the registered task watches a folder whose name cannot be read here ({}). Nothing was "
-                             "changed: run uninstall-task, then install-task again with --folder \"FULL PATH\" "
-                             "for EVERY folder in this list".format(", ".join(kept)))
+            raise SystemExit("save vault: the registered task watches a folder whose name cannot be read here. Nothing was "
+                             "changed. To register it again, run these two, the second with one --folder for EVERY folder in this "
+                             "list: {}\n  python tools/save_vault.py uninstall-task\n  python tools/save_vault.py --folder "
+                             "\"FULL PATH\" install-task".format(", ".join(a.folder + kept)))
         if kept:
             print("save vault: the task goes on watching {} (uninstall-task first to drop it)".format(", ".join(kept)))
         extra = "".join('--folder "{}" '.format(f) for f in a.folder + kept)

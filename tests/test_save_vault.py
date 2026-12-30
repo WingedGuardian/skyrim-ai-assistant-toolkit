@@ -9,6 +9,8 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
+import shlex
 import sys
 import threading
 import time
@@ -1645,6 +1647,14 @@ def test_registering_the_task_again_keeps_the_options_it_had(tmp_path, monkeypat
     made = (tmp_path / "vault" / "status" / "task.xml").read_text(encoding="utf-16")
     assert '--folder "F:/New"' in made and '--folder "E:/Old &amp; saves"' in made
     had, before = had.replace("Old", "???"), made                                    # letters the console cannot write
-    with pytest.raises(SystemExit, match="--folder"):
-        save_vault.main(["install-task"])
+    with pytest.raises(SystemExit) as stopped:
+        save_vault.main(["--folder", "G:/Asked for", "install-task"])
     assert (tmp_path / "vault" / "status" / "task.xml").read_text(encoding="utf-16") == before
+    said = str(stopped.value)
+    assert "???" in said and "G:/Asked for" in said                      # every folder that has to be named again
+    had = ""                                                             # `uninstall-task` has run
+    remove, command = re.findall(r"^  python tools/save_vault\.py (.+)$", said, re.M)
+    assert save_vault.main(shlex.split(remove)) == 0
+    assert save_vault.main(shlex.split(command.replace("FULL PATH", "H:/Typed in"))) in (0, None)
+    made = (tmp_path / "vault" / "status" / "task.xml").read_text(encoding="utf-16")
+    assert '--folder "H:/Typed in"' in made                              # the printed command runs as printed

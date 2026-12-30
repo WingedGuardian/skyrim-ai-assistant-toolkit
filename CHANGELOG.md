@@ -1,6 +1,6 @@
 # Changelog
 
-## v4.7.0 — 2026-12-29
+## v4.7.0 — 2026-12-30
 
 - **The guard reads shell loops.** `for f in Data; do rm -rf "$f"; done` was allowed, although `rm -rf Data` is refused.
   A loop is now judged for each name it spells out, and an unknown name under a protected folder that the command names
@@ -67,7 +67,8 @@
   refused at start, because the turn was held by a running process, with two warnings about files and slots that
   were the runner's to handle. The runner now adds `--parent-turn`: the run goes ahead under the runner's turn,
   leaves the listed files and the slots to it, says so (`turn_left_to_parent`) and exits with the game's own result.
-  Listed SkyrimNet files are the exception: they go back after every run, so set them again before the next one.
+  The SkyrimNet databases, `SkyrimNet.yaml` and add-on state files named above are the exception: they go back after
+  every run, so set them again before the next one.
   One such run at a time, and nobody restores the turn's files while that run is alive. Without `--parent-turn` the
   refusal stands and now names the option. If the run says its own restoration did not finish, the runner must not
   release.
@@ -93,7 +94,7 @@
   small pieces. If another session changed a text file of that size during the test, its version is kept, not merged.
 - **Skyrim VR: House Carl still refuses to write**, as in 4.6.0, until `SKYRIM_RUNTIME_ORDER` is set. Reading that order
   from the save was planned for this release and is now planned for 4.8.
-- Shared preservation core pinned to 0e0bc0a (adds the agent mailbox, its MCP server, its registration and waking; the
+- Shared preservation core pinned to dbad749 (adds the agent mailbox, its MCP server, its registration and waking; the
   ledger's reminder; declared files are backed up and restored as a stream).
 
 ## v4.6.0 — 2026-12-23
