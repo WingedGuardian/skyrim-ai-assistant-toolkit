@@ -131,6 +131,17 @@ def test_a_task_the_user_switched_off_in_windows_stays_off(windows):
     assert "<Enabled>false</Enabled>" in windows.known[name] and windows.calls.count("/Create") == 1
 
 
+def test_the_task_has_one_name_whatever_a_shell_calls_the_user(windows, monkeypatch):
+    """Git Bash may set LOGNAME or USER; Windows' own start of the task has only USERNAME."""
+    monkeypatch.setenv("USERNAME", "Jo")
+    for other in ("LOGNAME", "USER", "LNAME"):
+        monkeypatch.delenv(other, raising=False)
+    plain = task.name(windows.root)
+    monkeypatch.setenv("LOGNAME", "somebody")
+    monkeypatch.setenv("USERNAME", "JO")
+    assert task.name(windows.root) == plain
+
+
 def test_two_installs_have_a_task_each(windows, tmp_path):
     other = tmp_path / "second"
     (other / "tools").mkdir(parents=True)

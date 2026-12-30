@@ -66,8 +66,13 @@ def possible(root) -> bool:
             and Path(root).resolve() == TOOLKIT)
 
 
+def _user() -> str:
+    """The Windows account. A shell's own LOGNAME or USER must not count: the task Windows starts does not have them."""
+    return os.environ.get("USERNAME") or getpass.getuser()
+
+
 def name(root) -> str:
-    return "SkyrimToolkitHousekeep-" + hashlib.sha256((os.path.normcase(os.path.realpath(root)) + "|" + getpass.getuser()).encode()).hexdigest()[:8]
+    return "SkyrimToolkitHousekeep-" + hashlib.sha256((os.path.normcase(os.path.realpath(root)) + "|" + _user().lower()).encode()).hexdigest()[:8]
 
 
 def schtasks(*args):
@@ -133,7 +138,7 @@ def _register(root, now, ends, asked) -> None:
     python = Path(sys.executable).with_name("pythonw.exe")
     if not python.is_file():
         raise OSError("there is no pythonw.exe beside {}, and any other Python would open a window every hour".format(sys.executable))
-    user = "\\".join(part for part in (os.environ.get("USERDOMAIN", ""), getpass.getuser()) if part)
+    user = "\\".join(part for part in (os.environ.get("USERDOMAIN", ""), _user()) if part)
 
     def when(seconds):
         return datetime.datetime.fromtimestamp(seconds).strftime("%Y-%m-%dT%H:%M:%S")
