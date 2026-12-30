@@ -3,7 +3,6 @@ import json
 import os
 import shutil
 import subprocess
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -126,7 +125,7 @@ def test_the_list_says_since_when_a_folder_is_on_it(install):
     hd.clean_builds(cfg)
     first = since()
     hd.clean_builds(cfg)
-    assert since() == first and abs(first - time.time()) < 60
+    assert since() == first == NOW
     record.write_text(json.dumps({"by": "0" * 64, "listed": [root], "since": {root: 5}}))
     hd.clean_builds(cfg)
     assert since() > 5                                                      # another version's list counts for nothing
