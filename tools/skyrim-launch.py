@@ -62,7 +62,7 @@ CREATE_NO_WINDOW = 0x08000000
 STATE_DIR = TOOLS.parent / ".claude" / "backups" / "skyrim-launch"   # $SKYRIM_LAUNCH_DIR wins; read by devbench_own.py
 
 USAGE = ("usage: python tools/skyrim-launch.py run --owner NAME --queue [--test-file PATH]... [--game-file PATH]... "
-         "[--approved-at WHEN] [--reason TEXT] [--queue-timeout MIN] [--hold] [--vanilla]\n"
+         "[--approved-at WHEN] [--reason TEXT] [--queue-timeout MIN] [--hold] [--vanilla] [--without-mo2-mods]\n"
          "       python tools/skyrim-launch.py run --owner NAME [--vanilla]    (after --hold, once the user confirms)\n"
          "       python tools/skyrim-launch.py run --owner NAME --parent-turn [--vanilla]    (started by the process that "
          "holds the turn and restores and releases it afterwards)")
@@ -269,9 +269,13 @@ def holds_queued_turn(owner) -> bool:
 
 def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanilla, vr=None,
         popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic, now=time.time, queue=True,
-        parent_turn=False) -> int:
+        parent_turn=False, without_mo2_mods=False) -> int:
+    import skyrim_paths
     root = game_dir()
     program = pick_program(root, vanilla)
+    missing = "" if without_mo2_mods else skyrim_paths.mo2_mods_missing()
+    if missing:                             # told now, not after hours in the queue
+        raise Refused(missing)
     refuse_running_game()
     refuse_without_steam(root)
     vr = vr or _vr()
@@ -289,7 +293,7 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
         print(json.dumps({"held": True, "exit": 10,
                           "next": "reconfirm with the user, then run: python tools/skyrim-launch.py run --owner {}{} "
                                   "within 30 minutes (same owner, WITHOUT --queue/--hold: the held turn already "
-                                  "holds the listed files)".format(owner, " --vanilla" if vanilla else ""),
+                                  "holds the listed files)".format(owner, (" --vanilla" if vanilla else "") + (" --without-mo2-mods" if without_mo2_mods else "")),
                           "if_declined": ("python tools/shared_claims.py restore --owner {0}, then release each "
                                           "slot: python tools/shared_claims.py release SLOT --owner {0}" if listed else
                                           "release each slot: python tools/shared_claims.py release SLOT --owner {0}")
@@ -404,7 +408,7 @@ def main(argv) -> int:
     try:
         while i < len(args):
             a = args[i]
-            if a in ("--queue", "--hold", "--vanilla", "--parent-turn"):
+            if a in ("--queue", "--hold", "--vanilla", "--parent-turn", "--without-mo2-mods"):
                 opts[a[2:].replace("-", "_")] = True
                 i += 1
                 continue
@@ -441,7 +445,7 @@ def main(argv) -> int:
     try:
         return run(opts["owner"], opts["files"], opts["game_files"], opts["approved_at"], opts["reason"],
                    opts["timeout"], opts["hold"], opts["vanilla"], queue=opts["queue"],
-                   parent_turn=opts.get("parent_turn", False))
+                   parent_turn=opts.get("parent_turn", False), without_mo2_mods=opts.get("without_mo2_mods", False))
     except Refused as e:
         print("REFUSED: {}".format(e), file=sys.stderr)
         return 2
