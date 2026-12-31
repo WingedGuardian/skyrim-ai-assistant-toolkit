@@ -47,6 +47,13 @@ def test_one_whose_program_is_gone_does_not(ledger):
     assert hd.running_games(GAMES, strict=True) == []
 
 
+@pytest.mark.parametrize("minutes, waits", [(5, True), (45, False)])
+def test_a_live_test_claimed_by_a_session_counts_while_it_says_it_is_at_it(ledger, minutes, waits):
+    then = claims.now_utc() - __import__("datetime").timedelta(minutes=minutes)
+    claims.claim("active_live_test_owner", "tester", "a hidden test", session="one", path=ledger, now=then)
+    assert bool(hd.running_games(GAMES, strict=True)) is waits
+
+
 def test_the_look_for_compilers_does_not_ask_about_launches(ledger):
     claims.enqueue("tester", "a hidden test", os.getpid(), "private", path=ledger, files=[])
     assert hd.running_games(hd.COMPILERS) == []

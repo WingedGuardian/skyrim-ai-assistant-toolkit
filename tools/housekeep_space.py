@@ -87,9 +87,20 @@ def _drive(path) -> str:
     return _key(os.path.splitdrive(os.path.abspath(path))[0] or "/")
 
 
+def _volume(path) -> str:
+    """The drive itself, not its letter: another one can have that letter tomorrow. "" when it does not answer."""
+    path = os.path.abspath(path)
+    while not os.path.exists(path) and os.path.dirname(path) != path:
+        path = os.path.dirname(path)
+    try:
+        return str(os.stat(path).st_dev)
+    except OSError:
+        return ""
+
+
 def largest_build(folder, path) -> int:
     """Bytes of the largest build seen on the drive of PATH; 0 when none was."""
-    size = _read(folder, BUILDS_FILE, dict).get(_drive(path))
+    size = _read(folder, BUILDS_FILE, dict).get(_volume(path))
     return size if _is_number(size) and size > 0 else 0
 
 
@@ -98,7 +109,9 @@ def note_builds(folder, sizes) -> None:
     known = _read(folder, BUILDS_FILE, dict)
     found = dict(known)
     for path, size in sizes.items():
-        found[_drive(path)] = max(size, found[_drive(path)] if _is_number(found.get(_drive(path))) else 0)
+        volume = _volume(path)
+        if volume:
+            found[volume] = max(size, found[volume] if _is_number(found.get(volume)) else 0)
     if found != known:
         _write(folder, BUILDS_FILE, found)
 

@@ -134,7 +134,9 @@ def question(cfg) -> str:
         "- **Packed, not lost:** finished work becomes a zip. The original goes {}only after the zip was compared with it "
         "file by file. One command brings it back.".format("" if cfg["after_archive"] == "delete" else "to the Recycle Bin, and "),
         "- **Never touched:** saves, your installed game and mods, files under version control, anything you mark to keep, and "
-        "work written to in the last {:g} hours (old builds: {:g}, or {:g} when space runs short). Your backups stay where they are.".format(cfg["active_hours"], idle, low),
+        "work written to in the last {:g} hours (old builds: {:g}, or {:g} when space runs short). Your backups stay where they are{}.".format(
+            cfg["active_hours"], idle, low, ", except old ones in the folders you chose for moving to another drive (archive_backups)"
+            if cfg.get("archive_backups") else ""),
         "- **When space runs short:** it aims to keep a tenth of each drive free, at most 200 GB, and always room for Windows and your "
         "largest build. Below that, old builds go sooner and the newest ones after {:g} hours. If that is not enough, it tells you what "
         "takes the space. It never lowers its own safety rules for it.".format(builds.get("newest_idle_hours", 24)),

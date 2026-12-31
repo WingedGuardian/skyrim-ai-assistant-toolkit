@@ -55,6 +55,7 @@ def install(tmp_path, monkeypatch):
         hd.housekeep_space._go_on(walk, lambda: None)
         return dict(walk, items=hd.housekeep_space._items(walk))
     monkeypatch.setattr(hd.housekeep_space, "last_look", look_now)
+    monkeypatch.setattr(hd.housekeep_builds, "EXPANDED", True)
     drive(monkeypatch, free=500)                            # never the drive these tests happen to run on
     return cfg, tmp_path / "projects/old/build/CMakeFiles/a.obj"
 
@@ -158,6 +159,29 @@ def test_the_newest_builds_go_as_well_only_until_there_is_room(install, monkeypa
     monkeypatch.setattr(hd.housekeep_builds.housekeep_delete, "delete", frees)
     hd.clean_builds(cfg)
     assert objects(cfg) == {"one"}, "the old one, then the older of the newest two, and then 110 GiB are free"
+
+
+def test_an_old_builds_libraries_go_before_anything_of_the_newest(libraries, monkeypatch):
+    cfg, folder = libraries
+    cfg["builds"] = dict(cfg["builds"], libraries="delete")
+    room, remove = drive(monkeypatch, free=50), hd.housekeep_libraries.remove
+
+    def frees(*args, **kwargs):
+        room["free"] = 500 * h_GIB
+        return remove(*args, **kwargs)
+    monkeypatch.setattr(hd.housekeep_libraries, "remove", frees)
+    hd.clean_builds(cfg)
+    assert not folder.exists() and {"one", "two"} <= objects(cfg)
+
+
+def test_a_yes_taken_back_during_the_run_ends_it_for_good(install, monkeypatch):
+    cfg, _ = install
+    drive(monkeypatch, free=50)
+    real, delete, gone = h.consent.may, hd.housekeep_builds.housekeep_delete.delete, []
+    monkeypatch.setattr(h.consent, "may", lambda root, kind: (kind != "space" or not gone) and real(root, kind))
+    monkeypatch.setattr(hd.housekeep_builds.housekeep_delete, "delete", lambda *a, **kw: (delete(*a, **kw), gone.append(1)))
+    hd.clean_builds(cfg)
+    assert objects(cfg) == {"one", "two"}, "the old one went, and then the user no longer agreed to the goal"
 
 
 def test_the_newest_builds_stay_while_somebody_worked_there_today(install, monkeypatch):

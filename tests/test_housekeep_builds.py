@@ -22,6 +22,9 @@ NO_WINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}
 
 class Base(unittest.TestCase):
     def setUp(self):
+        expanded = mock.patch.object(hb, "EXPANDED", True)                  # the rules are the same everywhere; see its own test
+        expanded.start()
+        self.addCleanup(expanded.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.top = Path(os.path.realpath(self._tmp.name)) / "my projects"
@@ -530,6 +533,75 @@ class Libraries(Base):
             self.assertEqual(self.clear(store)["bytes"], 0)
         self.assertTrue((self.old / "vcpkg_installed/x64/lib/z.lib").exists())
 
+    def test_one_protected_library_keeps_them_all(self):
+        store = self.store()
+        self.held[str(self.old / "vcpkg_installed/x64/lib/z.lib")] = "a note links to it"
+        done = self.clear(store)
+        self.assertEqual(done["bytes"], 0)
+        self.assertIn("a note links to it", done["left"][0][1])
+
+    def test_a_library_git_tracks_keeps_them_all(self):
+        store = self.store()
+        self.git(self.top, "add", "-f", str(self.old / "vcpkg_installed/x64/lib/z.lib"))
+        self.assertIn("git tracks", self.clear(store)["left"][0][1])
+
+    def while_compared(self, act):
+        real = hb.housekeep_libraries.prove
+
+        def prove(*args):
+            act()
+            return real(*args)
+        return mock.patch.object(hb.housekeep_libraries, "prove", prove)
+
+    def test_a_build_that_begins_to_use_them_while_they_are_compared_keeps_them(self):
+        store, cache = self.store(), self.top / "two/build/CMakeCache.txt"
+        doc = hb.plan(self.cfg, now=NOW)
+        with self.while_compared(lambda: cache.write_text(cache.read_text() + "OTHER:PATH=" + (self.old / "vcpkg_installed/x64").as_posix())):
+            self.assertEqual(self.clear(store, doc)["bytes"], 0)
+        self.assertTrue((self.old / "vcpkg_installed/x64/lib/z.lib").exists())
+
+    def test_the_newest_keep_theirs_when_there_is_room_again_by_the_end_of_the_comparison(self):
+        self.store()
+        short = [True]
+        self.tree("newer", 2)
+        self.tree("newest", 2.5)
+        for name in ("one", "two"):
+            shutil.rmtree(self.top / name)
+        cfg = {"short": lambda root: short[0]}
+        doc = hb.plan(dict(self.cfg, **cfg), now=NOW)
+        spares = [row for row in doc["libraries"] if row.get("spare")]
+        self.assertTrue(spares)
+        store = self.top.parent / "archives"
+        with self.while_compared(lambda: short.clear() or short.append(False)):
+            with mock.patch.object(hb.housekeep_libraries, "set_aside", side_effect=AssertionError("went on")):
+                done = self.clear(store, dict(doc, libraries=spares), **cfg)
+        self.assertEqual(done["bytes"], 0)
+
+    def test_a_reason_right_after_the_comparison_holds_for_the_ones_after_it(self):
+        store = self.store()
+        doc = hb.plan(self.cfg, now=NOW)
+        doc["libraries"] *= 2
+        compared = []
+        with self.while_compared(lambda: compared.append(1)):
+            done = self.clear(store, doc, stop=lambda: "a game is running" if len(compared) == 1 and compared.append(2) is None else "")
+        self.assertEqual([why for _, why in done["left"]], ["a game is running"] * 2)
+
+    def test_what_a_cut_off_run_left_outside_the_configured_folders_stays(self):
+        store = self.store()
+        proof = hb.housekeep_libraries.prove(self.old / "vcpkg_installed", store, root=str(self.top))
+        records = self.top.parent / "records"
+        record = hb.housekeep_libraries.set_aside(proof, records)
+        done = self.clear(store, dict(self.plan(), libraries=[]), roots=[str(self.live)])
+        self.assertIn("no longer works", done["left"][0][1])
+        self.assertEqual(hb.housekeep_libraries.unfinished(records), [], "it has its name back: nothing had been deleted")
+        self.assertTrue((self.old / "vcpkg_installed/x64/lib/z.lib").exists() and not record.exists())
+
+    def test_where_an_open_file_can_be_replaced_they_are_only_listed(self):
+        store = self.store()
+        with mock.patch.object(hb, "EXPANDED", False):
+            self.assertIn("only listed", self.clear(store)["left"][0][1])
+        self.assertTrue((self.old / "vcpkg_installed/x64/lib/z.lib").exists())
+
     def test_a_reason_to_stop_holds_for_the_libraries_after_it(self):
         store = self.store()
         doc = hb.plan(self.cfg, now=NOW)
@@ -587,7 +659,7 @@ class Deleting(Base):
     def test_each_build_is_recorded_as_it_is_done_also_when_the_run_breaks_off(self):
         seen = []
         with self.assertRaises(KeyboardInterrupt), mock.patch.object(hb, "CHECK_EVERY", 2):
-            stops = iter(["", KeyboardInterrupt])
+            stops = iter(["", "", KeyboardInterrupt])
 
             def stop():
                 step = next(stops)
@@ -595,21 +667,21 @@ class Deleting(Base):
                     raise step
                 return ""
             hb.apply(self.doc, self.cfg, now=NOW, stop=stop, record=lambda row, done: seen.append((row["path"], len(done))))
-        self.assertEqual(seen, [(str(self.old), 1)])
+        self.assertEqual(seen, [(str(self.old), 2)])
 
     def test_a_reason_to_stop_ends_the_run_between_files(self):
-        reasons = iter(["", "a compiler is running"])
+        reasons = iter(["", "", "a compiler is running"])
         with mock.patch.object(hb, "CHECK_EVERY", 2):
             done = hb.apply(self.doc, self.cfg, now=NOW, stop=lambda: next(reasons, "later"))
-        self.assertEqual((done["files"], done["left"]), (1, [(str(self.old), "a compiler is running")]))
+        self.assertEqual((done["files"], done["left"]), (2, [(str(self.old), "a compiler is running")]))
 
     def test_a_reason_to_stop_holds_for_the_builds_after_it_when_it_is_gone_again(self):
         older = self.tree("older", 12)
         doc = json.loads(json.dumps(self.plan()))
-        reasons = iter(["", "a game is running"])
+        reasons = iter(["", "", "a game is running"])
         with mock.patch.object(hb, "CHECK_EVERY", 2):
             done = hb.apply(doc, self.cfg, now=NOW, stop=lambda: next(reasons, ""))
-        self.assertEqual(done["files"], 1)
+        self.assertEqual(done["files"], 2)
         self.assertEqual({why for _, why in done["left"]}, {"a game is running"})
         self.assertEqual({path for path, _ in done["left"]}, {str(self.old), str(older)})
 
@@ -621,7 +693,16 @@ class Deleting(Base):
         whole = len(self.left())
         with mock.patch.object(hb, "CHECK_EVERY", 2):
             done = hb.apply(self.doc, self.cfg, now=NOW, stop=stop)
-        self.assertEqual((done["files"], done["left"]), (1, [(str(self.old), "pinned (.housekeep-keep)")]))
+        self.assertEqual((done["files"], done["left"]), (2, [(str(self.old), "pinned (.housekeep-keep)")]))
+
+    def test_a_mark_set_after_the_last_look_counts_in_a_small_build_too(self):
+        def stop(asked=[]):
+            asked.append(1)
+            if len(asked) == 2:                                             # after the look at this build, before its first file
+                (self.old.parent / PIN).write_text("")
+            return ""
+        done = hb.apply(self.doc, self.cfg, now=NOW, stop=stop)
+        self.assertEqual((done["files"], done["left"]), (0, [(str(self.old), "pinned (.housekeep-keep)")]))
 
     def test_nothing_is_deleted_unless_the_user_switched_it_on(self):
         for mode in ("report", "off", "", None, "Delete ", True):

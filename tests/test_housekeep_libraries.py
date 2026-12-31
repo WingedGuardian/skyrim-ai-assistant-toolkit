@@ -171,6 +171,139 @@ def test_a_file_changed_after_the_new_name_stays_although_it_looks_the_same(libr
     assert header.read_bytes() == b"// ZLIB" and [path for path, _ in done["left"]] == [str(header)]
 
 
+def cut_off(record):
+    """A run that ended after two files. What is left of the folder, under its other name."""
+    reasons = iter(["", "", "a game is running"])
+    done = hl.remove(record, stop=lambda: next(reasons), every=1)
+    assert done["files"] == 2
+    return next(path for path in Path(hl._read(record)["folder"]).parent.iterdir() if hl.ASIDE in path.name)
+
+
+AFTER_A_CRASH = {
+    "a new installation": lambda aside, folder: (folder / ARCH).mkdir(parents=True),
+    "a mark to keep it": lambda aside, folder: (aside / ".housekeep-keep").write_text(""),
+    "a mark on the build": lambda aside, folder: (aside.parent / ".housekeep-keep").write_text(""),
+    "a file of somebody's": lambda aside, folder: (aside / ARCH / "mine.txt").write_text("mine"),
+    "an empty folder of somebody's": lambda aside, folder: (aside / "mine").mkdir(),
+    "another folder with that name": lambda aside, folder: (os.rename(aside, aside.parent / "kept"),
+                                                            __import__("shutil").copytree(aside.parent / "kept", aside)),
+}
+
+
+@pytest.mark.parametrize("what", AFTER_A_CRASH)
+def test_a_later_run_does_not_go_on_when_somebody_was_there(libraries, what):
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store), records)
+    aside = cut_off(record)
+    AFTER_A_CRASH[what](aside, folder)
+    before = content(aside)
+    done = hl.remove(record)
+    assert not done["files"] and done["stopped"] and content(aside) == before and record.exists()
+
+
+def test_a_later_run_does_not_go_on_outside_the_folders_it_was_given(libraries, place):
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store, root=place), records)
+    before = content(cut_off(record))
+    assert "no longer works" in hl.remove(record, roots=[str(place / "other")])["stopped"]
+    assert content(next(p for p in folder.parent.iterdir())) == before
+    assert hl.remove(record, roots=[str(place)])["files"] == len(before)
+
+
+def test_a_later_run_asks_the_rules_about_every_file_again(libraries):
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store), records)
+    before = content(cut_off(record))
+    done = hl.remove(record, protected=lambda path: "a note links to it" if path.endswith("fmt.dll") else "")
+    assert "a note links to it" in done["stopped"] and len(before) and content(next(iter(folder.parent.iterdir()))) == before
+
+
+@pytest.mark.parametrize("name", ["zlib.h", "z.lib", "status", "include", "vcpkg_installed"])
+def test_one_protected_file_or_folder_keeps_all_of_it(libraries, name):
+    folder, store, _ = libraries
+    with pytest.raises(hl.Stays, match="tracked"):
+        hl.prove(folder, store, protected=lambda path: "tracked" if os.path.basename(path) == name else "")
+
+
+def test_the_rest_stays_when_the_store_lost_something_that_is_deleted_already(libraries):
+    """What is left is still all in the store, but nobody could make the folder whole again."""
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store), records)
+    aside = cut_off(record)                                 # two of vcpkg's lists
+    reasons = iter(["", "", "a game is running"])
+    hl.remove(record, stop=lambda: next(reasons), every=1)
+    gone = set(hl._read(record)["files"]) - set(content(aside))
+    abi = hl._read(record)["files"][gone.pop()][3]
+    left, zips = content(aside), hl._read(record)["zips"]
+    with zipfile.ZipFile(zips[abi]) as old:
+        kept = {name: old.read(name) for name in old.namelist() if "{}/{}".format(ARCH, name) in left}
+    with zipfile.ZipFile(zips[abi], "w") as new:
+        for name, data in kept.items():
+            new.writestr(name, data)
+    assert kept, "one library of this package is still there"
+    done = hl.remove(record)
+    assert not done["files"] and "store" in done["stopped"] and content(aside) == left
+
+
+def test_a_damaged_last_library_is_found_before_the_first_deletion(libraries):
+    folder, store, records = libraries
+    before = content(folder)
+    record = hl.set_aside(hl.prove(folder, store), records)
+    row = hl._read(record)["files"][max(hl._read(record)["files"])]
+    path = hl._read(record)["zips"][row[3]]
+    with zipfile.ZipFile(path) as old:
+        kept = {name: old.read(name) for name in old.namelist()}
+    with zipfile.ZipFile(path, "w") as new:
+        for name, data in kept.items():
+            new.writestr(name, b"other" if name == row[4] else data)
+    assert not hl.remove(record)["files"] and content(folder) == before
+
+
+def altered(record, change):
+    told = hl._read(record)
+    change(told)
+    hl._write(record, told)
+
+
+UNSOUND = {
+    "a way out": lambda told: told["files"].update({"../../outside.txt": next(iter(told["files"].values()))}),
+    "a drive": lambda told: told["files"].update({"C:/outside.txt": next(iter(told["files"].values()))}),
+    "a list that is none": lambda told: told["lists"].update({"vcpkg/notes.txt": [1, 1, "bm8="]}),
+    "a folder outside": lambda told: told["folders"].append("../outside"),
+    "another folder to delete": lambda told: told.update(aside=str(Path(told["folder"]).parent)),
+    "a missing part": lambda told: told.pop("zips"),
+}
+
+
+@pytest.mark.parametrize("what", UNSOUND)
+def test_a_record_that_was_altered_deletes_and_writes_nothing(libraries, place, what):
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store), records)
+    altered(record, UNSOUND[what])
+    before = content(place)
+    for act in (hl.remove, hl.restore):
+        with pytest.raises(OSError, match="record"):
+            act(record)
+    assert content(place) == before and hl.unfinished(records) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows keeps others from writing to an open file")
+def test_nobody_can_write_into_the_store_during_the_deletion(libraries):
+    folder, store, records = libraries
+    record, tried = hl.set_aside(hl.prove(folder, store), records), []
+
+    def stop():
+        for archive in store.rglob("*.zip"):
+            try:
+                with open(archive, "r+b"):
+                    pass
+            except OSError as error:
+                tried.append(error)
+        return ""
+    hl.remove(record, stop=stop)
+    assert len(tried) == len(PACKAGES)
+
+
 def test_libraries_get_their_name_back_when_the_store_lost_one_meanwhile(libraries):
     folder, store, records = libraries
     before = content(folder)

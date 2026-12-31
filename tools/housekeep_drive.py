@@ -40,10 +40,18 @@ def _entries(folder):
     return dirs, size, written, gog
 
 
+def _on(path, device) -> bool:
+    try:
+        return os.lstat(path).st_dev == device
+    except OSError:
+        return False
+
+
 def look(top, check=lambda: None) -> dict:
     """The tree below TOP: {"path", "bytes", "written", "gog", "sub": [...]} with everything below counted in, and "closed": the folders
     nobody may read. CHECK() is asked for every few hundred folders and stops it by raising."""
     root = {"path": str(top), "bytes": 0, "written": 0.0, "gog": False, "sub": [], "closed": []}
+    own = os.stat(top).st_dev
     level, levels = [root], []
     with ThreadPoolExecutor(8) as pool:                     # waiting for the disk, not computing
         while level:
@@ -57,6 +65,8 @@ def look(top, check=lambda: None) -> dict:
                         root["closed"].append(node["path"])
                         continue
                     dirs, node["bytes"], node["written"], node["gog"] = seen
+                    if os.name != "nt":                     # another drive is mounted there (on Windows that is a link, left out already)
+                        dirs = [path for path in dirs if _on(path, own)]
                     node["sub"] = [{"path": path, "bytes": 0, "written": 0.0, "gog": False, "sub": []} for path in dirs]
                     below += node["sub"]
             level = below
@@ -116,7 +126,8 @@ def tell(root, found, used, total, now=None) -> str:
     def size(amount):
         return "{:,.1f} GiB".format(amount / GIB) if amount >= GIB / 10 or not amount else "{:,} bytes".format(amount)
     lines = ["# What is on {}".format(root["path"]), "",
-             "{} of {} used. Only looked at: names and sizes, nothing was changed.".format(size(used), size(total)), ""]
+             "{} of {} used. Only looked at: names and sizes, nothing was changed. Sizes are the length of the files; one with "
+             "several names counts under each, and a compressed one takes less.".format(size(used), size(total)), ""]
     kinds = {}
     for row in found:
         kinds.setdefault(row["what"], []).append(row)

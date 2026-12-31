@@ -271,6 +271,17 @@ class ArchiveFolder(Base):
         ha.restore_archive(t / ha.STUB)
         self.assertTrue((t / "build" / "big.bin").exists())
 
+    def test_a_file_with_the_temporary_name_is_not_removed(self):
+        t = self.task()
+        ha.archive_folder(t, self.nas, self.recycler)
+        with patch.object(ha.uuid, "uuid4", lambda: SimpleNamespace(hex="0" * 32)):
+            mine = t / "build" / "big.bin.restoring-00000000"
+            mine.parent.mkdir(exist_ok=True)
+            mine.write_text("mine")
+            with self.assertRaises(OSError):
+                ha.restore_archive(t / ha.STUB)
+        self.assertEqual("mine", mine.read_text())
+
     def test_a_file_that_appears_during_the_restore_is_not_replaced(self):
         t = self.task()
         ha.archive_folder(t, self.nas, self.recycler)

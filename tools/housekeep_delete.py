@@ -35,6 +35,7 @@ def _compare(path, info, size, written, attributes, names):
 
 if os.name == "nt":
     import ctypes as C
+    import msvcrt
     from ctypes import wintypes as W
 
     _kernel = C.WinDLL("kernel32", use_last_error=True)
@@ -51,6 +52,8 @@ if os.name == "nt":
             ("GetFileInformationByHandleEx", W.BOOL, [W.HANDLE, C.c_int, W.LPVOID, W.DWORD]),
             ("ReadFile", W.BOOL, [W.HANDLE, W.LPVOID, W.DWORD, C.POINTER(W.DWORD), W.LPVOID]),
             ("SetFileInformationByHandle", W.BOOL, [W.HANDLE, C.c_int, W.LPVOID, W.DWORD]),
+            ("GetCurrentProcess", W.HANDLE, []),
+            ("DuplicateHandle", W.BOOL, [W.HANDLE, W.HANDLE, W.HANDLE, C.POINTER(W.HANDLE), W.DWORD, W.BOOL, W.DWORD]),
             ("CloseHandle", W.BOOL, [W.HANDLE])):
         function = getattr(_kernel, name)
         function.restype, function.argtypes = result, arguments
@@ -115,6 +118,17 @@ if os.name == "nt":
         with _opened(path, _READ_ATTRIBUTES, _SHARE_ALL, _OPEN_LINK_ITSELF | _OPEN_FOLDERS) as handle:
             return _attached(handle, path)
 
+    @contextmanager
+    def unchanged(path):
+        """PATH open for reading, and nobody can write to it, replace it or delete it meanwhile."""
+        with _opened(path, _GENERIC_READ, _SHARE_READ, 0) as handle:
+            own = W.HANDLE()
+            me = _kernel.GetCurrentProcess()
+            if not _kernel.DuplicateHandle(me, handle, me, C.byref(own), 0, False, 2):      # Python closes the one it is given
+                raise _error(path)
+            with os.fdopen(msvcrt.open_osfhandle(own.value, os.O_RDONLY | os.O_BINARY), "rb") as stream:
+                yield stream
+
     def _digest(handle, path) -> str:
         found, block, got = hashlib.sha256(), C.create_string_buffer(BLOCK), W.DWORD()
         while True:
@@ -148,6 +162,11 @@ if os.name == "nt":
                     not _kernel.SetFileInformationByHandle(handle, _DISPOSITION, C.byref(yes), C.sizeof(yes)):
                 raise _error(path)                          # a drive that knows neither, or a program that maps the file
 else:
+    @contextmanager
+    def unchanged(path):
+        with open(path, "rb") as stream:
+            yield stream
+
     def attached(path) -> bool:
         return False                                        # extended attributes hold settings of the system, not work
 

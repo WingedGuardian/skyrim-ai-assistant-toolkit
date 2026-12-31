@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import unittest.mock
 from pathlib import Path
 
@@ -23,13 +24,23 @@ class Goal(unittest.TestCase):
             with self.subTest(total=total, windows=windows, build=build):
                 self.assertEqual(hs.goal(total * 10 ** 9, windows * 10 ** 9, build * 10 ** 9), aim * 10 ** 9)
 
+    def test_another_drive_with_the_same_letter_has_its_own_history(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with mock.patch.object(hs, "_volume", lambda path: "1"):
+                hs.note_builds(folder, {folder: 80})
+            with mock.patch.object(hs, "_volume", lambda path: "2"):
+                self.assertEqual(hs.largest_build(folder, folder), 0)
+            with mock.patch.object(hs, "_volume", lambda path: ""):
+                hs.note_builds(folder, {folder: 500})
+                self.assertEqual(hs.largest_build(folder, folder), 0)
+
     def test_the_largest_build_is_remembered_per_drive_and_never_shrinks(self):
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(hs.largest_build(folder, folder), 0)
             hs.note_builds(folder, {os.path.join(folder, "a"): 20, os.path.join(folder, "b"): 5})
             hs.note_builds(folder, {os.path.join(folder, "a"): 6})
             self.assertEqual(hs.largest_build(folder, folder), 20)
-            (Path(folder) / hs.BUILDS_FILE).write_text('{"%s": "much"}' % hs._drive(folder).replace("\\", "\\\\"))
+            (Path(folder) / hs.BUILDS_FILE).write_text('{"%s": "much"}' % hs._volume(folder))
             self.assertEqual(hs.largest_build(folder, folder), 0)
 
 

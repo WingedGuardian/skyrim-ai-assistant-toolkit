@@ -556,8 +556,9 @@ def _extract(bundle, name, path):
     """The member NAME at PATH, whole or not at all: a drive that fills up or a PC that goes off leaves no half file under the real
     name, which the next restore would refuse to overwrite. Something that appeared there meanwhile stays."""
     part = path.with_name('{}.restoring-{}'.format(path.name[:80], uuid.uuid4().hex[:8]))
+    out = part.open('xb')                                   # outside the try: a file that was there before is not ours to remove
     try:
-        with bundle.open(name) as stream, part.open('xb') as out:
+        with out, bundle.open(name) as stream:
             shutil.copyfileobj(stream, out)
         if os.name == 'nt':
             os.rename(part, path)                           # refuses when PATH exists

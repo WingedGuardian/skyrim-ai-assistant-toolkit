@@ -12,14 +12,15 @@ One of the newest `keep_newest` of its project loses only the workshop, without 
 which a debugger shows. vcpkg does not look at the rest again once a library is installed (tried on 2026-12-27: configuring and
 compiling again took 3.3 s without it and 3.2 s with it, and nothing was built anew), and in one new build it was 10 of 29 GiB.
 - the packages vcpkg installed for it (`libraries` = "delete"; "report" only lists them): housekeep_libraries.py, which looks at
-  every byte first, writes down what goes and can bring it back. Never one of the newest, nor a folder another build names.
+  every byte first, writes down what goes and can bring it back. Never a folder another build names.
 Everything else stays: sources, programs, DLLs, libraries the build made, symbols, logs and the CMake cache.
 
 WHICH BUILD keeps all of it, whatever else is true:
 - one written to within `idle_hours`; every compile writes. Reading does not count: a search, a backup or a look at sizes
   reads every file (2026-12-30: one `du` made nine finished builds look used for two more days). The caller may ask for a
   shorter time while a build's drive is nearly full (`hours`, see housekeep_daily.py);
-  One of the newest goes like an old one only while its drive is short of space (`short`) and after `newest_idle_hours`;
+  One of the newest goes like an old one, its libraries too, only while its drive is short of space (`short`), after
+  `newest_idle_hours`, and after everything of the older builds;
 - one that is pinned (.housekeep-keep in it or in its package folder, or anywhere above either), or that
   the caller's rules protect;
 - one that another build's CMake or Ninja files name, or whose program or DLL is installed;
@@ -63,6 +64,7 @@ PIN = ".housekeep-keep"
 OBJECTS = {".obj", ".o", ".pch", ".gch", ".ifc", ".ilk", ".iobj", ".ipdb", ".tlog", ".idb"}
 NEVER = {".ess", ".skse", ".esp", ".esm", ".esl", ".bsa", ".ba2"}
 SKIPPED_DIRS = {".git", "node_modules", "$recycle.bin", "buildtrees"}      # buildtrees: vcpkg's own workshop
+EXPANDED = os.name == "nt"                      # what needs a file nobody can replace meanwhile (housekeep_delete.py): elsewhere it is only listed
 CHECK_EVERY = 200                               # files deleted between two questions whether to stop
 NO_WINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}
 REPARSE_POINT = 0x400
@@ -383,36 +385,44 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
 
 def _spare(build, cfg, now) -> bool:
     """One of the newest that goes nevertheless: the drive is short of space, and nobody compiled there for a day."""
-    return "short" in cfg and now - build["newest"] >= cfg["newest_idle_hours"] * 3600 and cfg["short"](str(build["root"]))
+    return EXPANDED and "short" in cfg and now - build["newest"] >= cfg["newest_idle_hours"] * 3600 and cfg["short"](str(build["root"]))
 
 
 def _room_again(row, cfg) -> str:
     return "there is room enough again" if row.get("spare") and not cfg["short"](row["root"]) else ""
 
 
-def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record=lambda row, done: None, check=lambda: None, gives_way=()) -> dict:
+def stages(doc) -> list:
+    """DOC in the order it is worked off: everything of the older builds, their libraries too, before anything of the newest ones."""
+    return [dict(doc, clean=[row for row in doc["clean"] if bool(row.get("spare")) == spare],
+                 libraries=[row for row in doc["libraries"] if bool(row.get("spare")) == spare]) for spare in (False, True)]
+
+
+def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record=lambda row, done: None, check=lambda: None, gives_way=(),
+          places=None) -> dict:
     """Delete what DOC (a plan) names, if a fresh look at each build still agrees -> {files, bytes, left: [(path, why)], "gave way"}.
     STOP is asked before each build and every CHECK_EVERY files; a reason ends the run there, also when it is gone a moment later. RECORD(row, [deleted paths])
     is called as each build is done; DOC says what a run that was killed in the middle of one had in hand.
-    A GIVES_WAY error of CHECK or PROTECTED while it looks at one ends the run like STOP does."""
+    A GIVES_WAY error of CHECK or PROTECTED while it looks at one ends the run like STOP does. PLACES: the builds, when a search a moment ago found them."""
     done = {"files": 0, "bytes": 0, "left": [], "gave way": ""}
     if dict(DEFAULTS, **cfg)["mode"] != "delete":
         done["left"] = [(row["path"], "deleting is not switched on") for row in doc["clean"]]
         return done
-    settings, again = dict(DEFAULTS, **cfg), plan(cfg, protected, now, check)
+    settings, again = dict(DEFAULTS, **cfg), plan(cfg, protected, now, check, places)
     live = _installed(settings["installed"])
-    old = {row["path"]: {f[0] for f in row["files"]} for row in again["clean"]}
+    old = {row["path"]: row for row in again["clean"]}
     kept = {row["path"]: row["why"] for row in again["kept"]}
-    roots, newest = {row["path"]: Path(row["root"]) for row in again["clean"]}, {row["path"] for row in again["clean"] if row["newest"]}
     ended = ""                                              # the first reason to stop holds for the rest of the run
     for row in doc["clean"]:
         ended = ended or stop()
-        why = ended or kept.get(row["path"], "" if row["path"] in old else "no longer an old build") or _room_again(row, settings)
-        if not why and row["path"] in newest and not row.get("newest"):
+        why = ended or kept.get(row["path"], "" if row["path"] in old else "no longer an old build")
+        mine = old.get(row["path"], {})
+        if not why and (mine.get("newest") and not row.get("newest") or mine.get("spare") and not row.get("spare")):
             why = "it counts as one of the newest by now"
+        why = why or _room_again(mine, settings)
         if not why:                                         # once more, just before: a build may have started meanwhile
             try:
-                build = _study(Path(row["path"]), roots[row["path"]], check)
+                build = _study(Path(row["path"]), Path(mine["root"]), check)
                 if row.get("newest"):                       # the rules are asked about what may go, as for the list
                     build["files"] = [f for f in build["files"] if _built_with(f[0], build)]
                 why = _why_kept(build, settings, protected, time.time() if now is None else now, live)
@@ -423,15 +433,16 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
         if why:
             done["left"].append((row["path"], why))
             continue
-        allowed, deleted = {f[0]: f for f in build["files"] if f[0] in old[row["path"]]}, []
+        expected = {f[0] for f in mine["files"]}
+        allowed, deleted = {f[0]: f for f in build["files"] if f[0] in expected}, []
 
         def pinned():
             return "pinned ({})".format(PIN) if any(_pinned_above(folder) for folder in build["folders"]) else ""
         try:
             for number, (path, size, written) in enumerate(row["files"]):
-                if number % CHECK_EVERY == CHECK_EVERY - 1:
+                if number % CHECK_EVERY == 0:               # the first time after the study, which can take a while
                     ended = stop()
-                    reason = ended or pinned()
+                    reason = ended or pinned() or _room_again(mine, settings)
                     if reason:
                         done["left"].append((row["path"], reason))
                         break
@@ -452,41 +463,46 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
 
 
 def clear_libraries(doc, cfg, archives, records, protected=lambda path: "", now=None, stop=lambda: "", record=lambda row, bytes: None,
-                    check=lambda: None) -> dict:
-    """Delete the libraries DOC (a plan) names, one build at a time, if a fresh look at all builds still agrees and ARCHIVES, vcpkg's
-    store, holds every byte -> {builds, bytes, left: [(folder, why)]}. RECORDS: the folder that says what went and can bring it back;
-    what a run that was cut off left there is finished first."""
+                    check=lambda: None, places=None) -> dict:
+    """Delete the libraries DOC (a plan) names, one build at a time, if ARCHIVES, vcpkg's store, holds every byte and a fresh look at all
+    builds after that comparison still agrees -> {builds, bytes, left: [(folder, why)]}. RECORDS: the folder that says what went and can
+    bring it back; what a run that was cut off left there is finished first, under the same rules. PLACES: as for apply()."""
     done, settings = {"builds": 0, "bytes": 0, "left": []}, dict(DEFAULTS, **cfg)
-    if settings["mode"] != "delete" or settings["libraries"] != "delete":
-        done["left"] = [(row["folder"], "deleting libraries is not switched on") for row in doc["libraries"]]
+    if settings["mode"] != "delete" or settings["libraries"] != "delete" or not EXPANDED:
+        done["left"] = [(row["folder"], "deleting libraries is not switched on" if EXPANDED else "only listed on this system")
+                        for row in doc["libraries"]]
         return done
+    roots, ended = [os.path.realpath(root) for root in settings["roots"]], stop()
 
     def remove(path, row):
-        gone = housekeep_libraries.remove(path, stop)
+        gone = housekeep_libraries.remove(path, stop, protected=protected, roots=roots, check=check)
         done["bytes"] += gone["bytes"]
         done["builds"] += bool(gone["files"])
         done["left"] += gone["left"]
         record(row, gone["bytes"])
-        return gone["stopped"]
-    ended = stop()
+        return gone["stopped"] if gone["ended"] else ""
     for path in [] if ended else housekeep_libraries.unfinished(records):
         ended = ended or remove(path, {"path": str(path)})
-    still = {} if ended else {row["folder"]: row for row in plan(cfg, protected, now, check)["libraries"]}
-    live = {} if ended else _installed(settings["installed"])
+    if doc["libraries"] and not ended and places is None:
+        places = find(settings["roots"], check)
     for row in doc["libraries"]:
         ended = ended or stop()
         try:
-            if ended or row["folder"] not in still:
-                raise housekeep_libraries.Stays(ended or "it is in use again, or marked to be kept")
-            if _room_again(row, settings):
-                raise housekeep_libraries.Stays(_room_again(row, settings))
+            if ended:
+                raise housekeep_libraries.Stays(ended)
             if archives is None:
                 raise housekeep_libraries.Stays("vcpkg has no store of packages on this PC")
-            proof = housekeep_libraries.prove(row["folder"], archives, check)
-            build = _study(Path(row["path"]), Path(still[row["folder"]]["root"]), check)            # comparing 3 GiB takes a while
-            why = stop() or _why_kept(build, settings, protected, time.time() if now is None else now, live)
-            if why:
-                raise housekeep_libraries.Stays(why)
+            if _git(row["folder"], "ls-files", "-z", "--", "."):
+                raise housekeep_libraries.Stays("git tracks files in it")
+            proof = housekeep_libraries.prove(row["folder"], archives, check, protected, row["root"])
+            # Comparing 3 GiB takes a while. Who uses what, which builds are the newest, marks and writing: all of it as it is now.
+            mine = next((new for new in plan(cfg, protected, now, check, places)["libraries"]
+                         if (new["folder"], new["path"]) == (row["folder"], row["path"])), None)
+            if mine is None or mine.get("spare") and not row.get("spare"):
+                raise housekeep_libraries.Stays("it is in use again, one of the newest, or marked to be kept")
+            ended = stop()
+            if ended:
+                raise housekeep_libraries.Stays(ended)
             ended = remove(housekeep_libraries.set_aside(proof, records), row)
         except (housekeep_libraries.Stays, OSError) as error:
             done["left"].append((row["folder"], str(error)))

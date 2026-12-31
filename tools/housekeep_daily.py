@@ -136,6 +136,8 @@ def _running_elsewhere(names, proc=Path("/proc")) -> list:
 
 #: A compiler that runs may be writing or reading any build folder.
 COMPILERS = ["cl.exe", "clang-cl.exe", "link.exe", "lld-link.exe", "ninja.exe", "MSBuild.exe", "cmake.exe", "vcpkg.exe"]
+if sys.platform != "win32":
+    COMPILERS = ["cc", "cc1", "cc1plus", "gcc", "g++", "clang", "clang++", "ld", "ld.lld", "make", "ninja", "cmake", "vcpkg"]
 QUEUED_LAUNCH = "a queued game launch"
 
 
@@ -152,7 +154,11 @@ def launch_coming() -> bool:
         ledger = claims.Ledger(claims._queue_ledger())
         slot = "active_live_test_owner"
         holder = ledger.value.get(slot) and ledger.details(slot) or {}
-        return bool(holder.get("pid")) and claims.process_alive(holder["pid"], holder.get("pid_start", ""))
+        if holder.get("pid"):
+            return claims.process_alive(holder["pid"], holder.get("pid_start", ""))
+        # Claimed by a session and not by a program: as long as it says that it is still at it.
+        last = holder.get("last_activity") and claims.parse(holder["last_activity"])
+        return bool(last) and (claims.now_utc() - last).total_seconds() < claims.QUIET_MINUTES * 60
     except Exception:                                       # noqa: BLE001 - another tool's file: nothing in it may stop housekeep
         return False
 
@@ -875,10 +881,17 @@ def clean_builds(cfg, dry=False) -> str:
         return guard.why_protected(path)
 
     def busy():
+        """Why the whole run ends, once and for all: the first reason stays, also for the part after this one."""
+        limit["ended"] = limit.get("ended") or reason_to_end()
+        return limit["ended"]
+
+    def reason_to_end():
         # Its first question comes when the second look is over and the first build is about to go: the time starts here.
         end = limit.setdefault("end", time.monotonic() + cfg["daily_minutes"] * 60)
         if not housekeep.consent.may(cfg["root"], "builds"):
             return "the user switched cleaning off"
+        if "short" in settings and not housekeep.consent.may(cfg["root"], "space"):
+            return "the user no longer agrees to the goal for free space"
         outdated = housekeep.settings_changed(cfg) or ("" if code_sha256() == code else "housekeep was updated while it ran")
         if outdated:
             limit["gave way"] = outdated
@@ -908,7 +921,7 @@ def clean_builds(cfg, dry=False) -> str:
         listed = [root for root in listed if housekeep_space._key(root) in seen["roots"]]       # what nobody looked at is not shown
     doc = housekeep_builds.plan(settings, protected, now, check, places=places)
     if not dry:
-        housekeep_space.note_builds(_diag(cfg), {row["path"]: row["size"] for row in [*doc["clean"], *doc["kept"]] if row.get("size")})
+        housekeep_space.note_builds(_diag(cfg), {row["path"]: row["size"] for row in [*doc["clean"], *doc["libraries"], *doc["kept"]] if row.get("size")})
     record_file = f(cfg, "BUILDS").with_suffix(".json")
     try:
         last = json.loads(record_file.read_text(encoding="utf-8"))
@@ -955,20 +968,25 @@ def clean_builds(cfg, dry=False) -> str:
             ' (only listed, because builds.mode is "report" in .claude/housekeep.json)' if asked_for else
             " (nothing is deleted until the look at the work folders has covered {})".format(", ".join(unseen)) if allowed and unseen else
             " (this list is new: the next run deletes them)" if allowed and not dry else "") + ("" if asked_for else ask)
-    done = housekeep_builds.apply(doc, settings, protected, now, stop=busy, record=record, check=check, gives_way=DailyDeferred)
-    if not (limit.get("gave way") or done.get("gave way")):
-        def noted(row, freed):
-            log(cfg, "libraries of {}: {} bytes deleted; what went is in {}".format(row["path"], freed, _libraries(cfg)))
-            try:
-                housekeep_space.freed(_diag(cfg), row["path"], freed)
-            except OSError:
-                pass
+
+    def noted(row, freed):
+        log(cfg, "libraries of {}: {} bytes deleted; what went is in {}".format(row["path"], freed, _libraries(cfg)))
         try:
-            more = housekeep_builds.clear_libraries(doc, settings, housekeep_libraries.store(), _libraries(cfg), protected, now, busy, noted, check)
-        except DailyDeferred as reason:                     # a game began while they were compared; what went before it is still told
-            more = {"builds": 0, "bytes": 0, "left": []}
+            housekeep_space.freed(_diag(cfg), row["path"], freed)
+        except OSError:
+            pass
+    done = {"files": 0, "bytes": 0, "left": [], "gave way": ""}
+    for number, part in enumerate(housekeep_builds.stages(doc)):
+        if done["gave way"] or limit.get("ended") or number and not part["clean"] and not part["libraries"]:
+            break
+        try:
+            more = housekeep_builds.apply(part, settings, protected, now, stop=busy, record=record, check=check, gives_way=DailyDeferred)
+            _add(done, more, more["files"])
+            if not done["gave way"] and not limit.get("ended"):
+                more = housekeep_builds.clear_libraries(part, settings, housekeep_libraries.store(), _libraries(cfg), protected, now, busy, noted, check)
+                _add(done, more, more["builds"])
+        except DailyDeferred as reason:                     # a game began during a look; what went before it is still told
             done["gave way"] = str(reason)
-        done = dict(done, files=done["files"] + more["builds"], bytes=done["bytes"] + more["bytes"], left=done["left"] + more["left"])
     gave_way = limit.get("gave way") or done.get("gave way")
     if not done["files"] and gave_way:
         raise DailyDeferred(gave_way)                       # nothing was done, so it does not count as done
@@ -977,6 +995,13 @@ def clean_builds(cfg, dry=False) -> str:
         return "no old build could be cleaned; first: {}: {}".format(*done["left"][0]) if done["left"] else ""
     note = "deleted {:.1f} GiB that compilers make again, from builds not in use (list: {})".format(done["bytes"] / GIB, f(cfg, "LOG"))
     return note + ("; {} left, first: {}: {}".format(len(done["left"]), *done["left"][0]) if done["left"] else "")
+
+
+def _add(done, more, files) -> None:
+    done["files"] += files
+    done["bytes"] += more["bytes"]
+    done["left"] += more["left"]
+    done["gave way"] = done["gave way"] or more.get("gave way", "")
 
 
 def _libraries(cfg) -> Path:
@@ -1135,7 +1160,10 @@ def space_note(cfg) -> str:
 def drive(cfg, folder) -> int:
     """Write down what the whole drive of FOLDER holds, for the user who asked. Nothing is changed."""
     module = housekeep_builds._beside("housekeep_drive")
-    top = Path(os.path.realpath(folder)).anchor if os.name == "nt" else "/"
+    top = Path(os.path.realpath(folder))
+    while not os.path.ismount(top):
+        top = top.parent
+    top = str(top)
     try:
         seen = module.look(top, game_check(cfg))
     except DailyDeferred as reason:
