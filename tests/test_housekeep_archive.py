@@ -257,6 +257,33 @@ class ArchiveFolder(Base):
         self.assertEqual(b"# notes", (t / "README.md.from-archive").read_bytes())
         self.assertTrue((t / "build" / "big.bin").exists())
 
+    def test_a_restore_that_breaks_off_leaves_no_half_file_and_can_be_repeated(self):
+        t = self.task()
+        ha.archive_folder(t, self.nas, self.recycler)
+
+        def full_drive(stream, out):
+            out.write(stream.read(1))
+            raise OSError("no space left")
+        with patch.object(ha.shutil, "copyfileobj", full_drive), self.assertRaisesRegex(OSError, "no space left"):
+            ha.restore_archive(t / ha.STUB)
+        self.assertFalse((t / "build" / "big.bin").exists())
+        self.assertEqual([], [p.name for p in t.rglob("*.restoring-*")])
+        ha.restore_archive(t / ha.STUB)
+        self.assertTrue((t / "build" / "big.bin").exists())
+
+    def test_a_file_that_appears_during_the_restore_is_not_replaced(self):
+        t = self.task()
+        ha.archive_folder(t, self.nas, self.recycler)
+        target, copy = t / "build" / "big.bin", ha.shutil.copyfileobj
+
+        def meanwhile(stream, out):
+            copy(stream, out)
+            if not target.exists():
+                target.write_text("a new build")
+        with patch.object(ha.shutil, "copyfileobj", meanwhile), self.assertRaises(OSError):
+            ha.restore_archive(t / ha.STUB)
+        self.assertEqual("a new build", target.read_text())
+
     def test_worktree_git_file_is_refused_by_archive_helper(self):
         t = self.task()
         touch(t / '.git', b'gitdir: elsewhere')

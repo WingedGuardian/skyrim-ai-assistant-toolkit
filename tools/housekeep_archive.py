@@ -13,6 +13,7 @@ import re
 import shutil
 import sys
 import time
+import uuid
 import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -547,9 +548,23 @@ def restore_archive(stub: Path, save_exts=None) -> Path:
                 path.mkdir(parents=True, exist_ok=True)
                 continue
             path.parent.mkdir(parents=True, exist_ok=True)
-            with z.open(name) as stream, path.open('xb') as out:
-                shutil.copyfileobj(stream, out)
+            _extract(z, name, path)
     return dest
+
+
+def _extract(bundle, name, path):
+    """The member NAME at PATH, whole or not at all: a drive that fills up or a PC that goes off leaves no half file under the real
+    name, which the next restore would refuse to overwrite. Something that appeared there meanwhile stays."""
+    part = path.with_name('{}.restoring-{}'.format(path.name[:80], uuid.uuid4().hex[:8]))
+    try:
+        with bundle.open(name) as stream, part.open('xb') as out:
+            shutil.copyfileobj(stream, out)
+        if os.name == 'nt':
+            os.rename(part, path)                           # refuses when PATH exists
+        else:
+            os.link(part, path)                             # so does this; a rename would replace it here
+    finally:
+        part.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
