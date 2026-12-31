@@ -21,6 +21,7 @@ that repeat the one before. The policy this tool implements is docs/RETENTION.md
                                                   (only what retention may remove: see recycle_refusal)
     python tools/housekeep.py restore RECORD.json.gz [FOLDER]
                                                   the libraries of an old build again, where they were or in FOLDER
+    python tools/housekeep.py drive [FOLDER]      what the drive of FOLDER holds, in a file; it only looks
     --config FILE   default <toolkit>/.claude/housekeep.json (.claude/housekeep.json.example ships)
 
 Two passes, never one: `plan` decides, `apply` re-verifies. An action whose file changed since it was planned
@@ -3558,6 +3559,8 @@ def _run(cmd, args, cfg) -> int:
             err = "refused: " + refused[p] if refused[p] else res[p]
             print("OK\t" + p if err is None else "FAILED\t{}\t{}".format(p, err))
         return 1 if any(refused.values()) or any(res.values()) else 0
+    if cmd == "drive" and len(args) <= 1:        # the user wants to know what a drive holds
+        return _daily_module().drive(cfg, args[0] if args else str(cfg["root"]))
     if cmd == "accept" and len(args) == 1:       # the user keeps this folder as it is: not brought up again until it grows
         try:
             print(_daily_module().accept(cfg, args[0]))

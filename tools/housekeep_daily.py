@@ -1132,6 +1132,24 @@ def space_note(cfg) -> str:
     return " ".join(filter(None, (low_space(cfg), housekeep_space.fast_loss(housekeep_space.records(_diag(cfg)), cfg["loss_warn_gib"], now), over)))
 
 
+def drive(cfg, folder) -> int:
+    """Write down what the whole drive of FOLDER holds, for the user who asked. Nothing is changed."""
+    module = housekeep_builds._beside("housekeep_drive")
+    top = Path(os.path.realpath(folder)).anchor if os.name == "nt" else "/"
+    try:
+        seen = module.look(top, game_check(cfg))
+    except DailyDeferred as reason:
+        print("not now: {}".format(reason))
+        return 1
+    usage = shutil.disk_usage(top)
+    path = _diag(cfg) / "DRIVE-{}.md".format(re.sub(r"\W", "", top) or "root")
+    found = module.rows(seen, watched(cfg))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_text(path, module.tell(seen, found, usage.used, usage.total))
+    print("{} folders of 1 GiB or more on {}: {}".format(len(found), top, path))
+    return 0
+
+
 def accept(cfg, folder) -> str:
     """The user keeps FOLDER as it is. Only a folder of the last measurement, so that a typing error is not taken for one."""
     last = housekeep_space.records(_diag(cfg))
