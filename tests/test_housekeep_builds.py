@@ -347,6 +347,14 @@ class WhichFiles(Base):
         self.assertEqual(names, self.OWN)
         self.assertEqual(clean["bytes"], 2000)
 
+    def test_where_ninja_keeps_a_log_an_object_it_did_not_make_stays(self):
+        self.tree("one", 1)
+        self.tree("two", 2)
+        old = self.tree("old", 9, files={"CMakeFiles/core.dir/model.obj": "v 0 0 0", ".ninja_log":
+                                         "# ninja log v7\n1\t2\t3\tCMakeFiles/core.dir/a.obj\tff\n"})
+        gone = {Path(f[0]).name for row in self.plan()["clean"] for f in row["files"] if Path(f[0]).is_relative_to(old / "CMakeFiles")}
+        self.assertEqual(gone, {"a.obj", "pch.pch"})
+
     def test_what_nobody_can_show_the_compiler_made_stays(self):
         keep = {"vendor/theirs.obj": "x", "models/chair.obj": "3d", "CMakeFiles/a.ess": "s", "CMakeFiles/t.lib": "l",
                 "CMakeFiles/t.exe": "e", "CMakeFiles/t.pdb": "p", "notes.dir/a.obj": "x", "third/vcpkg_installed/a.lib": "l",
@@ -491,6 +499,26 @@ class Deleting(Base):
             done = hb.apply(self.doc, self.cfg, now=NOW, stop=lambda: next(reasons, "later"))
         self.assertEqual((done["files"], done["left"]), (1, [(str(self.old), "a compiler is running")]))
 
+    def test_a_reason_to_stop_holds_for_the_builds_after_it_when_it_is_gone_again(self):
+        older = self.tree("older", 12)
+        doc = json.loads(json.dumps(self.plan()))
+        reasons = iter(["", "a game is running"])
+        with mock.patch.object(hb, "CHECK_EVERY", 2):
+            done = hb.apply(doc, self.cfg, now=NOW, stop=lambda: next(reasons, ""))
+        self.assertEqual(done["files"], 1)
+        self.assertEqual({why for _, why in done["left"]}, {"a game is running"})
+        self.assertEqual({path for path, _ in done["left"]}, {str(self.old), str(older)})
+
+    def test_a_mark_set_during_the_deletion_ends_it_for_that_build(self):
+        def stop():
+            if len(self.left()) < whole:
+                (self.old.parent / PIN).write_text("")
+            return ""
+        whole = len(self.left())
+        with mock.patch.object(hb, "CHECK_EVERY", 2):
+            done = hb.apply(self.doc, self.cfg, now=NOW, stop=stop)
+        self.assertEqual((done["files"], done["left"]), (1, [(str(self.old), "pinned (.housekeep-keep)")]))
+
     def test_nothing_is_deleted_unless_the_user_switched_it_on(self):
         for mode in ("report", "off", "", None, "Delete ", True):
             done = self.apply(mode=mode)
@@ -534,15 +562,15 @@ class Deleting(Base):
         self.assertTrue(changed.exists())
 
     def test_a_file_the_compiler_replaces_during_the_run_stays(self):
-        target, real = self.old / "CMakeFiles/core.dir/a.obj", os.unlink
+        target, real = self.old / "CMakeFiles/core.dir/a.obj", hb.housekeep_delete.delete
 
-        def unlink(path):
+        def delete(path, size, written):
             if target.exists() and Path(path) != target:
                 target.write_text("compiled just now")
-            real(path)
+            real(path, size, written)
         doc = json.loads(json.dumps(self.doc))
         doc["clean"][0]["files"].sort(key=lambda f: f[0] == str(target))
-        with mock.patch.object(hb.os, "unlink", unlink):
+        with mock.patch.object(hb.housekeep_delete, "delete", delete):
             hb.apply(doc, self.cfg, now=NOW)
         self.assertEqual(target.read_text(), "compiled just now")
 

@@ -97,19 +97,19 @@ def test_the_shorter_time_is_for_the_full_drive_only_and_ends_when_there_is_room
     monkeypatch.setattr(hd.housekeep_space, "system_files", lambda drive: 40 * h_GIB)
     room = {"free": 30 * h_GIB}
     monkeypatch.setattr(hd.shutil, "disk_usage", lambda path: SimpleNamespace(free=room["free"], total=1000 * h_GIB, used=0))
-    unlink = os.unlink
+    delete = hd.housekeep_builds.housekeep_delete.delete
 
     def frees(path, *args, **kwargs):
-        unlink(path, *args, **kwargs)
+        delete(path, *args, **kwargs)
         room["free"] = 90 * h_GIB
-    monkeypatch.setattr(hd.housekeep_builds.os, "unlink", frees)
+    monkeypatch.setattr(hd.housekeep_builds.housekeep_delete, "delete", frees)
     hd.clean_builds(cfg)
     assert [old.exists(), older.exists()].count(True) == 1                                # the first one made room enough
 
 
 def test_a_run_that_could_delete_nothing_does_not_say_deleted(install, monkeypatch):
     cfg, old = install
-    monkeypatch.setattr(hd.housekeep_builds.os, "unlink", lambda *a, **kw: (_ for _ in ()).throw(PermissionError("in use")))
+    monkeypatch.setattr(hd.housekeep_builds.housekeep_delete, "delete", lambda *a, **kw: (_ for _ in ()).throw(PermissionError("in use")))
     note = hd.clean_builds(cfg)
     assert old.exists() and not note.startswith("deleted ") and "in use" in note
     assert json.loads(hd.f(cfg, "BUILDS").with_suffix(".json").read_text(encoding="utf-8"))["nothing"] is True

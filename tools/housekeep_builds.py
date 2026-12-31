@@ -5,7 +5,7 @@ precompiled headers and vcpkg's own build folders, of builds nobody would open a
 
 WHAT GOES, permanently (a Recycle Bin holds less than one such cleanup, and frees nothing):
 - object files, precompiled headers and the compiler's bookkeeping (OBJECTS) inside a folder the generator made for a
-  target: `CMakeFiles/`, or `<target>.dir/` beside `<target>.vcxproj`;
+  target: `CMakeFiles/`, or `<target>.dir/` beside `<target>.vcxproj`. Where Ninja keeps a log, only objects it made;
 - vcpkg's workshop: `vcpkg/blds` and `vcpkg/pkgs` in the folder this build's cache names as VCPKG_INSTALLED_DIR, unless
   another build names that folder too.
 One of the newest `keep_newest` of its project loses only the workshop, without the libraries' sources and .pdb files in it,
@@ -39,6 +39,8 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import housekeep_delete
 
 DEFAULTS = {"mode": "report", "roots": [], "keep_newest": 2, "idle_hours": 48, "low_space_idle_hours": 6, "installed": []}
 PIN = ".housekeep-keep"
@@ -165,6 +167,16 @@ def _names(text, folder) -> bool:
     return re.search(path + r"(?![\w.-])", text) is not None
 
 
+def _logged_by_ninja(build):
+    """The files Ninja made in BUILD, by its own log; None where it keeps none. An object it does not know was put there by
+    somebody, or is no object at all: 3D models end in .obj too."""
+    path = build / ".ninja_log"
+    if not path.is_file():
+        return None
+    rows = (line.split("\t") for line in _text(path).splitlines()[1:])
+    return {_key(os.path.join(build, row[3])) for row in rows if len(row) > 3}
+
+
 def _linked_on_purpose(path, info) -> bool:
     """Read-only and with a second name: housekeep linked it to another copy. Deleting one name frees nothing."""
     return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY) and os.lstat(path).st_nlink > 1
@@ -188,6 +200,7 @@ def _study(build, root, check=lambda: None) -> dict:
             out["workshop"] = [packages / "vcpkg" / name for name in ("blds", "pkgs")]
             out["folders"] += [] if _inside(packages, build) else [packages]
             out["packages"] = packages
+    logged = _logged_by_ninja(build)
     waiting, seen = [(str(folder), False) for folder in out["folders"]], set()
     while waiting:
         folder, made = waiting.pop()
@@ -211,6 +224,8 @@ def _study(build, root, check=lambda: None) -> dict:
             if file.lower() == PIN:
                 out["pinned"] = True
             elif vcpkgs or made:
+                if not vcpkgs and logged is not None and ext in (".obj", ".o") and _key(path) not in logged:
+                    continue
                 if ext not in NEVER and (vcpkgs or ext in OBJECTS) and not _linked_on_purpose(path, info):
                     out["files"].append([path, info.st_size, info.st_mtime_ns])
             elif ext in (".dll", ".exe"):
@@ -337,7 +352,7 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
 
 def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record=lambda row, done: None, check=lambda: None, gives_way=()) -> dict:
     """Delete what DOC (a plan) names, if a fresh look at each build still agrees -> {files, bytes, left: [(path, why)], "gave way"}.
-    STOP is asked before each build and every CHECK_EVERY files; a reason ends the run there. RECORD(row, [deleted paths])
+    STOP is asked before each build and every CHECK_EVERY files; a reason ends the run there, also when it is gone a moment later. RECORD(row, [deleted paths])
     is called as each build is done; DOC says what a run that was killed in the middle of one had in hand.
     A GIVES_WAY error of CHECK or PROTECTED while it looks at one ends the run like STOP does."""
     done = {"files": 0, "bytes": 0, "left": [], "gave way": ""}
@@ -349,8 +364,10 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
     old = {row["path"]: {f[0] for f in row["files"]} for row in again["clean"]}
     kept = {row["path"]: row["why"] for row in again["kept"]}
     roots, newest = {row["path"]: Path(row["root"]) for row in again["clean"]}, {row["path"] for row in again["clean"] if row["newest"]}
+    ended = ""                                              # the first reason to stop holds for the rest of the run
     for row in doc["clean"]:
-        why = stop() or kept.get(row["path"], "" if row["path"] in old else "no longer an old build")
+        ended = ended or stop()
+        why = ended or kept.get(row["path"], "" if row["path"] in old else "no longer an old build")
         if not why and row["path"] in newest and not row.get("newest"):
             why = "it counts as one of the newest by now"
         if not why:                                         # once more, just before: a build may have started meanwhile
@@ -367,26 +384,22 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
             done["left"].append((row["path"], why))
             continue
         allowed, deleted = {f[0]: f for f in build["files"] if f[0] in old[row["path"]]}, []
+
+        def pinned():
+            return "pinned ({})".format(PIN) if any(_pinned_above(folder) for folder in build["folders"]) else ""
         try:
             for number, (path, size, written) in enumerate(row["files"]):
-                reason = stop() if number % CHECK_EVERY == CHECK_EVERY - 1 else ""
-                if reason:
-                    done["left"].append((row["path"], reason))
-                    break
+                if number % CHECK_EVERY == CHECK_EVERY - 1:
+                    ended = stop()
+                    reason = ended or pinned()
+                    if reason:
+                        done["left"].append((row["path"], reason))
+                        break
+                if allowed.get(path) != [path, size, written]:
+                    done["left"].append((path, housekeep_delete.NOT_PLANNED))
+                    continue
                 try:
-                    info = os.lstat(path)
-                    if allowed.get(path) != [path, size, written] or _is_link(info) or \
-                            (info.st_size, info.st_mtime_ns) != (size, written):
-                        done["left"].append((path, "not what was planned"))
-                        continue
-                    try:
-                        os.unlink(path)
-                    except PermissionError:
-                        # The attribute belongs to every name of the file: housekeep's own links are read-only on purpose.
-                        if os.name != "nt" or info.st_nlink != 1 or not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
-                            raise
-                        os.chmod(path, stat.S_IWRITE)
-                        os.unlink(path)
+                    housekeep_delete.delete(path, size, written)
                 except OSError as error:
                     done["left"].append((path, str(error)))
                     continue
