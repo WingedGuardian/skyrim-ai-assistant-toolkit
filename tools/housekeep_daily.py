@@ -45,7 +45,8 @@ _space_spec.loader.exec_module(housekeep_space)
 _builds_spec = importlib.util.spec_from_file_location("housekeep_builds", Path(__file__).with_name("housekeep_builds.py"))
 housekeep_builds = importlib.util.module_from_spec(_builds_spec)
 _builds_spec.loader.exec_module(housekeep_builds)
-housekeep_builds.open_to_read = lambda path: housekeep._archive_module().open_unrecorded(path)
+housekeep_libraries = housekeep_builds.housekeep_libraries
+housekeep_libraries.open_to_read = housekeep_builds.open_to_read = lambda path: housekeep._archive_module().open_unrecorded(path)
 
 # Every file lives under the CONFIG's root, never this module's: a test with its own config can never touch -- or
 # trigger a run against -- the real install's state. last-plan.json is overwritten each run, never a series.
@@ -57,7 +58,8 @@ def f(cfg, name) -> Path:
     return Path(cfg["root"]) / ".claude" / "diag" / "housekeep" / NAMES[name]
 GIB = 1024 ** 3
 CODE_FILES = ("housekeep.py", "housekeep_archive.py", "housekeep_archive_policy.py", "housekeep_daily.py",
-              "housekeep_backups.py", "housekeep_builds.py", "housekeep_delete.py", "housekeep_destination.py", "housekeep_space.py", "housekeep_consent.py",
+              "housekeep_backups.py", "housekeep_builds.py", "housekeep_delete.py", "housekeep_libraries.py", "housekeep_destination.py",
+              "housekeep_space.py", "housekeep_consent.py",
               "housekeep_task.py", "housekeep_pace.py", "housekeep_reads.py", "modding_harness/housekeep_budget.py", "modding_harness/windows_recycle.py")
 
 
@@ -703,6 +705,8 @@ def build_settings(cfg) -> dict:
     out = dict(housekeep_builds.DEFAULTS, **given)
     if out["mode"] not in ("off", "report", "delete"):
         raise ValueError('builds.mode is "off", "report" or "delete"')
+    if out["libraries"] not in ("report", "delete"):
+        raise ValueError('builds.libraries is "report" or "delete"')
     for name in ("roots", "installed"):
         if not isinstance(out[name], list) or any(not isinstance(p, str) or not p for p in out[name]):
             raise ValueError("builds.{} must be a list of folders".format(name))
@@ -851,6 +855,10 @@ def clean_builds(cfg, dry=False) -> str:
              "", "## Can go ({})".format(size(doc["clean"])), ""]
     lines += ["- {}  {}{}".format(size([row]), row["path"], ": one of the newest, only vcpkg's workshop" if row.get("newest") else "")
               for row in sorted(doc["clean"], key=lambda r: -r["bytes"])]
+    lines += ["", "## Libraries of old builds ({})".format(size(doc["libraries"])), "",
+              "What vcpkg installed for them. They go only if vcpkg's own store holds every byte: that is compared right before.{}".format(
+                  "" if settings["libraries"] == "delete" else " Only listed (builds.libraries is \"report\")."), ""]
+    lines += ["- {}  {}".format(size([row]), row["folder"]) for row in sorted(doc["libraries"], key=lambda r: -r["bytes"])]
     lines += ["", "## Kept whole ({})".format(size(doc["kept"])), ""]
     lines += ["- {}  {}: {}".format(size([row]), row["path"], row["why"]) for row in sorted(doc["kept"], key=lambda r: -r["bytes"])]
     lines += ["", "What was deleted, file by file: {}".format(f(cfg, "LOG").name) if act else "Nothing was deleted."]
@@ -860,16 +868,31 @@ def clean_builds(cfg, dry=False) -> str:
     facts = {"listed": listed, "by": code_sha256(), "since": {root: since.get(root, now if approved(cfg) else 0) for root in listed}}
     if not dry:
         atomic_text(record_file, json.dumps(dict(doc, **facts)))     # and what a killed run had in hand
-    if not doc["clean"]:
+    libraries = doc["libraries"] and settings["libraries"] == "delete"
+    if not doc["clean"] and not libraries and not (act and housekeep_libraries.unfinished(_libraries(cfg))):
         return ""
     if not act:
         asked_for = settings["mode"] == "report" and housekeep.consent.may(cfg["root"], "builds")
+        would = doc["clean"] + (doc["libraries"] if libraries else [])
         return "{} build(s) would free {}: see {}{}".format(
-            len(doc["clean"]), size(doc["clean"]), f(cfg, "BUILDS"),
+            len({row["path"] for row in would}), size(would), f(cfg, "BUILDS"),
             ' (only listed, because builds.mode is "report" in .claude/housekeep.json)' if asked_for else
             " (nothing is deleted until the look at the work folders has covered {})".format(", ".join(unseen)) if allowed and unseen else
             " (this list is new: the next run deletes them)" if allowed and not dry else "")
     done = housekeep_builds.apply(doc, settings, protected, now, stop=busy, record=record, check=check, gives_way=DailyDeferred)
+    if not (limit.get("gave way") or done.get("gave way")):
+        def noted(row, freed):
+            log(cfg, "libraries of {}: {} bytes deleted; what went is in {}".format(row["path"], freed, _libraries(cfg)))
+            try:
+                housekeep_space.freed(_diag(cfg), row["path"], freed)
+            except OSError:
+                pass
+        try:
+            more = housekeep_builds.clear_libraries(doc, settings, housekeep_libraries.store(), _libraries(cfg), protected, now, busy, noted, check)
+        except DailyDeferred as reason:                     # a game began while they were compared; what went before it is still told
+            more = {"builds": 0, "bytes": 0, "left": []}
+            done["gave way"] = str(reason)
+        done = dict(done, files=done["files"] + more["builds"], bytes=done["bytes"] + more["bytes"], left=done["left"] + more["left"])
     gave_way = limit.get("gave way") or done.get("gave way")
     if not done["files"] and gave_way:
         raise DailyDeferred(gave_way)                       # nothing was done, so it does not count as done
@@ -878,6 +901,11 @@ def clean_builds(cfg, dry=False) -> str:
         return "no old build could be cleaned; first: {}: {}".format(*done["left"][0]) if done["left"] else ""
     note = "deleted {:.1f} GiB that compilers make again, from builds not in use (list: {})".format(done["bytes"] / GIB, f(cfg, "LOG"))
     return note + ("; {} left, first: {}: {}".format(len(done["left"]), *done["left"][0]) if done["left"] else "")
+
+
+def _libraries(cfg) -> Path:
+    """The records of deleted libraries: what went, and how to have it back (housekeep.py restore <record>)."""
+    return _diag(cfg) / "libraries"
 
 
 def _diag(cfg) -> Path:

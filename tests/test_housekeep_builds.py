@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 from pathlib import Path
 
@@ -440,6 +441,100 @@ class WhichFiles(Base):
         self.assertFalse([f for t in plan["clean"] for f in t["files"] if "theirs" in f[0]])
         hb.apply(plan, dict(self.cfg), protected=lambda p: "", now=NOW)
         self.assertTrue((outside / "theirs.obj").exists())
+
+
+class Libraries(Base):
+    """What vcpkg installed for an old build. The bytes themselves: test_housekeep_libraries.py."""
+
+    def folders(self, **cfg):
+        return [row["folder"] for row in hb.plan(dict(self.cfg, **cfg), protected=lambda p: self.held.get(str(p), ""), now=NOW)["libraries"]]
+
+    def setUp(self):
+        super().setUp()
+        self.tree("one", 3, shop=True)
+        self.tree("two", 4)
+        self.old = self.tree("old", 9)
+
+    def test_those_of_an_old_build_are_named_and_the_newest_two_keep_theirs(self):
+        self.assertEqual(self.folders(), [str(self.old / "vcpkg_installed")])
+
+    def test_they_are_named_also_when_nothing_else_of_the_build_is_left_to_clean(self):
+        hb.apply(self.plan(), self.cfg, now=NOW)
+        self.assertFalse(self.plan()["clean"])
+        self.assertEqual(self.folders(), [str(self.old / "vcpkg_installed")])
+
+    def test_their_size_is_without_the_workshop(self):
+        row = hb.plan(self.cfg, now=NOW)["libraries"][0]
+        self.assertEqual(row["bytes"], len("z"))
+
+    def test_a_folder_another_build_names_is_nobodys_to_clean(self):
+        self.tree("two", 4, cache="OTHER:PATH=%s/x64/lib/z.lib" % str(self.old / "vcpkg_installed").replace("\\", "/"))
+        self.assertEqual(self.folders(), [])
+
+    def test_one_folder_for_two_old_builds_stays(self):
+        for name in ("third", "fourth"):
+            self.tree(name, 8, vcpkg=self.top / "libraries for both")
+        self.assertEqual(self.folders(), [str(self.old / "vcpkg_installed")])
+
+    def test_a_reason_to_keep_the_build_keeps_them(self):
+        (self.old / PIN).write_text("")
+        self.assertEqual(self.folders(), [])
+
+    def store(self):
+        """A store that holds what the old build has installed, and nothing else in the installed folder."""
+        folder, abi = self.old / "vcpkg_installed", "ab" * 32
+        shutil.rmtree(folder / "vcpkg")
+        (folder / "vcpkg").mkdir()
+        (folder / "vcpkg/status").write_text("Package: zlib\nArchitecture: x64\nAbi: %s\nStatus: install ok installed\n" % abi)
+        self.age(folder, 9)
+        store = self.top.parent / "archives"
+        (store / "ab").mkdir(parents=True)
+        with zipfile.ZipFile(store / "ab" / (abi + ".zip"), "w") as out:
+            out.writestr("lib/z.lib", "z")
+        return store
+
+    def clear(self, store, doc=None, stop=lambda: "", **cfg):
+        cfg = dict(self.cfg, libraries="delete", **cfg)
+        return hb.clear_libraries(doc or hb.plan(cfg, now=NOW), cfg, store, self.top.parent / "records",
+                                  protected=lambda p: self.held.get(str(p), ""), now=NOW, stop=stop)
+
+    def test_they_go_when_the_store_has_them_and_the_record_brings_them_back(self):
+        store, library = self.store(), self.old / "vcpkg_installed/x64/lib/z.lib"
+        done = self.clear(store)
+        self.assertEqual((done["builds"], done["left"], library.exists()), (1, [], False))
+        self.assertTrue((self.old / "core.dll").exists() and (self.top / "one/build/vcpkg_installed/x64/lib/z.lib").exists())
+        hb.housekeep_libraries.restore(next((self.top.parent / "records").glob("*.gz")))
+        self.assertEqual(library.read_text(), "z")
+
+    def test_they_are_only_listed_unless_the_user_switched_it_on(self):
+        store = self.store()
+        for cfg in ({"libraries": "report"}, {"mode": "report", "libraries": "delete"}):
+            done = hb.clear_libraries(hb.plan(self.cfg, now=NOW), dict(self.cfg, **cfg), store, self.top.parent / "records", now=NOW)
+            self.assertEqual(done["bytes"], 0)
+        self.assertTrue((self.old / "vcpkg_installed/x64/lib/z.lib").exists())
+
+    def test_a_build_used_or_marked_since_the_plan_keeps_them(self):
+        store = self.store()
+        doc = hb.plan(self.cfg, now=NOW)
+        (self.old / PIN).write_text("")
+        self.assertEqual(self.clear(store, doc)["bytes"], 0)
+        self.assertTrue((self.old / "vcpkg_installed/x64/lib/z.lib").exists())
+
+    def test_a_mark_set_while_they_are_compared_keeps_them(self):
+        store, real = self.store(), hb.housekeep_libraries.prove
+
+        def prove(*args):
+            (self.old / PIN).write_text("")
+            return real(*args)
+        with mock.patch.object(hb.housekeep_libraries, "prove", prove):
+            self.assertEqual(self.clear(store)["bytes"], 0)
+        self.assertTrue((self.old / "vcpkg_installed/x64/lib/z.lib").exists())
+
+    def test_without_a_store_or_with_a_reason_to_stop_they_stay(self):
+        store = self.store()
+        self.assertEqual(self.clear(None)["bytes"], 0)
+        self.assertEqual(self.clear(store, stop=lambda: "a game is running")["left"][0][1], "a game is running")
+        self.assertTrue((self.old / "vcpkg_installed/x64/lib/z.lib").exists())
 
 
 class Deleting(Base):

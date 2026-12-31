@@ -19,6 +19,8 @@ that repeat the one before. The policy this tool implements is docs/RETENTION.md
                                                   (housekeep_task.py) instead of by a session
     python tools/housekeep.py recycle PATH...     send exactly these paths to the Recycle Bin (OK/FAILED per path)
                                                   (only what retention may remove: see recycle_refusal)
+    python tools/housekeep.py restore RECORD.json.gz [FOLDER]
+                                                  the libraries of an old build again, where they were or in FOLDER
     --config FILE   default <toolkit>/.claude/housekeep.json (.claude/housekeep.json.example ships)
 
 Two passes, never one: `plan` decides, `apply` re-verifies. An action whose file changed since it was planned
@@ -3489,6 +3491,9 @@ def _run(cmd, args, cfg) -> int:
             why = guard.why_protected(path)
             return "" if why in {"backup folder", "known-good baseline"} else why
         return housekeep_backups.main(args, cfg, recycle, protect_backup)
+    if cmd == "restore" and len(args) in (1, 2) and args[0].endswith(".json.gz"):       # libraries of an old build, there or in a folder
+        print("restored into", _daily_module().housekeep_libraries.restore(*args))
+        return 0
     if cmd == "restore" and len(args) == 1:
         print("restored into", _archive_module().restore_archive(Path(args[0])))
         return 0

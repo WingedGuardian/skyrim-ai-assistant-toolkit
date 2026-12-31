@@ -282,7 +282,7 @@ def test_old_builds_come_from_the_look_and_are_searched_for_again_before_anythin
     row = {"path": str(tmp_path / "projects" / "b"), "root": str(tmp_path / "projects"), "bytes": 1, "files": [["x", 1, 1]]}
     real = hb.plan
     monkeypatch.setattr(hb, "plan", lambda *a, **k: plans.append(k.get("places")) or
-                        ({"clean": [row], "kept": []} if k.get("places") is not None else real(*a, **k)))
+                        ({"clean": [row], "libraries": [], "kept": []} if k.get("places") is not None else real(*a, **k)))
     hd.f(cfg, "BUILDS").with_suffix(".json").write_text(json.dumps({"listed": [str(tmp_path / "projects")], "by": hd.code_sha256()}))
     assert "no longer an old build" in hd.clean_builds(cfg)
     assert plans == [[], None] and searched
@@ -295,15 +295,15 @@ def test_a_folder_the_look_did_not_cover_is_not_taken_for_listed(monkeypatch, cf
     seen = {"began": NOW, "roots": [hs._key(tmp_path / "known")], "items": [], "cmake": [], "vcpkg": []}
     monkeypatch.setattr(hs, "last_look", lambda folder: seen)
     row = {"path": str(tmp_path / "new" / "b"), "root": str(tmp_path / "new"), "bytes": 1, "files": [["x", 1, 1]]}
-    monkeypatch.setattr(hb, "plan", lambda *a, **k: {"clean": [row] if len(seen["roots"]) > 1 else [], "kept": []})
+    monkeypatch.setattr(hb, "plan", lambda *a, **k: {"clean": [row] if len(seen["roots"]) > 1 else [], "libraries": [], "kept": []})
     monkeypatch.setattr(hb, "apply", lambda *a, **k: applied.append(1) or {"files": 1, "bytes": 1, "left": []})
     applied = []
     hd.clean_builds(cfg)                                 # nothing found there, because nobody has looked there
     old = dict(row, path=str(tmp_path / "known" / "b"), root=str(tmp_path / "known"))
-    monkeypatch.setattr(hb, "plan", lambda *a, **k: {"clean": [old], "kept": []})
+    monkeypatch.setattr(hb, "plan", lambda *a, **k: {"clean": [old], "libraries": [], "kept": []})
     note = hd.clean_builds(cfg)
     assert str(tmp_path / "new") in note and "next run" not in note, "no promise for tomorrow"
-    monkeypatch.setattr(hb, "plan", lambda *a, **k: {"clean": [row] if len(seen["roots"]) > 1 else [], "kept": []})
+    monkeypatch.setattr(hb, "plan", lambda *a, **k: {"clean": [row] if len(seen["roots"]) > 1 else [], "libraries": [], "kept": []})
     seen["roots"].append(hs._key(tmp_path / "new"))
     assert "next run" in hd.clean_builds(cfg) and not applied
     assert "deleted" in hd.clean_builds(cfg) and applied
@@ -314,7 +314,7 @@ def test_a_build_folder_that_does_not_exist_holds_nothing_up(monkeypatch, cfg, t
     cfg = dict(cfg, builds={"mode": "delete", "roots": [str(tmp_path / "known"), str(tmp_path / "unplugged")]}, approved_sha256=hd.code_sha256())
     monkeypatch.setattr(hs, "last_look", lambda folder: {"began": NOW, "roots": [hs._key(tmp_path / "known")], "items": [], "cmake": [], "vcpkg": []})
     row = {"path": str(tmp_path / "known" / "b"), "root": str(tmp_path / "known"), "bytes": 1, "files": [["x", 1, 1]]}
-    monkeypatch.setattr(hb, "plan", lambda *a, **k: {"clean": [row], "kept": []})
+    monkeypatch.setattr(hb, "plan", lambda *a, **k: {"clean": [row], "libraries": [], "kept": []})
     monkeypatch.setattr(hb, "apply", lambda *a, **k: {"files": 1, "bytes": 1, "left": []})
     hd.clean_builds(cfg)
     assert "deleted" in hd.clean_builds(cfg)

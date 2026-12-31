@@ -3,6 +3,9 @@ import json
 import os
 import shutil
 import subprocess
+import sys
+import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -306,7 +309,7 @@ def test_a_command_of_the_user_has_no_time_limit(install, monkeypatch):
 def test_the_list_says_what_goes_from_one_of_the_newest(install, monkeypatch):
     cfg, old = install
     rows = [{"path": str(old.parents[1]), "root": "", "bytes": 5, "files": [["x", 5, 1]], "newest": newest} for newest in (False, True)]
-    monkeypatch.setattr(hd.housekeep_builds, "plan", lambda *args, **kwargs: {"clean": rows, "kept": []})
+    monkeypatch.setattr(hd.housekeep_builds, "plan", lambda *args, **kwargs: {"clean": rows, "libraries": [], "kept": []})
     hd.clean_builds(dict(cfg, approved_sha256=""))
     lines = [line for line in hd.f(cfg, "BUILDS").read_text(encoding="utf-8").splitlines() if str(old.parents[1]) in line]
     assert ["only vcpkg's workshop" in line for line in lines] == [False, True]
@@ -456,3 +459,64 @@ def test_the_rest_of_housekeep_failing_does_not_stop_it(install, monkeypatch, tm
 
 def test_the_new_files_count_as_housekeep_code_you_approve():
     assert {"housekeep_builds.py", "housekeep_destination.py"} <= set(hd.CODE_FILES)
+
+
+def test_it_loads_the_way_the_hourly_task_starts_it():
+    """`python -I` does not look for modules beside the program that is started."""
+    tool = Path(hd.__file__)
+    code = "import runpy, sys; m = runpy.run_path(sys.argv[1]); print(m['housekeep_builds'].housekeep_delete.delete.__name__)"
+    got = subprocess.run([sys.executable, "-I", "-c", code, str(tool)], capture_output=True, text=True, timeout=60, **h.NO_WINDOW)
+    assert (got.returncode, got.stdout.strip()) == (0, "delete"), got.stderr
+
+
+@pytest.fixture
+def libraries(install, monkeypatch):
+    """The old build has a library, vcpkg's store has it too, and nothing else of the build is left to clean."""
+    cfg, old = install
+    folder, abi, store = old.parents[1] / "vcpkg_installed", "ab" * 32, cfg["root"] / "archives"
+    old.unlink()
+    for rel, text in (("x64/lib/z.lib", "z" * 700), ("vcpkg/status", "Package: zlib\nArchitecture: x64\nAbi: {}\n"
+                                                     "Status: install ok installed\n".format(abi))):
+        (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+        (folder / rel).write_text(text)
+        os.utime(folder / rel, (NOW - 9 * DAY,) * 2)
+    cache = old.parents[1] / "CMakeCache.txt"
+    cache.write_text(cache.read_text() + "VCPKG_INSTALLED_DIR:PATH={}\n".format(folder.as_posix()))
+    os.utime(cache, (NOW - 9 * DAY,) * 2)
+    (store / "ab").mkdir(parents=True)
+    with zipfile.ZipFile(store / "ab" / (abi + ".zip"), "w") as out:
+        out.writestr("lib/z.lib", "z" * 700)
+    monkeypatch.setattr(hd.housekeep_libraries, "store", lambda: store)
+    return cfg, folder
+
+
+def test_libraries_of_an_old_build_are_listed_and_stay_by_default(libraries):
+    cfg, folder = libraries
+    assert hd.clean_builds(cfg) == ""
+    listed = hd.f(cfg, "BUILDS").read_text(encoding="utf-8")
+    assert str(folder) in listed and "Only listed" in listed and (folder / "x64/lib/z.lib").exists()
+
+
+def test_libraries_go_once_the_user_switched_it_on_and_the_command_brings_them_back(libraries, capsys):
+    cfg, folder = libraries
+    cfg["builds"] = dict(cfg["builds"], libraries="delete")
+    note = hd.clean_builds(cfg)
+    assert "deleted" in note and not folder.exists()
+    record = next(hd._libraries(cfg).glob("*.json.gz"))
+    assert str(hd._libraries(cfg)) in hd.f(cfg, "LOG").read_text(encoding="utf-8")
+    hd.housekeep_libraries.restore(record)
+    assert (folder / "x64/lib/z.lib").read_text() == "z" * 700
+
+
+def test_libraries_stay_while_the_code_is_not_approved(libraries):
+    cfg, folder = libraries
+    cfg["builds"], cfg["approved_sha256"] = dict(cfg["builds"], libraries="delete"), ""
+    assert "would free" in hd.clean_builds(cfg)
+    assert (folder / "x64/lib/z.lib").exists()
+
+
+def test_a_misspelled_setting_for_libraries_is_refused(install):
+    cfg, _ = install
+    cfg["builds"] = dict(cfg["builds"], libraries="yes")
+    with pytest.raises(ValueError, match="libraries"):
+        hd.clean_builds(cfg)

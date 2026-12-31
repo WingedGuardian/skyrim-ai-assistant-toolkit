@@ -565,7 +565,7 @@ def test_a_change_while_builds_are_deleted_stops_at_the_next_build(daily, monkey
     key = hd.housekeep_space._key(builds["roots"][0])
     monkeypatch.setattr(hd.housekeep_space, "last_look", lambda diag: {"cmake": [], "vcpkg": [], "roots": [key]})
     row = {"bytes": 1, "path": "b", "files": []}
-    monkeypatch.setattr(hd.housekeep_builds, "plan", lambda *a, **kw: {"clean": [row], "kept": []})
+    monkeypatch.setattr(hd.housekeep_builds, "plan", lambda *a, **kw: {"clean": [row], "libraries": [], "kept": []})
     hd.f(cfg, "BUILDS").parent.mkdir(parents=True, exist_ok=True)
     hd.f(cfg, "BUILDS").with_suffix(".json").write_text(json.dumps({"by": hd.code_sha256(), "listed": builds["roots"], "since": {}}))
     asked = []

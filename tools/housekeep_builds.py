@@ -11,8 +11,9 @@ WHAT GOES, permanently (a Recycle Bin holds less than one such cleanup, and free
 One of the newest `keep_newest` of its project loses only the workshop, without the libraries' sources and .pdb files in it,
 which a debugger shows. vcpkg does not look at the rest again once a library is installed (tried on 2026-12-27: configuring and
 compiling again took 3.3 s without it and 3.2 s with it, and nothing was built anew), and in one new build it was 10 of 29 GiB.
-Everything else stays: sources, programs, DLLs, libraries, symbols, logs, the CMake cache, and the packages vcpkg
-installed, because another build or project may use those without anything here showing it.
+- the packages vcpkg installed for it (`libraries` = "delete"; "report" only lists them): housekeep_libraries.py, which looks at
+  every byte first, writes down what goes and can bring it back. Never one of the newest, nor a folder another build names.
+Everything else stays: sources, programs, DLLs, libraries the build made, symbols, logs and the CMake cache.
 
 WHICH BUILD keeps all of it, whatever else is true:
 - one written to within `idle_hours`; every compile writes. Reading does not count: a search, a backup or a look at sizes
@@ -32,17 +33,30 @@ Nothing is deleted unless `mode` is "delete"; the default only reports.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import os
 import re
 import stat
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import housekeep_delete
 
-DEFAULTS = {"mode": "report", "roots": [], "keep_newest": 2, "idle_hours": 48, "low_space_idle_hours": 6, "installed": []}
+def _beside(name):
+    """The module NAME from this folder. The background run starts with `python -I`, which does not look here by itself."""
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
+        sys.modules[name] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sys.modules[name])
+    return sys.modules[name]
+
+
+housekeep_delete = _beside("housekeep_delete")              # first: the other one imports it
+housekeep_libraries = _beside("housekeep_libraries")
+
+DEFAULTS = {"mode": "report", "libraries": "report", "roots": [], "keep_newest": 2, "idle_hours": 48, "low_space_idle_hours": 6, "installed": []}
 PIN = ".housekeep-keep"
 OBJECTS = {".obj", ".o", ".pch", ".gch", ".ifc", ".ilk", ".iobj", ".ipdb", ".tlog", ".idb"}
 NEVER = {".ess", ".skse", ".esp", ".esm", ".esl", ".bsa", ".ba2"}
@@ -191,7 +205,7 @@ def _study(build, root, check=lambda: None) -> dict:
     common = _git(build.parent, "rev-parse", "--path-format=absolute", "--git-common-dir")
     where = os.path.realpath(common.strip()) if common else os.path.realpath(source or str(build))
     out["project"] = "{}|{}".format(_key(where), name)
-    out["workshop"] = []
+    out["workshop"], out["library_bytes"] = [], 0
     packages = _cached(cache, "VCPKG_INSTALLED_DIR") or _cached(cache, "_VCPKG_INSTALLED_DIR")
     if packages:
         packages = Path(os.path.normpath(packages))
@@ -221,6 +235,8 @@ def _study(build, root, check=lambda: None) -> dict:
         for file, info in files:
             path, ext = os.path.join(folder, file), os.path.splitext(file)[1].lower()
             out["newest"] = max(out["newest"], info.st_mtime)
+            if out["packages"] and not vcpkgs and _inside(path, out["packages"]):
+                out["library_bytes"] += info.st_size
             if file.lower() == PIN:
                 out["pinned"] = True
             elif vcpkgs or made:
@@ -298,7 +314,8 @@ def _why_kept(build, cfg, protected, now, live) -> str:
 
 
 def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=None) -> dict:
-    """{"clean": [{path, bytes, files, newest: only vcpkg's workshop goes}], "kept": [{path, bytes, why}]}. `bytes`: what CMake and vcpkg make again.
+    """{"clean": [{path, bytes, files, newest: only vcpkg's workshop goes}], "libraries": [{path, bytes, folder}], "kept": [{path, bytes, why}]}.
+    `bytes`: what CMake and vcpkg make again. The libraries are candidates: their bytes are compared right before they go.
     PROTECTED(path) gives a reason to keep a build because of one of its folders or files, or "". CHECK() stops it by raising.
     PLACES: the builds, when they are known (among()); otherwise it searches for them, as apply() always does."""
     cfg, now = dict(DEFAULTS, **cfg), time.time() if now is None else now
@@ -322,10 +339,11 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
                         other.setdefault("user", build["path"])
                     if other.get("packages") and _names(text, other["packages"]):
                         other["files"] = [f for f in other["files"] if not _inside(f[0], other["packages"])]
+                        other["shared"] = True
         except OSError as error:                            # whom it uses is not known: then nobody loses anything
-            return {"clean": [], "kept": [{"path": str(b["path"]), "bytes": sum(f[1] for f in b["files"]),
+            return {"clean": [], "libraries": [], "kept": [{"path": str(b["path"]), "bytes": sum(f[1] for f in b["files"]),
                                            "why": "{} could not be read ({})".format(build["path"], error)} for b in builds]}
-    live, rank, out = _installed(cfg["installed"]), {}, {"clean": [], "kept": []}
+    live, rank, out = _installed(cfg["installed"]), {}, {"clean": [], "libraries": [], "kept": []}
     for build in sorted(builds, key=lambda b: -b["newest"]):
         whole = 0
         if "unread" in build:
@@ -345,8 +363,11 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
         row = {"path": str(build["path"]), "root": str(build.get("root", ""))}
         if why:
             out["kept"].append(dict(row, bytes=whole, why=why))
-        elif build["files"]:
+            continue
+        if build["files"]:
             out["clean"].append(dict(row, bytes=sum(f[1] for f in build["files"]), files=build["files"], newest=newest))
+        if build["library_bytes"] and not newest and "shared" not in build:
+            out["libraries"].append(dict(row, folder=str(build["packages"]), bytes=build["library_bytes"]))
     return out
 
 
@@ -408,4 +429,44 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
                 done["bytes"] += size
         finally:
             record(row, deleted)
+    return done
+
+
+def clear_libraries(doc, cfg, archives, records, protected=lambda path: "", now=None, stop=lambda: "", record=lambda row, bytes: None,
+                    check=lambda: None) -> dict:
+    """Delete the libraries DOC (a plan) names, one build at a time, if a fresh look at all builds still agrees and ARCHIVES, vcpkg's
+    store, holds every byte -> {builds, bytes, left: [(folder, why)]}. RECORDS: the folder that says what went and can bring it back;
+    what a run that was cut off left there is finished first."""
+    done, settings = {"builds": 0, "bytes": 0, "left": []}, dict(DEFAULTS, **cfg)
+    if settings["mode"] != "delete" or settings["libraries"] != "delete":
+        done["left"] = [(row["folder"], "deleting libraries is not switched on") for row in doc["libraries"]]
+        return done
+
+    def remove(path, row):
+        gone = housekeep_libraries.remove(path, stop)
+        done["bytes"] += gone["bytes"]
+        done["builds"] += bool(gone["files"])
+        done["left"] += gone["left"]
+        record(row, gone["bytes"])
+        return gone["stopped"]
+    ended = stop()
+    for path in [] if ended else housekeep_libraries.unfinished(records):
+        ended = ended or remove(path, {"path": str(path)})
+    still = {} if ended else {row["folder"]: row for row in plan(cfg, protected, now, check)["libraries"]}
+    live = {} if ended else _installed(settings["installed"])
+    for row in doc["libraries"]:
+        ended = ended or stop()
+        try:
+            if ended or row["folder"] not in still:
+                raise housekeep_libraries.Stays(ended or "it is in use again, or marked to be kept")
+            if archives is None:
+                raise housekeep_libraries.Stays("vcpkg has no store of packages on this PC")
+            proof = housekeep_libraries.prove(row["folder"], archives, check)
+            build = _study(Path(row["path"]), Path(still[row["folder"]]["root"]), check)            # comparing 3 GiB takes a while
+            why = stop() or _why_kept(build, settings, protected, time.time() if now is None else now, live)
+            if why:
+                raise housekeep_libraries.Stays(why)
+            ended = remove(housekeep_libraries.set_aside(proof, records), row)
+        except (housekeep_libraries.Stays, OSError) as error:
+            done["left"].append((row["folder"], str(error)))
     return done
