@@ -351,7 +351,10 @@ then keeps what is recycled only that long.
 Finished folders are zipped to `archive_root` (default `.claude/archive`, on the same drive: evidence and logs
 compress several times over). Anything protected in a finished folder (a Forever name, linked evidence, a nested
 `.housekeep-keep`) stays where it is; the zip holds a verified copy and the rest of the folder is retired. The list counts only what leaves the drive, and a folder of which
-nothing would leave is not zipped. Age never proves an archive obsolete. Point
+nothing would leave is not zipped. A backup folder is a Forever name, so its files stay too, unless you name the folder that holds
+old backups of mods in `archive_backups` (it has to be in `archive_roots` as well): once such a backup was not used for that many
+days, and its copy on another drive or a NAS was compared, the local copy goes. Every other rule still holds for it: saves, linked
+or tracked files, known-good baselines and pinned folders stay. Age never proves an archive obsolete. Point
 `archive_root` at another drive or a NAS share if you have one, and add `archive_roots` entries (`{"folder":
 days}`) for folders of your own whose subfolders should be archived after that many idle days. Restore a folder
 with `python tools/housekeep.py restore "<folder>/ARCHIVED.md"`; it refuses to overwrite anything.

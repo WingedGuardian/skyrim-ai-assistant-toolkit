@@ -137,6 +137,8 @@ DEFAULTS = {
     "archive_review_days": 30,       # read-only session review, including retention=0; 0 disables reminders
     "archive_review_seconds": 15,    # bounded archive inventory/content proof; incomplete means held
     "archive_roots": {},              # {folder: idle_days}: its child folders are archived once done
+    "archive_backups": [],            # those of archive_roots that hold old backups of mods, which may leave this drive as well
+    #                                   once archived on another one; everywhere else a backup folder stays (Forever)
     "archive_after_days": 14,         # agent_output task folders: done and idle this long
     "min_idle_days": 7,               # no WRITE for this long; sooner only via .housekeep-closed
     "read_veto_hours": 48,            # a READ this recent blocks archiving, a search through all folders aside (housekeep_reads.py)
@@ -209,6 +211,9 @@ def load_config(path: Path | None) -> dict:
     if any(a == b or _strictly_inside(a, b) or _strictly_inside(b, a)
            for i, a in enumerate(stage_roots) for b in stage_roots[i + 1:]):
         raise ValueError("staging_roots must not overlap")
+    if not isinstance(cfg["archive_backups"], list) or any(not isinstance(p, str) or not p for p in cfg["archive_backups"]) or \
+            not {_key(_abs(cfg, p)) for p in cfg["archive_backups"]} <= {_key(_abs(cfg, p)) for p in cfg["archive_roots"]}:
+        raise ValueError("archive_backups must be a list of folders that are in archive_roots too")
     cfg["archive_named"] = bool(cfg["archive_root"])
     if not cfg["archive_root"]:
         cfg["archive_root"] = str(cfg["root"] / ".claude" / "archive")
@@ -229,6 +234,14 @@ def settings_changed(cfg) -> str:
         return "" if load_config(path) == cfg else "the settings were changed while it ran"
     except (OSError, ValueError) as exc:
         return "the settings cannot be read ({})".format(exc)
+
+
+def on_another_drive(folder, place) -> bool:
+    """PLACE is on another drive than FOLDER. One that cannot be asked counts as the same: nothing may leave for it."""
+    try:
+        return os.stat(folder).st_dev != os.stat(place).st_dev
+    except OSError:
+        return False
 
 
 def _abs(cfg, p) -> Path:
@@ -535,8 +548,17 @@ class Guard:
         # finished task would otherwise read as linked evidence, forever, with nothing said.
         self.output_roots = {_key(_abs(cfg, r)) for r in cfg["agent_output"]}
         self.globs = [g.lower() for g in cfg["protected_globs"]]
+        self.leaving_backups = [_key(_abs(cfg, r)) for r in cfg["archive_backups"]
+                                if _archive_named(cfg) and on_another_drive(_abs(cfg, r), _abs(cfg, cfg["archive_root"]))]
 
-    def why_protected(self, path) -> str:
+    def _leaving_backup(self, path) -> bool:
+        """PATH is in one of the folders below a root of archive_backups, not loose in that root itself."""
+        parent = os.path.dirname(_key(path))
+        return any(parent.startswith(root + os.sep) for root in self.leaving_backups)
+
+    def why_protected(self, path, archived=False) -> str:
+        """Why PATH stays, or "". ARCHIVED: asked for the original of a verified archive, the one case in which a backup the
+        user named in archive_backups may go; every other rule holds for it too."""
         p = str(path)
         low = p.replace("\\", "/").lower()
         if low.endswith(SAVE_EXTS):
@@ -557,7 +579,9 @@ class Guard:
             return "known-good baseline"
         if named[-1] == "audit_log.txt":
             return "audit log"
-        if not rel.startswith(".."):
+        if archived and self._leaving_backup(p):
+            pass
+        elif not rel.startswith(".."):
             if any("backup" in part for part in rel_parts[:-1]):
                 return "backup folder"
         elif any("backup" in part for part in low.split("/")[:-1]):
@@ -1050,7 +1074,7 @@ def archive_keeps(task: Path, guard) -> list:
     keep = []
     for dp, ds, fs in os.walk(task):
         pinned = under_pin(Path(dp) / "x", task)
-        keep += [_key(os.path.join(dp, f)) for f in fs if pinned or guard.why_protected(os.path.join(dp, f))]
+        keep += [_key(os.path.join(dp, f)) for f in fs if pinned or guard.why_protected(os.path.join(dp, f), archived=True)]
     return keep
 
 
