@@ -290,12 +290,40 @@ told to the next session. `python tools/housekeep.py consent off` removes it at 
 Windows' Task Scheduler stays disabled. People who agreed before this existed are asked again first. On Linux,
 housekeep starts with sessions only.
 
+#### Old builds
+
 Old builds (`builds` in `.claude/housekeep.json`) lose what the compiler makes again once nothing was written to them for
-`idle_hours` (48). While the drive a build is on has no more free space than Windows' page file or hibernation file on it
-takes, that is `low_space_idle_hours` (6), until there is room again. Only writing counts, and every compile writes: a
-search or a backup that reads the files does not make a build look used. The hourly start looks at the known builds every
-time, once cleaning is approved; the daily run finds new ones. The `keep_newest` (2) builds of a project and
-marked ones stay.
+`idle_hours` (48). Only writing counts, and every compile writes: a search or a backup that reads the files does not make a
+build look used. The hourly start looks at the known builds every time, once cleaning is approved; the daily run finds new
+ones. The `keep_newest` (2) builds of a project stay ready to compile, and a build with `.housekeep-keep` in it or above it
+always stays. Programs, DLLs, symbols, libraries the build made itself, logs and sources are never part of this.
+
+This is an exception to "permanent deletion needs a producer's declaration" above, and it covers two kinds of files only:
+
+- **What the compiler works with:** objects and precompiled headers in the generator's own folders, and vcpkg's workshop. Where
+  Ninja keeps a log, only objects it made.
+- **The libraries vcpkg installed for an old build** (`"libraries": "delete"`; the default, `"report"`, only lists them). vcpkg
+  keeps a zip of every package in a store of its own. Every file is compared with it byte for byte, right before. One file that
+  is patched, added or missing, a link, a damaged zip or a folder another build names: everything stays. Otherwise a record
+  is written to `.claude/diag/housekeep/libraries/`, the folder is renamed, and then deleted. A folder a program has open
+  cannot be renamed and stays. The next build unpacks the libraries again; to have the very same folder back, whatever
+  the project needs by now: `python tools/housekeep.py restore <record>.json.gz`, or add a folder to put them there instead. That
+  needs vcpkg's store, so do not empty it while you may want an old build back.
+
+On Windows a file is opened, compared and then deleted as that opened file, so a compile that starts at the same moment
+cannot lose its new output. The first reason to stop, such as a game or a compiler, ends the whole run.
+
+#### How much stays free
+
+Housekeep aims to keep a tenth of each drive free, at most 200 GB, and always room for Windows' page or hibernation file and
+the largest build it has seen there. `free_goal_gib` sets your own number; `free_floor_gib` is the least either way. Below the goal
+old builds go after `low_space_idle_hours` (6), and if that is not enough the newest ones after `newest_idle_hours` (24), oldest
+first, until there is room again. The goal decides how soon such files go. It never adds a kind of file: when nothing is left
+that may go, you are told which folders take the space and why each one stays. People who agreed to housekeep before it had
+a goal are asked again; until then the older rule holds, six hours once no more is free than the page file takes.
+
+`python tools/housekeep.py drive` lists every folder of 1 GiB or more on the whole drive, what it is and when it was last
+written, for when the space is taken outside the folders housekeep knows. It only looks.
 
 When you start a Claude Code session, the session-start hook checks whether the daily run is due (at most once every
 `daily_every_hours`, 20; not while a process in `pause_while_running` runs, such as the game or SteamVR). If it is,
@@ -309,7 +337,7 @@ burst between checkpoints. Linux uses an address-space limit and cooperative CPU
 pacing. Other POSIX hosts use cooperative CPU and metadata pacing with an address-space limit.
 
 The daily planner has its own `daily_plan_minutes` limit (10). It checks for the game and SteamVR
-during inventory and hashing. When one starts, the planner closes what it has open, looks once a minute, and goes on two
+during inventory and hashing. A launch that waits in the shared queue counts like a running game. When one starts, the planner closes what it has open, looks once a minute, and goes on two
 minutes after the game is gone. That time does not count toward the limit. After two hours of waiting in one run, and at the limit, it
 stops: it keeps the previous complete plan and saves completed
 reference inventory and hash work for the next attempt. A run also stops when the settings or housekeep itself are changed
@@ -332,7 +360,8 @@ It **applies only when the housekeep code matches `approved_sha256`** in your co
 run after any toolkit update that changes housekeep, only plans: it writes `.claude/diag/housekeep/REVIEW-NEEDED.md`
 (what it would archive or remove, by folder and file type, and the code fingerprint), and the session says so. Read
 it; if it is right, put that fingerprint in `approved_sha256`. You approve each version once and are told about every
-run. `"daily_enabled": false` turns the daily run off; `python tools/housekeep.py announce` shows what the hook would
+run. The list of old builds comes first after an update, because it takes minutes and the whole plan can take hours: the same
+fingerprint in `approved_builds_sha256` lets the new version clean old builds, and nothing else. `"daily_enabled": false` turns the daily run off; `python tools/housekeep.py announce` shows what the hook would
 print right now.
 
 Windows receives each eligible item through its recycle-only operation. Housekeep verifies the returned
