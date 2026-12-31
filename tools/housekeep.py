@@ -589,8 +589,7 @@ class Guard:
         self.links = evidence_links(cfg)
         # A doc line naming the output root itself (`out/*.log`, `out/<task>/README.md`) protects no file under it: every
         # finished task would otherwise read as linked evidence, forever, with nothing said.
-        # The same goes for the folder of old backups ("the backups are under <folder>/").
-        self.output_roots = {_key(_abs(cfg, r)) for r in [*cfg["agent_output"], *cfg["archive_backups"]]}
+        self.output_roots = {_key(_abs(cfg, r)) for r in cfg["agent_output"]}
         self.globs = [g.lower() for g in cfg["protected_globs"]]
         self.leaving_backups = [_key(_abs(cfg, r)) for r in cfg["archive_backups"]
                                 if _archive_named(cfg) and on_another_drive(_abs(cfg, r), _abs(cfg, cfg["archive_root"]))]
@@ -647,21 +646,23 @@ class Guard:
             return whole
         if k in self.tracked:
             return "git-tracked"
-        if self._linked(k):
+        if self._linked(k, archived):
             return "linked evidence"
         if any(fnmatch.fnmatch(low, g) for g in self.globs):
             return "protected_globs"
         return ""
 
 
-    def _linked(self, key) -> bool:
+    def _linked(self, key, archived=False) -> bool:
         """A project doc links to KEY or to a folder above it (not to an output root itself). Asked upwards from the file: a
-        project's docs can hold ten thousand links, and a run asks about a hundred thousand files."""
+        project's docs can hold ten thousand links, and a run asks about a hundred thousand files. ARCHIVED: a line like "the old
+        backups are under <root>/" does not keep every backup in a root of archive_backups either."""
         if key in self.links:
             return True
         end = key.rfind(os.sep)
         while end != -1:
-            if key[:end] in self.links and key[:end] not in self.output_roots:
+            if key[:end] in self.links and key[:end] not in self.output_roots \
+                    and not (archived and key[:end] in self.leaving_backups):
                 return True
             end = key.rfind(os.sep, 0, end)
         return False

@@ -96,6 +96,18 @@ def test_a_note_that_names_the_backups_folder_keeps_none_and_one_that_names_a_ba
     assert (named / "old.dll").exists() and not (folder / "SKSE").exists() and (folder / "ARCHIVED.md").exists()
 
 
+def test_a_link_to_the_named_folder_still_counts_for_every_cleanup_but_the_archive(backups):
+    cfg, _, _ = backups
+    root = cfg["root"] / "old-mods"                              # no "backup" in its name, so no other rule keeps it
+    (root / "Mod-1").mkdir(parents=True)
+    (root / "Mod-1/a.dll").write_bytes(b"x")
+    (cfg["root"] / "CLAUDE.md").write_text("Old mods are under old-mods/. \n", encoding="utf-8")
+    cfg.update(archive_roots={"old-mods": 7}, archive_backups=["old-mods"], evidence_docs=["CLAUDE.md"])
+    guard = h.Guard(cfg)
+    assert guard.why_protected(root / "Mod-1/a.dll") == "linked evidence"
+    assert guard.why_protected(root / "Mod-1/a.dll", archived=True) == ""
+
+
 def test_a_save_in_a_backup_keeps_the_whole_folder(backups):
     cfg, folder, _ = backups
     (folder / "SKSE/Save1.ess").write_bytes(b"save")

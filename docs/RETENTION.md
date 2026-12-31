@@ -353,9 +353,10 @@ compress several times over). Anything protected in a finished folder (a Forever
 `.housekeep-keep`) stays where it is; the zip holds a verified copy and the rest of the folder is retired. The list counts only what leaves the drive, and a folder of which
 nothing would leave is not zipped. A backup folder is a Forever name, so its files stay too, unless you name the folder that holds
 old backups of mods in `archive_backups` (it has to be in `archive_roots` as well): once such a backup was not made, moved or changed for that many
-days and not read for `read_veto_hours`, and its copy on another drive or a NAS was compared, the local copy goes. Every other rule still holds for it: saves, linked
-or tracked files, known-good baselines and pinned folders stay, and so does a backup with an archive file (`.zip`, `.7z`, `.bak`) in
-it, because saves could be inside. Age never proves an archive obsolete. Point
+days and not read for `read_veto_hours`, and its copy on another drive or a NAS was compared, the local copy goes. Every other rule still holds for it: saves, tracked
+files, known-good baselines and pinned folders stay, and so do backups that a project doc names by their full path (a shortened
+path, or a line about the folder as a whole, does not keep them). A backup with an archive file (`.zip`, `.7z`, `.bak`) in it stays too,
+because saves could be inside. Age never proves an archive obsolete. Point
 `archive_root` at another drive or a NAS share if you have one, and add `archive_roots` entries (`{"folder":
 days}`) for folders of your own whose subfolders should be archived after that many idle days. Restore a folder
 with `python tools/housekeep.py restore "<folder>/ARCHIVED.md"`; it refuses to overwrite anything.
