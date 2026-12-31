@@ -81,7 +81,23 @@ def spoil_link(folder, store):
         here.symlink_to(there, target_is_directory=True)
 
 
+def spoil_attached(folder, store):
+    if os.name != "nt":
+        pytest.skip("only Windows attaches data to files")
+    with open(str(folder / ARCH / "include/zlib.h") + ":mine", "w") as out:
+        out.write("the only copy")
+
+
+def spoil_attached_to_a_folder(folder, store):
+    if os.name != "nt":
+        pytest.skip("only Windows attaches data to files")
+    with open(str(folder) + ":mine", "w") as out:
+        out.write("the only copy")
+
+
 SPOILED = {
+    "something attached to a file": spoil_attached,
+    "something attached to the folder": spoil_attached_to_a_folder,
     "a header somebody patched": lambda f, s: (f / ARCH / "include/zlib.h").write_bytes(b"// ZLIB"),
     "a library of somebody's own": lambda f, s: (f / ARCH / "lib/mine.lib").write_bytes(b"mine"),
     "a note among vcpkg's lists": lambda f, s: (f / "vcpkg/notes.txt").write_text("mine"),
@@ -141,6 +157,56 @@ def test_a_stop_before_the_first_deletion_puts_the_folder_back(libraries):
     done = hl.remove(record, stop=lambda: "a game is running")
     assert (done["files"], done["stopped"]) == (0, "a game is running")
     assert content(folder) == before and not list(records.glob("*"))
+
+
+def test_a_file_changed_after_the_new_name_stays_although_it_looks_the_same(libraries):
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store), records)
+    aside, = folder.parent.iterdir()
+    header = aside / ARCH / "include/zlib.h"
+    written = header.stat().st_mtime_ns
+    header.write_bytes(b"// ZLIB")
+    os.utime(header, ns=(written, written))
+    done = hl.remove(record)
+    assert header.read_bytes() == b"// ZLIB" and [path for path, _ in done["left"]] == [str(header)]
+
+
+def test_libraries_get_their_name_back_when_the_store_lost_one_meanwhile(libraries):
+    folder, store, records = libraries
+    before = content(folder)
+    record = hl.set_aside(hl.prove(folder, store), records)
+    next(store.rglob("*.zip")).unlink()
+    done = hl.remove(record)
+    assert "store" in done["stopped"] and content(folder) == before
+
+
+def test_a_later_run_deletes_nothing_the_store_no_longer_holds(libraries):
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store), records)
+    reasons = iter(["", "", "a game is running"])
+    hl.remove(record, stop=lambda: next(reasons), every=1)
+    aside, = folder.parent.iterdir()
+    left = content(aside / ARCH)
+    for archive in store.rglob("*.zip"):
+        with zipfile.ZipFile(archive, "w") as out:
+            out.writestr("lib/other.lib", b"another package under the same name")
+    done = hl.remove(record)
+    assert content(aside / ARCH) == left and len(left) == 4 and done["stopped"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows keeps an open file from being deleted")
+def test_nobody_can_empty_the_store_during_the_deletion(libraries):
+    folder, store, records = libraries
+    record, tried = hl.set_aside(hl.prove(folder, store), records), []
+
+    def stop():
+        try:
+            next(store.rglob("*.zip")).unlink()
+        except OSError as error:
+            tried.append(error)
+        return ""
+    done = hl.remove(record, stop=stop, every=1)
+    assert tried and not done["left"] and len(list(store.rglob("*.zip"))) == len(PACKAGES)
 
 
 def test_a_run_that_was_cut_off_halfway_is_finished_by_the_next(libraries):

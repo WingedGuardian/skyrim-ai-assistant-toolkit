@@ -10,7 +10,7 @@ THE ORDER, so that a build is never left with half its libraries:
 2. set_aside(): a record is written elsewhere (the lists, and the digest and store file of everything), then the folder gets
    another name. Windows refuses that while a program has something in it open. vcpkg sees that nothing is installed and unpacks it anew
    when the build is wanted again. It would not if its lists were still there.
-3. remove(): the renamed folder is deleted, each file only if it is still the one that was compared. unfinished() names what a run
+3. remove(): the renamed folder is deleted, each file only if it still has the content that was compared and the store still holds it. unfinished() names what a run
    that was cut off left behind.
 restore() makes the very same folder again from the record and the store, also when the project needs other libraries by now.
 """
@@ -27,6 +27,7 @@ import time
 import uuid
 import zipfile
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
 
 import housekeep_delete
@@ -38,7 +39,7 @@ IN_THE_ZIP_ONLY = {"build_info", "control"}                 # vcpkg reads these 
 LISTS = re.compile(r"vcpkg/(status(-old)?|manifest-info\.json|compiler-file-hash-cache\.json|vcpkg-lock\.json|vcpkg-running\.lock|"
                    r"updates/\d+|info/[^/]+\.list)", re.I)
 BLOCK = 1 << 20
-BAD_ZIP = (OSError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError)
+BAD_ZIP = (OSError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, KeyError)
 
 
 class Stays(Exception):
@@ -59,11 +60,12 @@ def store() -> Path | None:
 
 
 def _walk(folder, check):
-    """{path within FOLDER: (path, stat)} of every file. A link anywhere: Stays."""
+    """{path within FOLDER: (path, stat)} of every file. A link, or something attached to a file or folder, anywhere: Stays."""
     found, waiting = {}, [(str(folder), "")]
     while waiting:
         here, rel = waiting.pop()
         check()
+        _nothing_attached(here)
         with os.scandir(here) as listing:
             for entry in listing:
                 info = entry.stat(follow_symlinks=False)
@@ -72,8 +74,14 @@ def _walk(folder, check):
                 if stat.S_ISDIR(info.st_mode):
                     waiting.append((entry.path, rel + entry.name + "/"))
                 else:
+                    _nothing_attached(entry.path)
                     found[rel + entry.name] = (entry.path, info)
     return found
+
+
+def _nothing_attached(path):
+    if housekeep_delete.attached(path):
+        raise Stays("something is attached to {}, and no comparison of contents shows it".format(path))
 
 
 def _installed(folder, files):
@@ -206,38 +214,76 @@ def set_aside(proof, records) -> Path:
     return path
 
 
+@contextmanager
+def _held_open(zips):
+    """{fingerprint: its zip}, all of them open, so that nobody empties the store meanwhile. Raises one of BAD_ZIP."""
+    streams = {}
+    try:
+        for abi, path in zips.items():
+            streams[abi] = open(path, "rb")
+        yield {abi: zipfile.ZipFile(stream) for abi, stream in streams.items()}
+    finally:
+        for stream in streams.values():
+            stream.close()
+
+
+def _give_back(record, path, aside) -> None:
+    """Nothing was deleted yet: the folder gets its name back, unless there is a new one by now."""
+    if set(_walk(aside, lambda: None)) == set(_planned(record)) and not Path(record["folder"]).exists():
+        os.rename(aside, record["folder"])
+        path.unlink()
+
+
 def remove(path, stop=lambda: "", every=200) -> dict:
-    """Delete what the record at PATH set aside -> {files, bytes, left: [(path, why)], stopped}. STOP() is asked first and every EVERY
-    files; a reason before the first deletion gives the folder its name back."""
+    """Delete what the record at PATH set aside -> {files, bytes, left: [(path, why)], stopped}. Every file is compared once more, with
+    the record and with the store as they are at that moment. STOP() is asked first and every EVERY files; a reason before the first
+    deletion gives the folder its name back."""
     path = Path(path)
     record = _read(path)
     aside, done = Path(record["aside"]), {"files": 0, "bytes": 0, "left": [], "stopped": ""}
     if not aside.is_dir():
         return done
-    planned = _planned(record)
-    for number, (name, (file, _)) in enumerate(sorted(_walk(aside, lambda: None).items())):
-        if number % every == 0:
-            done["stopped"] = stop()
-            if done["stopped"]:
-                if not done["files"] and len(planned) == number + len(_walk(aside, lambda: None)) and not Path(record["folder"]).exists():
-                    os.rename(aside, record["folder"])
-                    path.unlink()
-                return done
-        try:
-            if name not in planned:
-                raise OSError("nobody compared it")
-            housekeep_delete.delete(file, *planned[name])
-        except OSError as error:
-            done["left"].append((file, str(error)))
-            continue
-        done["files"] += 1
-        done["bytes"] += planned[name][0]
+    lists = {name: hashlib.sha256(base64.b64decode(row[2])).hexdigest() for name, row in record["lists"].items()}
+    try:
+        with _held_open(record["zips"]) as bundles:
+            for number, (name, (file, _)) in enumerate(sorted(_walk(aside, lambda: None).items())):
+                done["stopped"] = stop() if number % every == 0 else ""
+                if done["stopped"]:
+                    break
+                size, written, digest = [*record["lists"][name][:2], lists[name]] if name in lists else record["files"].get(name, [0, 0, ""])[:3]
+                if not digest:
+                    done["left"].append((file, "nobody compared it"))
+                    continue
+                if name not in lists and _content(bundles, record["files"][name]) != digest:
+                    raise OSError("{} is another one by now".format(name))
+                try:
+                    housekeep_delete.delete(file, size, written, digest=digest)
+                except OSError as error:
+                    done["left"].append((file, str(error)))
+                    continue
+                done["files"] += 1
+                done["bytes"] += size
+    except (Stays, *BAD_ZIP) as error:
+        done["stopped"] = "vcpkg's store does not hold all of it any more, or the folder was changed ({})".format(error)
+    if done["stopped"]:
+        if not done["files"]:
+            _give_back(record, path, aside)
+        return done
     for here, _, _ in os.walk(aside, topdown=False):
         try:
             os.rmdir(here)                                  # only an empty one goes
         except OSError:
             pass
     return done
+
+
+def _content(bundles, row) -> str:
+    """The digest of what the store holds for ROW of a record."""
+    found = hashlib.sha256()
+    with bundles[row[3]].open(row[4]) as stream:
+        for block in iter(lambda: stream.read(BLOCK), b""):
+            found.update(block)
+    return found.hexdigest()
 
 
 def unfinished(records) -> list:

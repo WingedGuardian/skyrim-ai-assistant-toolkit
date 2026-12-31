@@ -1,4 +1,5 @@
 """Deleting exactly the file that was looked at: whatever else gets its name in the meantime stays."""
+import hashlib
 import os
 import stat
 import subprocess
@@ -41,6 +42,34 @@ def test_a_file_that_changed_since_the_look_stays(folder, change):
     with pytest.raises(OSError, match="not what was planned"):
         hd.delete(path, size, written)
     assert Path(path).exists()
+
+
+def test_a_file_with_other_content_stays_although_size_and_time_are_the_same(folder):
+    path, size, written = made(folder / "a.h", "// good")
+    digest = hashlib.sha256(b"// good").hexdigest()
+    Path(path).write_text("// hot!")
+    os.utime(path, ns=(written, written))
+    with pytest.raises(OSError, match="not what was planned"):
+        hd.delete(path, size, written, digest=digest)
+    Path(path).write_text("// good")
+    os.utime(path, ns=(written, written))
+    hd.delete(path, size, written, digest=digest)
+    assert not Path(path).exists()
+
+
+@windows
+def test_a_file_with_something_attached_to_it_stays(folder):
+    path, size, written = made(folder / "a.h")
+    with open(path + ":notes", "w") as out:
+        out.write("the only copy")
+    os.utime(path, ns=(written, written))
+    with pytest.raises(OSError, match="attached"):
+        hd.delete(path, size, written)
+    assert open(path + ":notes").read() == "the only copy"
+    assert hd.attached(path) and not hd.attached(folder)
+    with open(str(folder) + ":notes", "w") as out:
+        out.write("on a folder")
+    assert hd.attached(folder)
 
 
 def test_a_reason_that_comes_up_last_keeps_the_file(folder):
