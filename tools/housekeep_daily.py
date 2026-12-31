@@ -134,7 +134,36 @@ def _running_elsewhere(names, proc=Path("/proc")) -> list:
     return [name for name in names if name.lower() in running]
 
 
+#: A compiler that runs may be writing or reading any build folder.
+COMPILERS = ["cl.exe", "clang-cl.exe", "link.exe", "lld-link.exe", "ninja.exe", "MSBuild.exe", "cmake.exe", "vcpkg.exe"]
+QUEUED_LAUNCH = "a queued game launch"
+
+
+def launch_coming() -> bool:
+    """A game launch waits in the shared queue, or a live test has its turn. A game reads thousands of files while it starts, and
+    one start took eight minutes instead of half a minute for that right after a search through all work folders (2026-12-31).
+    What cannot be read is no launch: the look at the running games is still there."""
+    try:
+        spec = importlib.util.spec_from_file_location("housekeep_shared_claims", Path(__file__).with_name("shared_claims.py"))
+        claims = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(claims)
+        if claims.queue_status():
+            return True
+        ledger = claims.Ledger(claims._queue_ledger())
+        slot = "active_live_test_owner"
+        holder = ledger.value.get(slot) and ledger.details(slot) or {}
+        return bool(holder.get("pid")) and claims.process_alive(holder["pid"], holder.get("pid_start", ""))
+    except Exception:                                       # noqa: BLE001 - another tool's file: nothing in it may stop housekeep
+        return False
+
+
 def running_games(names, *, strict=False):
+    """Those of NAMES that run now, and QUEUED_LAUNCH when a game is about to start."""
+    found = _running(names, strict=strict)
+    return found or ([QUEUED_LAUNCH] if set(names) - set(COMPILERS) and launch_coming() else [])
+
+
+def _running(names, *, strict=False):
     if not names:
         return []
     if sys.platform != "win32":
@@ -729,10 +758,6 @@ def build_settings(cfg) -> dict:
     out["installed"] = [str(housekeep._abs(cfg, p)) for p in out["installed"]] or \
         [str(housekeep._abs(cfg, p) / "SKSE" / "Plugins") for p in cfg["live_roots"]]
     return out
-
-
-#: A compiler that runs may be writing or reading any build folder.
-COMPILERS = ["cl.exe", "clang-cl.exe", "link.exe", "lld-link.exe", "ninja.exe", "MSBuild.exe", "cmake.exe", "vcpkg.exe"]
 
 
 def build_mode(cfg) -> str:
