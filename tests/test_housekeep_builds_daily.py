@@ -612,3 +612,44 @@ def test_a_misspelled_setting_for_libraries_is_refused(install):
     cfg["builds"] = dict(cfg["builds"], libraries="yes")
     with pytest.raises(ValueError, match="libraries"):
         hd.clean_builds(cfg)
+
+
+def new_version(cfg):
+    """Installed a moment ago: the user approved the one before, and the list is that one's too."""
+    record = hd.f(cfg, "BUILDS").with_suffix(".json")
+    record.write_text(json.dumps(dict(json.loads(record.read_text(encoding="utf-8")), by="0" * 64)))
+    return dict(cfg, approved_sha256="0" * 64)
+
+
+def test_a_new_version_lists_old_builds_first_and_says_how_to_approve_just_them(install):
+    cfg, old = install
+    cfg = new_version(cfg)
+    assert hd.builds_unlisted(cfg) and not hd.builds_due(cfg)
+    note = hd.clean_builds(cfg)
+    assert old.exists() and hd.code_sha256() in note and "approved_builds_sha256" in note
+    assert hd.code_sha256() in hd.f(cfg, "BUILDS").read_text(encoding="utf-8")
+    assert not hd.builds_unlisted(cfg), "once is enough"
+
+
+def test_old_builds_go_when_only_they_were_approved_and_nothing_else_does(install):
+    cfg, old = install
+    cfg = new_version(cfg)
+    hd.clean_builds(cfg)
+    cfg["approved_builds_sha256"] = hd.code_sha256()
+    assert not hd.approved(cfg)
+    assert "deleted" in hd.clean_builds(cfg) and not old.exists()
+
+
+@pytest.mark.parametrize("other", ["", "0" * 64])
+def test_an_approval_of_builds_for_another_version_counts_for_nothing(install, other):
+    cfg, old = install
+    cfg = dict(new_version(cfg), approved_builds_sha256=other)
+    for _ in range(2):
+        hd.clean_builds(cfg)
+    assert old.exists()
+
+
+def test_a_version_without_a_look_at_the_folders_does_not_hold_up_its_plan(install, monkeypatch):
+    cfg, _ = install
+    monkeypatch.setattr(hd.housekeep_space, "last_look", lambda folder: None)
+    assert not hd.builds_unlisted(new_version(cfg))

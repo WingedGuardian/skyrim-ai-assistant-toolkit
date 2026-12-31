@@ -231,6 +231,24 @@ def test_what_was_done_without_a_session_is_all_told_to_the_next_one_and_only_on
     assert "run 1" not in told and "run 3" in told
 
 
+@pytest.mark.parametrize("listed, plans", [(True, 0), (False, 1)])
+def test_a_new_version_lists_old_builds_before_its_plan_and_a_list_that_fails_holds_nothing_up(install, monkeypatch, listed, plans):
+    session_wrote(install.cfg["root"], time.time())
+    open_question = [True]
+
+    def clean_builds(cfg):
+        if not listed:
+            raise OSError("unreadable")
+        open_question[0] = False
+        return "2 build(s) would free 30.0 GiB"
+    monkeypatch.setattr(hd, "builds_unlisted", lambda cfg: open_question[0])
+    monkeypatch.setattr(hd, "clean_builds", clean_builds)
+    install.cfg["approved_sha256"] = ""
+    h.session(install.cfg, install.note, hourly=True)
+    assert install.ran.count("run") == plans
+    assert ("would free 30.0" in install.note.read_text(encoding="utf-8")) == listed
+
+
 def test_a_long_absence_does_not_flood_the_next_session(install):
     session_wrote(install.cfg["root"], time.time())
     for n in range(40):

@@ -127,6 +127,9 @@ DEFAULTS = {
     # when the code still matches; otherwise it dry-runs and writes REVIEW-NEEDED.md (2026-10-28: a new rule acted
     # on its first run, unreviewed, and took a library a live build needed).
     "approved_sha256": "",
+    # The same fingerprint, for old builds only. Their list takes minutes and the whole plan hours, and on a busy day new builds
+    # take 70 GB: so the user can let a new version clean builds while its plan is still being made.
+    "approved_builds_sha256": "",
     # ---- archive: a DONE task folder is zipped to archive_root, verified there, then its payload recycled.
     # No extra storage is assumed: the default destination is a LOCAL folder on the same drive (text evidence
     # compresses ~5-10x), and archive review never treats age as obsolescence. A NAS is optional.
@@ -3117,7 +3120,7 @@ def _builds_alone(cfg, state: Path, daily) -> None:
     except Exception as e:
         daily.failed(cfg, "build cleanup", e)               # the daily run tells the user when it goes on failing
         return
-    if note.startswith("deleted "):
+    if note.startswith("deleted ") or note and not daily.builds_approved(cfg):
         _add_to_note(state, note)
 
 
@@ -3170,6 +3173,10 @@ def session(cfg, state: Path, *, hourly=False) -> int:
         return game() or ("" if consent.may(cfg["root"], "temp") else "the user switched it off")
     if game():
         return 0
+    if hourly and daily.builds_unlisted(cfg):             # a new version: this list first, the plan with the next start
+        _builds_alone(cfg, state, daily)
+        if not daily.builds_unlisted(cfg):                # a list that cannot be made holds nothing else up
+            return 0
     if not sweep_due and not daily_due:
         if hourly and daily.builds_due(cfg):
             _builds_alone(cfg, state, daily)

@@ -510,6 +510,11 @@ def approved(cfg) -> bool:
     return bool(cfg["approved_sha256"]) and cfg["approved_sha256"] == code_sha256()
 
 
+def builds_approved(cfg) -> bool:
+    """May this version clean old builds: approved as a whole, or for them alone."""
+    return approved(cfg) or bool(cfg.get("approved_builds_sha256")) and cfg["approved_builds_sha256"] == code_sha256()
+
+
 def due(cfg, now=None) -> str:
     """'' when a run should start now; otherwise why not. Cheap: no planning, no hashing of agent output."""
     now = time.time() if now is None else now
@@ -806,7 +811,7 @@ def idle_hours_by_drive(settings, short):
 def builds_due(cfg) -> bool:
     """Whether an hourly start should look at old builds on its own: a day's builds can fill a drive, and the daily run is up to
     20 hours away. Only where it may delete; the list itself is a matter of the daily run. The list's age is the clock."""
-    if not cfg["daily_enabled"] or build_mode(cfg) != "delete" or not approved(cfg):
+    if not cfg["daily_enabled"] or build_mode(cfg) != "delete" or not builds_approved(cfg):
         return False
     now, record = time.time(), f(cfg, "BUILDS").with_suffix(".json")
     try:
@@ -820,6 +825,17 @@ def builds_due(cfg) -> bool:
         if os.path.isdir(root) and (_number(since.get(root)) is None or now - since[root] < cfg["daily_every_hours"] * 3600):
             return False
     return not running_games(COMPILERS)
+
+
+def builds_unlisted(cfg) -> bool:
+    """A version nobody approved yet has made no list of old builds, and could: the folders have been looked at."""
+    if not cfg["daily_enabled"] or build_mode(cfg) != "delete" or builds_approved(cfg) or \
+            not cfg["builds"].get("roots") or housekeep_space.last_look(_diag(cfg)) is None:
+        return False
+    try:
+        return json.loads(f(cfg, "BUILDS").with_suffix(".json").read_text(encoding="utf-8"))["by"] != code_sha256()
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
 
 
 def clean_builds(cfg, dry=False) -> str:
@@ -900,7 +916,9 @@ def clean_builds(cfg, dry=False) -> str:
         shown, since = last.get("listed", []), dict(last.get("since", {}))
     except (OSError, ValueError, AttributeError, TypeError):
         shown, since = [], {}
-    allowed = settings["mode"] == "delete" and approved(cfg)
+    allowed = settings["mode"] == "delete" and builds_approved(cfg)
+    ask = "" if allowed or settings["mode"] != "delete" else " To let this version clean old builds, put {} into approved_builds_sha256 in " \
+        ".claude/housekeep.json; the rest of housekeep keeps waiting for approved_sha256.".format(code_sha256())
     # A folder named since then, or new code, is listed first. One that is not there now holds no build and nothing up.
     there = [root for root in settings["roots"] if os.path.isdir(root)]
     act, unseen = allowed and not dry and set(there) <= set(shown), [root for root in there if root not in listed]
@@ -919,11 +937,11 @@ def clean_builds(cfg, dry=False) -> str:
     lines += ["- {}  {}".format(size([row]), row["folder"]) for row in sorted(doc["libraries"], key=lambda r: -r["bytes"])]
     lines += ["", "## Kept whole ({})".format(size(doc["kept"])), ""]
     lines += ["- {}  {}: {}".format(size([row]), row["path"], row["why"]) for row in sorted(doc["kept"], key=lambda r: -r["bytes"])]
-    lines += ["", "What was deleted, file by file: {}".format(f(cfg, "LOG").name) if act else "Nothing was deleted."]
+    lines += ["", "What was deleted, file by file: {}".format(f(cfg, "LOG").name) if act else "Nothing was deleted." + ask]
     atomic_text(f(cfg, "BUILDS"), "\n".join(lines) + "\n")
     # Since when the hourly looks may go by the list: a folder named later gets a day in which somebody can object to it. One
     # that was listed before this code was approved needs none (0): the approval came after the list.
-    facts = {"listed": listed, "by": code_sha256(), "since": {root: since.get(root, now if approved(cfg) else 0) for root in listed}}
+    facts = {"listed": listed, "by": code_sha256(), "since": {root: since.get(root, now if builds_approved(cfg) else 0) for root in listed}}
     if not dry:
         atomic_text(record_file, json.dumps(dict(doc, **facts)))     # and what a killed run had in hand
     libraries = doc["libraries"] and settings["libraries"] == "delete"
@@ -936,7 +954,7 @@ def clean_builds(cfg, dry=False) -> str:
             len({row["path"] for row in would}), size(would), f(cfg, "BUILDS"),
             ' (only listed, because builds.mode is "report" in .claude/housekeep.json)' if asked_for else
             " (nothing is deleted until the look at the work folders has covered {})".format(", ".join(unseen)) if allowed and unseen else
-            " (this list is new: the next run deletes them)" if allowed and not dry else "")
+            " (this list is new: the next run deletes them)" if allowed and not dry else "") + ("" if asked_for else ask)
     done = housekeep_builds.apply(doc, settings, protected, now, stop=busy, record=record, check=check, gives_way=DailyDeferred)
     if not (limit.get("gave way") or done.get("gave way")):
         def noted(row, freed):
