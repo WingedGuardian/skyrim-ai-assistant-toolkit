@@ -247,15 +247,11 @@ def on_another_drive(folder, place) -> bool:
         return False
 
 
-def _made(info) -> float:
-    """When a file got its place in its folder. Windows and macOS keep that time; elsewhere it is the last change of any kind."""
-    return getattr(info, "st_birthtime", info.st_ctime)
-
-
-def _changed(folder) -> float:
-    """When anything about FOLDER itself last changed, a move or a new name included. Only Windows has to be asked separately."""
+def _changed(path) -> float:
+    """When anything about PATH itself last changed: made, written, moved or renamed, whatever its other dates say. Reading does
+    not count. Only Windows has to be asked separately."""
     if os.name != "nt":
-        return os.stat(folder).st_ctime
+        return os.lstat(path).st_ctime
     import ctypes
     from ctypes import wintypes
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -264,8 +260,8 @@ def _changed(folder) -> float:
     k32.CreateFileW.restype = wintypes.HANDLE
     k32.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
     k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    # Attributes only, shared with everybody, and a folder has to be opened with FILE_FLAG_BACKUP_SEMANTICS.
-    handle = k32.CreateFileW(str(folder), 0x80, 7, None, 3, 0x02000000, None)
+    # Attributes only, shared with everybody. FILE_FLAG_BACKUP_SEMANTICS opens folders too, OPEN_REPARSE_POINT a link itself.
+    handle = k32.CreateFileW(str(path), 0x80, 7, None, 3, 0x02200000, None)
     if handle in (None, wintypes.HANDLE(-1).value):
         raise ctypes.WinError(ctypes.get_last_error())
     try:
@@ -280,10 +276,10 @@ def _changed(folder) -> float:
 def put_here(folder: Path) -> float:
     """When the newest part of FOLDER came to its place. A copy keeps the times of the file it was made from, so by those a
     backup of yesterday can look years old."""
-    newest = max(_changed(folder), _made(os.stat(folder)))
+    newest = _changed(folder)
     for dp, dirs, files in os.walk(folder, onerror=_raise):
         planning_rest()
-        newest = max([newest, *(_made(os.lstat(os.path.join(dp, name))) for name in dirs + files)])
+        newest = max([newest, *(_changed(os.path.join(dp, name)) for name in dirs + files)])
     return newest
 
 
@@ -2376,6 +2372,8 @@ def check(action, cfg, guard: Guard, now: float, memo: _Memo | None = None) -> s
             return "no longer done ({})".format(why)
         if not cfg["archive_enabled"]:
             return "archiving is off"
+        if archive_worth(cfg, p, action["fingerprint"][1], guard) < action["bytes"]:
+            return "less of it would leave this drive than planned"
         return ""
     if action["class"] == "expire":
         root = Path(cfg['archive_root'] or Path(cfg['root'])/'.claude/archive')

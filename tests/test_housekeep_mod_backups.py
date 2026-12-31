@@ -1,6 +1,7 @@
 """Old backups of mods leave the drive only where the user named their folder, and only for an archive on another drive."""
 import json
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -8,6 +9,8 @@ import pytest
 
 from test_housekeep_retire import DAY, forbidden, install, run  # noqa: F401  (install is a fixture)
 from test_housekeep_rules import h
+
+REAL_PUT_HERE = h.put_here
 
 
 @pytest.fixture
@@ -137,29 +140,41 @@ def test_a_backup_made_this_week_stays_however_old_its_files_look(backups, monke
     assert (folder / "SKSE/devbench.dll").exists() and not (folder / "ARCHIVED.md").exists()
 
 
-@pytest.mark.parametrize("by", ["its files", "the folder itself"])
-def test_when_a_folder_was_put_here_is_read_from_the_drive(tmp_path, monkeypatch, by):
-    before = time.time() - 5
-    folder = tmp_path / "copy"
+def test_a_fresh_copy_with_old_file_dates_stays_by_the_times_of_the_drive(backups, monkeypatch):
+    cfg, folder, _ = backups
+    monkeypatch.setattr(h, "put_here", REAL_PUT_HERE)
+    run(cfg)
+    assert (folder / "SKSE/devbench.dll").exists() and not (folder / "ARCHIVED.md").exists()
+
+
+@pytest.mark.parametrize("how", ["an old file copied over one in it", "an old file moved into a subfolder", "the folder moved"])
+def test_a_backup_counts_from_the_last_time_something_was_put_there(tmp_path, how):
+    folder, old = tmp_path / "backup", tmp_path / "old.dll"
     (folder / "deep").mkdir(parents=True)
     (folder / "deep/a.dll").write_bytes(b"x")
-    for path in (folder / "deep/a.dll", folder / "deep", folder):
+    old.write_bytes(b"y")
+    for path in (old, folder / "deep/a.dll", folder / "deep", folder):
         os.utime(path, (time.time() - 900 * DAY,) * 2)
-    monkeypatch.setattr(h, "_changed" if by == "its files" else "_made", lambda *_: 0)
-    assert before < h.put_here(folder) < time.time() + 5
-
-
-@pytest.mark.skipif(os.name != "nt", reason="elsewhere every time of a file is its change time")
-def test_moving_an_old_backup_in_counts_from_the_move(tmp_path, monkeypatch):
-    folder = tmp_path / "old"
-    folder.mkdir()
-    (folder / "a.dll").write_bytes(b"x")
-    long_ago = time.time() - 900 * DAY
-    monkeypatch.setattr(h, "_made", lambda info: long_ago)
     first = h.put_here(folder)
+    assert abs(time.time() - first) < 5, "the dates of the files say 900 days"
     time.sleep(0.05)
-    folder.rename(tmp_path / "new")
-    assert h.put_here(tmp_path / "new") > first
+    if how == "an old file copied over one in it":
+        shutil.copy2(old, folder / "deep/a.dll")
+    elif how == "an old file moved into a subfolder":
+        old.rename(folder / "deep/b.dll")
+    else:
+        folder = folder.rename(tmp_path / "moved")
+    assert h.put_here(folder) > first
+
+
+def test_nothing_is_zipped_when_the_archive_drive_did_not_answer_at_the_start(backups, monkeypatch):
+    """Its backups then count as staying: a zip and a receipt would be made, nothing would leave, and it would never be tried again."""
+    cfg, folder, _ = backups
+    plan = h.plan(cfg, only={"archive"})
+    assert "DevBench-1.39" in [Path(a["path"]).name for a in plan["actions"]]
+    monkeypatch.setattr(h, "on_another_drive", lambda a, b: False)
+    done = h.apply(plan, cfg, only={"archive"}, summary=True, recycler=forbidden)
+    assert done["failed"] == 1 and (folder / "SKSE/devbench.dll").exists() and not (folder / "ARCHIVED.md").exists()
 
 
 @pytest.mark.parametrize("name", ["saves.zip", "Saves.7Z", "old.bak", "x.tar.gz", "all.rar"])
