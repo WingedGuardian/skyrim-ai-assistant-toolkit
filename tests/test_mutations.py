@@ -2463,6 +2463,8 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
            "return False", "tests/test_housekeep_queued_launch.py::test_a_live_test_that_has_its_turn_counts_while_it_runs"),
           ("dead-test-holds-housekeep-up", "tools/housekeep_daily.py", "return bool(holder.get(\"pid\")) and claims.process_alive(holder[\"pid\"], holder.get(\"pid_start\", \"\"))",
            "return bool(holder.get(\"pid\"))", "tests/test_housekeep_queued_launch.py::test_one_whose_program_is_gone_does_not"),
+          ("late-plan-thrown-away", "tools/housekeep_daily.py", "                    control.complete()\n",
+           "", "tests/test_housekeep_daily_resume.py::test_a_plan_that_got_done_is_kept_although_its_time_was_up_by_then"),
           ("archive-ignores-rb-jobs", "tools/housekeep.py", '        return "a running rb job works here"',
            "        pass", "tests/test_housekeep_archive.py::DoneTest::test_rb_cwd_blocks"),
           ("archive-ignores-keep-pin", "tools/housekeep.py", '        return "pinned (.housekeep-keep)"',

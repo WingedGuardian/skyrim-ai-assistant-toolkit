@@ -483,6 +483,35 @@ def test_a_plan_cut_off_by_the_time_limit_gets_double_the_time_next_run(daily, m
     assert "today's run planned" in hd.run(cfg)
 
 
+def test_a_plan_that_got_done_is_kept_although_its_time_was_up_by_then(daily, monkeypatch):
+    """Everything was read, 80 minutes were over, and all of it was thrown away (2026-12-31)."""
+    cfg, clock = daily
+
+    def plan(cfg):
+        clock.tick += 15 * 60
+        return {"rows": {}, "actions": [], "coverage": {}}
+    monkeypatch.setattr(h, "plan", plan)
+    monkeypatch.setattr(h, "print_coverage", lambda doc: None)
+    assert "today's run planned" in hd.run(cfg)
+    assert json.loads(hd.f(cfg, "PLAN").read_text())["actions"] == []
+
+
+@pytest.mark.parametrize("why", ["game", "off"])
+def test_a_plan_that_got_done_late_still_gives_way(daily, monkeypatch, why):
+    cfg, clock = daily
+
+    def plan(cfg):
+        clock.tick += 15 * 60
+        if why == "game":
+            monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: ["SkyrimVR.exe"])
+        else:
+            monkeypatch.setattr(h.consent, "may_look", lambda root: False)
+        return {"rows": {}, "actions": [], "coverage": {}}
+    monkeypatch.setattr(h, "plan", plan)
+    monkeypatch.setattr(h, "print_coverage", lambda doc: None)
+    assert "deferred" in hd.run(cfg) and not hd.f(cfg, "PLAN").exists()
+
+
 def test_the_planning_budget_doubles_only_up_to_its_cap(daily, monkeypatch):
     cfg, clock = daily
     monkeypatch.setattr(h, "plan", _plan_taking(clock, 1000))

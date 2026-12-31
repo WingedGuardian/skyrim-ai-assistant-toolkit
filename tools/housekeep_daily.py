@@ -79,6 +79,7 @@ RETRY_AFTER_DEFERRAL_HOURS = 0.25       # then the next hourly start does it; a 
 WAIT_FOR_GAMES_S = 2 * 3600     # for all games of one run together: Windows ends the hourly task after 6 h (housekeep_task.py)
 LOOK_FOR_GAMES_EVERY_S = 60     # while waiting; each look starts a (hidden) program beside the game
 QUIET_AFTER_GAMES_S = 120       # a test closes one game and starts the next within a minute
+PUBLISH_WITHIN_S = 600          # for writing a complete plan down, however long reading took
 INCOMPLETE = "housekeep plan incomplete"
 
 
@@ -284,6 +285,11 @@ class PlanningControl:
             return why or ("" if code_sha256() == self.code else "housekeep was updated while it ran")
         except OSError as exc:                              # an update that is being copied right now
             return "housekeep's own files cannot be read ({})".format(exc)
+
+    def complete(self):
+        """Everything is read. The time limit is for reading: from here on only a game, "off", or a change of the settings or the
+        code stops the run. A complete plan was thrown away for being two seconds late (2026-12-31)."""
+        self.deadline = max(self.deadline, time.monotonic() + PUBLISH_WITHIN_S)
 
     def remaining(self):
         remaining = self.deadline - time.monotonic()
@@ -645,6 +651,7 @@ def run(cfg, dry=False, now=None) -> str:
                             raise
                         # listed before a game and gone after it: the next run lists it anew, in an hour and not tomorrow
                         raise DailyDeferred("a file changed during the wait for a game ({})".format(exc)) from exc
+                    control.complete()
                     control.phase("publish plan")
                     housekeep.print_coverage(complete)
                     housekeep.print_rows(complete["rows"], "plan", complete["actions"])
