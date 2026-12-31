@@ -72,6 +72,37 @@ def system_files(drive) -> int:
         return 0
 
 
+MOST_FREE = 200 * 10 ** 9           # a tenth of a very large drive is more than anybody's next builds need
+BUILDS_FILE = "largest-builds.json"
+
+
+def goal(total, windows, largest) -> int:
+    """Bytes that should stay free on a drive of TOTAL bytes: a tenth of it, and always room for what Windows may take (WINDOWS: its
+    page or hibernation file) and for the largest build seen there. Only from what is so now: a rule that learned from past days fell to
+    nothing after three quiet ones. It decides how soon files go that can be made again, and never what may go."""
+    return max(min(total // 10, MOST_FREE), windows + largest)
+
+
+def _drive(path) -> str:
+    return _key(os.path.splitdrive(os.path.abspath(path))[0] or "/")
+
+
+def largest_build(folder, path) -> int:
+    """Bytes of the largest build seen on the drive of PATH; 0 when none was."""
+    size = _read(folder, BUILDS_FILE, dict).get(_drive(path))
+    return size if _is_number(size) and size > 0 else 0
+
+
+def note_builds(folder, sizes) -> None:
+    """SIZES: {build folder: bytes}, taken before anything of them was cleaned."""
+    known = _read(folder, BUILDS_FILE, dict)
+    found = dict(known)
+    for path, size in sizes.items():
+        found[_drive(path)] = max(size, found[_drive(path)] if _is_number(found.get(_drive(path))) else 0)
+    if found != known:
+        _write(folder, BUILDS_FILE, found)
+
+
 def _is_number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 

@@ -19,6 +19,7 @@ WHICH BUILD keeps all of it, whatever else is true:
 - one written to within `idle_hours`; every compile writes. Reading does not count: a search, a backup or a look at sizes
   reads every file (2026-12-30: one `du` made nine finished builds look used for two more days). The caller may ask for a
   shorter time while a build's drive is nearly full (`hours`, see housekeep_daily.py);
+  One of the newest goes like an old one only while its drive is short of space (`short`) and after `newest_idle_hours`;
 - one that is pinned (.housekeep-keep in it or in its package folder, or anywhere above either), or that
   the caller's rules protect;
 - one that another build's CMake or Ninja files name, or whose program or DLL is installed;
@@ -56,7 +57,8 @@ def _beside(name):
 housekeep_delete = _beside("housekeep_delete")              # first: the other one imports it
 housekeep_libraries = _beside("housekeep_libraries")
 
-DEFAULTS = {"mode": "report", "libraries": "report", "roots": [], "keep_newest": 2, "idle_hours": 48, "low_space_idle_hours": 6, "installed": []}
+DEFAULTS = {"mode": "report", "libraries": "report", "roots": [], "keep_newest": 2, "idle_hours": 48, "low_space_idle_hours": 6, "newest_idle_hours": 24,
+            "installed": []}
 PIN = ".housekeep-keep"
 OBJECTS = {".obj", ".o", ".pch", ".gch", ".ifc", ".ilk", ".iobj", ".ipdb", ".tlog", ".idb"}
 NEVER = {".ess", ".skse", ".esp", ".esm", ".esl", ".bsa", ".ba2"}
@@ -205,7 +207,7 @@ def _study(build, root, check=lambda: None) -> dict:
     common = _git(build.parent, "rev-parse", "--path-format=absolute", "--git-common-dir")
     where = os.path.realpath(common.strip()) if common else os.path.realpath(source or str(build))
     out["project"] = "{}|{}".format(_key(where), name)
-    out["workshop"], out["library_bytes"] = [], 0
+    out["workshop"], out["library_bytes"], out["size"] = [], 0, 0
     packages = _cached(cache, "VCPKG_INSTALLED_DIR") or _cached(cache, "_VCPKG_INSTALLED_DIR")
     if packages:
         packages = Path(os.path.normpath(packages))
@@ -235,6 +237,7 @@ def _study(build, root, check=lambda: None) -> dict:
         for file, info in files:
             path, ext = os.path.join(folder, file), os.path.splitext(file)[1].lower()
             out["newest"] = max(out["newest"], info.st_mtime)
+            out["size"] += info.st_size
             if out["packages"] and not vcpkgs and _inside(path, out["packages"]):
                 out["library_bytes"] += info.st_size
             if file.lower() == PIN:
@@ -352,6 +355,8 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
             rank[build["project"]] = place = rank.get(build["project"], 0) + 1
             whole = sum(f[1] for f in build["files"])
             why, newest = "used by {}".format(build["user"]) if "user" in build else "", place <= cfg["keep_newest"]
+            spare = newest and _spare(build, cfg, now)
+            newest = newest and not spare
             if newest:
                 build["files"] = [f for f in build["files"] if _built_with(f[0], build)]
                 if not build["files"]:
@@ -360,7 +365,9 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
                 why = why or _why_kept(build, cfg, protected, now, live)
             except OSError as error:
                 why = "could not be read ({})".format(error)
-        row = {"path": str(build["path"]), "root": str(build.get("root", ""))}
+        row = {"path": str(build["path"]), "root": str(build.get("root", "")), "size": build.get("size", 0)}
+        if "unread" not in build and spare:
+            row["spare"] = True
         if why:
             out["kept"].append(dict(row, bytes=whole, why=why))
             continue
@@ -368,7 +375,19 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
             out["clean"].append(dict(row, bytes=sum(f[1] for f in build["files"]), files=build["files"], newest=newest))
         if build["library_bytes"] and not newest and "shared" not in build:
             out["libraries"].append(dict(row, folder=str(build["packages"]), bytes=build["library_bytes"]))
+    for name in ("clean", "libraries"):                     # one of the newest only when the older ones did not make room enough, oldest first
+        spares = [row for row in out[name] if "spare" in row]
+        out[name] = [row for row in out[name] if "spare" not in row] + spares[::-1]
     return out
+
+
+def _spare(build, cfg, now) -> bool:
+    """One of the newest that goes nevertheless: the drive is short of space, and nobody compiled there for a day."""
+    return "short" in cfg and now - build["newest"] >= cfg["newest_idle_hours"] * 3600 and cfg["short"](str(build["root"]))
+
+
+def _room_again(row, cfg) -> str:
+    return "there is room enough again" if row.get("spare") and not cfg["short"](row["root"]) else ""
 
 
 def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record=lambda row, done: None, check=lambda: None, gives_way=()) -> dict:
@@ -388,7 +407,7 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
     ended = ""                                              # the first reason to stop holds for the rest of the run
     for row in doc["clean"]:
         ended = ended or stop()
-        why = ended or kept.get(row["path"], "" if row["path"] in old else "no longer an old build")
+        why = ended or kept.get(row["path"], "" if row["path"] in old else "no longer an old build") or _room_again(row, settings)
         if not why and row["path"] in newest and not row.get("newest"):
             why = "it counts as one of the newest by now"
         if not why:                                         # once more, just before: a build may have started meanwhile
@@ -459,6 +478,8 @@ def clear_libraries(doc, cfg, archives, records, protected=lambda path: "", now=
         try:
             if ended or row["folder"] not in still:
                 raise housekeep_libraries.Stays(ended or "it is in use again, or marked to be kept")
+            if _room_again(row, settings):
+                raise housekeep_libraries.Stays(_room_again(row, settings))
             if archives is None:
                 raise housekeep_libraries.Stays("vcpkg has no store of packages on this PC")
             proof = housekeep_libraries.prove(row["folder"], archives, check)

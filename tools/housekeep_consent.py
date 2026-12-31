@@ -20,7 +20,8 @@ ANSWERS = ("clean", "report", "off")
 #: Everything housekeep can do to a file by itself: {kind: the plan classes it covers}. A new kind is a new question.
 KINDS = {"temp": (), "copies": ("derived", "recreatable", "link", "snapshot", "superseded", "build", "scratch"),
          "logs": ("gzip", "launch"), "archive": ("archive", "expire"), "builds": (),
-         "unattended": ()}              # the hourly start without a session (housekeep_task.py)
+         "unattended": (),              # the hourly start without a session (housekeep_task.py)
+         "space": ()}                   # a goal for free space: old builds go sooner below it, then the newest too; and libraries
 
 
 def _here(root) -> list:
@@ -110,7 +111,9 @@ def question(cfg) -> str:
     low = min(builds.get("low_space_idle_hours", 6), idle)
     hourly = ", and once an hour after that, also when no session is open. The hourly start is a hidden Windows task. It ends by " \
              "itself one week after your last session, and the next session brings it back" if sys.platform == "win32" else ""
-    gone = ["files a compiler makes again, from old builds (your newest {} of each project lose only what their finished libraries were built with)".format(newest)]
+    gone = ["files a compiler makes again, from old builds (your newest {} of each project lose only what their finished libraries were built "
+            "with, unless space runs short)".format(newest),
+            "an old build's libraries, once every byte of them was found in vcpkg's own store on this PC; one command brings them back"]
     binned = ["its own leftover temp folders", "copies of files that you still have", "snapshots that repeat another one",
               "old versions its own backup store no longer needs", "mod staging folders that a newer version replaced",
               "logs it has compressed"]
@@ -131,7 +134,10 @@ def question(cfg) -> str:
         "- **Packed, not lost:** finished work becomes a zip. The original goes {}only after the zip was compared with it "
         "file by file. One command brings it back.".format("" if cfg["after_archive"] == "delete" else "to the Recycle Bin, and "),
         "- **Never touched:** saves, your installed game and mods, files under version control, anything you mark to keep, and "
-        "work written to in the last {:g} hours (old builds: {:g}, or {:g} when the drive is almost full).".format(cfg["active_hours"], idle, low),
+        "work written to in the last {:g} hours (old builds: {:g}, or {:g} when space runs short). Your backups stay where they are.".format(cfg["active_hours"], idle, low),
+        "- **When space runs short:** it aims to keep a tenth of each drive free, at most 200 GB, and always room for Windows and your "
+        "largest build. Below that, old builds go sooner and the newest ones after {:g} hours. If that is not enough, it tells you what "
+        "takes the space. It never lowers its own safety rules for it.".format(builds.get("newest_idle_hours", 24)),
         "- **How sure it is:** it acts only on what it can prove, and when in doubt it leaves things alone. Everything is "
         "checked again right before it goes, and the daily log says what it did. The first run only shows you its plan, and "
         "nothing is cleaned before you approve that.",

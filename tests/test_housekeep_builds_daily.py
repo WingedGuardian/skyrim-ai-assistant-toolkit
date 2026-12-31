@@ -15,6 +15,20 @@ from test_housekeep_rules import h, hd
 DAY, NOW, h_GIB = 86400, 2_000_000_000.0, 1024 ** 3
 
 
+def drive(monkeypatch, free, total=1000, windows=0):
+    """Every drive has TOTAL GiB, FREE of them free, and WINDOWS GiB of page file."""
+    room = {"free": free * h_GIB}
+    monkeypatch.setattr(hd.shutil, "disk_usage", lambda path: SimpleNamespace(free=room["free"], total=total * h_GIB, used=0))
+    monkeypatch.setattr(hd.housekeep_space, "system_files", lambda drive: windows * h_GIB)
+    return room
+
+
+def before_the_goal(monkeypatch):
+    """The user said yes when housekeep had no goal for free space yet."""
+    real = h.consent.may
+    monkeypatch.setattr(h.consent, "may", lambda root, kind: kind != "space" and real(root, kind))
+
+
 @pytest.fixture
 def install(tmp_path, monkeypatch):
     cfg = dict(h.DEFAULTS, root=tmp_path, live_roots=["Data"], builds={"mode": "delete", "roots": ["projects"]})
@@ -41,6 +55,7 @@ def install(tmp_path, monkeypatch):
         hd.housekeep_space._go_on(walk, lambda: None)
         return dict(walk, items=hd.housekeep_space._items(walk))
     monkeypatch.setattr(hd.housekeep_space, "last_look", look_now)
+    drive(monkeypatch, free=500)                            # never the drive these tests happen to run on
     return cfg, tmp_path / "projects/old/build/CMakeFiles/a.obj"
 
 
@@ -75,8 +90,8 @@ def test_without_your_approval_or_switch_it_only_lists_what_it_would_do(install,
 def test_an_old_build_is_idle_sooner_when_no_more_than_the_page_or_hibernation_file_is_free(install, monkeypatch, free, idle_days, goes):
     """The user's rule of 2026-12-29: two days, but six hours once no more is free than the larger of the two files."""
     cfg, old = install
-    monkeypatch.setattr(hd.housekeep_space, "system_files", lambda drive: 40 * h_GIB)
-    monkeypatch.setattr(hd.shutil, "disk_usage", lambda path: SimpleNamespace(free=free * h_GIB, total=1000 * h_GIB, used=0))
+    before_the_goal(monkeypatch)
+    drive(monkeypatch, free=free, windows=40)
     for name, days in (("one", 0.01), ("two", 0.02), ("old", idle_days)):
         for path in (cfg["root"] / "projects" / name).rglob("*"):
             os.utime(path, (NOW - days * DAY,) * 2)
@@ -97,14 +112,12 @@ def test_the_shorter_time_is_for_the_full_drive_only_and_ends_when_there_is_room
         for path in (builds / name).rglob("*"):
             os.utime(path, (NOW - days * DAY,) * 2)
     older = builds / "older/build/CMakeFiles/a.obj"
-    monkeypatch.setattr(hd.housekeep_space, "system_files", lambda drive: 40 * h_GIB)
-    room = {"free": 30 * h_GIB}
-    monkeypatch.setattr(hd.shutil, "disk_usage", lambda path: SimpleNamespace(free=room["free"], total=1000 * h_GIB, used=0))
+    room = drive(monkeypatch, free=30, windows=40)
     delete = hd.housekeep_builds.housekeep_delete.delete
 
     def frees(path, *args, **kwargs):
         delete(path, *args, **kwargs)
-        room["free"] = 90 * h_GIB
+        room["free"] = 500 * h_GIB
     monkeypatch.setattr(hd.housekeep_builds.housekeep_delete, "delete", frees)
     hd.clean_builds(cfg)
     assert [old.exists(), older.exists()].count(True) == 1                                # the first one made room enough
@@ -116,6 +129,76 @@ def test_a_run_that_could_delete_nothing_does_not_say_deleted(install, monkeypat
     note = hd.clean_builds(cfg)
     assert old.exists() and not note.startswith("deleted ") and "in use" in note
     assert json.loads(hd.f(cfg, "BUILDS").with_suffix(".json").read_text(encoding="utf-8"))["nothing"] is True
+
+
+@pytest.mark.parametrize("free, idle_days, goes", [(99, 0.5, True), (101, 0.5, False), (99, 0.2, False), (101, 3, True)])
+def test_below_the_goal_an_old_build_goes_after_six_hours(install, monkeypatch, free, idle_days, goes):
+    """A tenth of 1000 GiB."""
+    cfg, old = install
+    drive(monkeypatch, free=free)
+    for name, days in (("one", 0.01), ("two", 0.02), ("old", idle_days)):
+        for path in (cfg["root"] / "projects" / name).rglob("*"):
+            os.utime(path, (NOW - days * DAY,) * 2)
+    hd.clean_builds(cfg)
+    assert old.exists() is not goes
+    assert (cfg["root"] / "projects/two/build/CMakeFiles/a.obj").exists()
+
+
+def objects(cfg):
+    return {name for name in ("one", "two", "old") if (cfg["root"] / "projects" / name / "build/CMakeFiles/a.obj").exists()}
+
+
+def test_the_newest_builds_go_as_well_only_until_there_is_room(install, monkeypatch):
+    cfg, _ = install                                        # idle for 3, 4 and 9 days
+    room, delete = drive(monkeypatch, free=50), hd.housekeep_builds.housekeep_delete.delete
+
+    def frees(path, *args, **kwargs):
+        delete(path, *args, **kwargs)
+        room["free"] += 30 * h_GIB
+    monkeypatch.setattr(hd.housekeep_builds.housekeep_delete, "delete", frees)
+    hd.clean_builds(cfg)
+    assert objects(cfg) == {"one"}, "the old one, then the older of the newest two, and then 110 GiB are free"
+
+
+def test_the_newest_builds_stay_while_somebody_worked_there_today(install, monkeypatch):
+    cfg, _ = install
+    drive(monkeypatch, free=50)
+    for name, days in (("one", 0.5), ("two", 0.9)):
+        for path in (cfg["root"] / "projects" / name).rglob("*"):
+            os.utime(path, (NOW - days * DAY,) * 2)
+    hd.clean_builds(cfg)
+    assert objects(cfg) == {"one", "two"}
+
+
+def test_the_newest_builds_stay_when_the_user_agreed_before_there_was_a_goal(install, monkeypatch):
+    cfg, _ = install
+    before_the_goal(monkeypatch)
+    drive(monkeypatch, free=50, windows=60)
+    hd.clean_builds(cfg)
+    assert objects(cfg) == {"one", "two"}
+
+
+def test_a_marked_build_stays_however_short_the_space_is(install, monkeypatch):
+    cfg, _ = install
+    drive(monkeypatch, free=0)
+    (cfg["root"] / "projects/two/.housekeep-keep").write_text("")
+    hd.clean_builds(cfg)
+    assert objects(cfg) == {"two"}
+
+
+def test_the_goal_leaves_room_for_the_largest_build_as_it_was_before_it_was_cleaned(install, monkeypatch):
+    cfg, _ = install
+    drive(monkeypatch, free=500, total=100, windows=16)
+    hd.clean_builds(cfg)
+    _, aim = hd.free_and_goal(cfg, str(cfg["root"]))
+    assert 16 * h_GIB + 1000 < aim < 16 * h_GIB + 2000, "the page file and a build of a thousand bytes and its cache"
+
+
+@pytest.mark.parametrize("own, floor, aim", [(0, 0, 100), (30, 0, 30), (30, 50, 50), (0, 150, 150)])
+def test_the_users_own_goal_counts_and_the_floor_stays_the_least(install, monkeypatch, own, floor, aim):
+    cfg, _ = install
+    drive(monkeypatch, free=1)
+    assert hd.free_and_goal(dict(cfg, free_goal_gib=own, free_floor_gib=floor), str(cfg["root"])) == (h_GIB, aim * h_GIB)
 
 
 def test_the_list_says_since_when_a_folder_is_on_it(install):
@@ -141,7 +224,8 @@ def test_the_list_says_since_when_a_folder_is_on_it(install):
 def test_another_drive_that_is_nearly_full_changes_nothing_here(monkeypatch):
     monkeypatch.setattr(hd.housekeep_space, "system_files", lambda drive: 40 * h_GIB if drive.upper().startswith("C:") else 0)
     monkeypatch.setattr(hd.shutil, "disk_usage", lambda path: SimpleNamespace(free=(30 if path.startswith("C:") else 35) * h_GIB))
-    hours = hd.idle_hours_by_drive({"idle_hours": 48, "low_space_idle_hours": 6})
+    before_the_goal(monkeypatch)
+    hours = hd.idle_hours_by_drive({"idle_hours": 48, "low_space_idle_hours": 6}, hd.short_of_space({"root": "C:/"}))
     assert hours("C:/projects") == 6 and hours("D:/projects") == 48
 
 
@@ -512,6 +596,14 @@ def test_libraries_stay_while_the_code_is_not_approved(libraries):
     cfg, folder = libraries
     cfg["builds"], cfg["approved_sha256"] = dict(cfg["builds"], libraries="delete"), ""
     assert "would free" in hd.clean_builds(cfg)
+    assert (folder / "x64/lib/z.lib").exists()
+
+
+def test_libraries_stay_when_the_user_agreed_before_they_could_go(libraries, monkeypatch):
+    cfg, folder = libraries
+    cfg["builds"] = dict(cfg["builds"], libraries="delete")
+    before_the_goal(monkeypatch)
+    hd.clean_builds(cfg)
     assert (folder / "x64/lib/z.lib").exists()
 
 

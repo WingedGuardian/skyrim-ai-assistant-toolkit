@@ -164,6 +164,7 @@ DEFAULTS = {
     "min_bytes": 1048576,             # recreatable / link candidates below this are not worth a hash
     "gzip_after_days": 7,
     "recycle_after_days": 90,
+    "free_goal_gib": 0,               # keep this much of each drive free; 0 = worked out per drive (housekeep_space.goal)
     "free_floor_gib": 0,              # report warns within 20 GiB of it; 0 = no floor
     # The toolkit's OWN temp dirs: immediate children of the system temp dir whose name starts with one of these.
     # tests/test_temp_hygiene.py fails when a prefix the code creates is missing here.

@@ -14,6 +14,25 @@ import housekeep_space as hs  # noqa: E402
 GIB, DAY, NOW = 1024 ** 3, 86400, 2_000_000_000.0
 
 
+class Goal(unittest.TestCase):
+    """What should stay free, for the drives people have. GB as they are sold."""
+
+    def test_it_fits_the_drive(self):
+        for total, windows, build, aim in ((250, 16, 0, 25), (250, 16, 5, 25), (120, 16, 5, 21), (500, 8, 20, 50), (2000, 40, 20, 200),
+                                           (8000, 64, 20, 200), (250, 0, 0, 25), (64, 32, 40, 72)):
+            with self.subTest(total=total, windows=windows, build=build):
+                self.assertEqual(hs.goal(total * 10 ** 9, windows * 10 ** 9, build * 10 ** 9), aim * 10 ** 9)
+
+    def test_the_largest_build_is_remembered_per_drive_and_never_shrinks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(hs.largest_build(folder, folder), 0)
+            hs.note_builds(folder, {os.path.join(folder, "a"): 20, os.path.join(folder, "b"): 5})
+            hs.note_builds(folder, {os.path.join(folder, "a"): 6})
+            self.assertEqual(hs.largest_build(folder, folder), 20)
+            (Path(folder) / hs.BUILDS_FILE).write_text('{"%s": "much"}' % hs._drive(folder).replace("\\", "\\\\"))
+            self.assertEqual(hs.largest_build(folder, folder), 0)
+
+
 class SystemFiles(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows' own files")
     def test_the_larger_of_the_page_and_hibernation_file_counts(self):

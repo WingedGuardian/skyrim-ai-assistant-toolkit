@@ -746,7 +746,7 @@ def build_settings(cfg) -> dict:
     for name in ("roots", "installed"):
         if not isinstance(out[name], list) or any(not isinstance(p, str) or not p for p in out[name]):
             raise ValueError("builds.{} must be a list of folders".format(name))
-    for name, least in (("keep_newest", 1), ("idle_hours", 1)):
+    for name, least in (("keep_newest", 1), ("idle_hours", 1), ("newest_idle_hours", 1)):
         if isinstance(out[name], bool) or not isinstance(out[name], (int, float)) or not out[name] >= least:
             raise ValueError("builds.{} must be a number of at least {}".format(name, least))
     if "low_space_idle_hours" not in given:                 # a shorter time of one's own came before this setting
@@ -771,18 +771,37 @@ def build_mode(cfg) -> str:
     return housekeep.consent.build_mode(cfg)
 
 
-def idle_hours_by_drive(settings):
-    """hours(root): how long a build below ROOT must be idle. At a busy pace of builds a drive fills up in days: while it has no
-    more free than Windows' own page or hibernation file on it takes, an old build goes sooner (user, 2026-12-29). Asked again
-    before each build, so the shorter time ends as soon as there is room."""
-    def hours(root):
+def free_and_goal(cfg, path):
+    """(free bytes, bytes that should be free) on the drive of PATH. The user's own `free_goal_gib` counts instead of the worked out
+    one; `free_floor_gib` stays the least either way."""
+    usage = shutil.disk_usage(path)
+    own, floor = _number(cfg.get("free_goal_gib")), _number(cfg.get("free_floor_gib")) or 0
+    aim = own * GIB if own else housekeep_space.goal(usage.total, housekeep_space.system_files(os.path.splitdrive(str(path))[0]),
+                                                     housekeep_space.largest_build(_diag(cfg), path))
+    return usage.free, max(aim, floor * GIB)
+
+
+def short_of_space(cfg):
+    """short(root): the drive of ROOT has less free than it should. Asked again before each build, so it ends as soon as there is
+    room. Before the user agreed to a goal, "short" is what they knew then: no more free than Windows' own files take."""
+    agreed = housekeep.consent.may(cfg["root"], "space")
+
+    def short(root):
         try:
+            if agreed:
+                free, aim = free_and_goal(cfg, root)
+                return free < aim
             reserve = housekeep_space.system_files(os.path.splitdrive(root)[0])
-            low = 0 < reserve and shutil.disk_usage(root).free <= reserve
+            return 0 < reserve and shutil.disk_usage(root).free <= reserve
         except OSError:
-            low = False
-        return settings["low_space_idle_hours"] if low else settings["idle_hours"]
-    return hours
+            return False
+    return short
+
+
+def idle_hours_by_drive(settings, short):
+    """hours(root): how long a build below ROOT must be idle. At a busy pace of builds a drive fills up in days, so an old build
+    goes sooner while SHORT(root) (user, 2026-12-29)."""
+    return lambda root: settings["low_space_idle_hours"] if short(root) else settings["idle_hours"]
 
 
 def builds_due(cfg) -> bool:
@@ -814,7 +833,12 @@ def clean_builds(cfg, dry=False) -> str:
     settings = dict(build_settings(cfg), mode=build_mode(cfg))
     if settings["mode"] == "off" or not settings["roots"]:
         return ""
-    settings["hours"] = hours = idle_hours_by_drive(settings)
+    short = short_of_space(cfg)
+    settings["hours"] = hours = idle_hours_by_drive(settings, short)
+    if housekeep.consent.may(cfg["root"], "space"):
+        settings["short"] = short
+    else:
+        settings["libraries"] = "report"
     shown_hours = min((hours(root) for root in settings["roots"] if os.path.isdir(root)), default=settings["idle_hours"])
     low_priority()
     guard, tokens = housekeep.Guard(cfg), housekeep.live_state_tokens(cfg)
@@ -868,6 +892,8 @@ def clean_builds(cfg, dry=False) -> str:
         places = housekeep_builds.among(seen["cmake"], seen["vcpkg"], settings["roots"])
         listed = [root for root in listed if housekeep_space._key(root) in seen["roots"]]       # what nobody looked at is not shown
     doc = housekeep_builds.plan(settings, protected, now, check, places=places)
+    if not dry:
+        housekeep_space.note_builds(_diag(cfg), {row["path"]: row["size"] for row in [*doc["clean"], *doc["kept"]] if row.get("size")})
     record_file = f(cfg, "BUILDS").with_suffix(".json")
     try:
         last = json.loads(record_file.read_text(encoding="utf-8"))
@@ -885,7 +911,8 @@ def clean_builds(cfg, dry=False) -> str:
                  settings["keep_newest"], shown_hours),
              "Made {} by housekeep code {}.".format(datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M"), code_sha256()[:12]),
              "", "## Can go ({})".format(size(doc["clean"])), ""]
-    lines += ["- {}  {}{}".format(size([row]), row["path"], ": one of the newest, only vcpkg's workshop" if row.get("newest") else "")
+    lines += ["- {}  {}{}".format(size([row]), row["path"], ": one of the newest, only vcpkg's workshop" if row.get("newest") else
+                                   ": one of the newest, because the drive is short of space" if row.get("spare") else "")
               for row in sorted(doc["clean"], key=lambda r: -r["bytes"])]
     lines += ["", "## Libraries of old builds ({})".format(size(doc["libraries"])), "",
               "What vcpkg installed for them. They go only if vcpkg's own store holds every byte: that is compared right before.{}".format(
