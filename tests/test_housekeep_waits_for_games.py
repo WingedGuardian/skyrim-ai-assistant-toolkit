@@ -556,7 +556,8 @@ def test_old_builds_are_not_judged_by_settings_that_were_changed(daily, monkeypa
         hd.clean_builds(cfg)
 
 
-def test_settings_changed_while_builds_are_deleted_stop_at_the_next_build(daily, monkeypatch):
+@pytest.mark.parametrize("changed, said", [("settings", "the settings were changed while it ran"), ("code", "housekeep was updated while it ran")])
+def test_a_change_while_builds_are_deleted_stops_at_the_next_build(daily, monkeypatch, changed, said):
     cfg, clock = daily
     builds = {"roots": [str(cfg["root"] / "out")], "mode": "delete"}
     (cfg["root"] / "out").mkdir()
@@ -571,13 +572,13 @@ def test_settings_changed_while_builds_are_deleted_stop_at_the_next_build(daily,
 
     def apply(doc, settings, protected, now, *, stop, **kw):
         asked.append(stop())
-        edit(builds=dict(builds, mode="report"))
+        edit(builds=dict(builds, mode="report")) if changed == "settings" else monkeypatch.setattr(hd, "code_sha256", lambda: "0" * 64)
         asked.append(stop())
         return {"files": 0, "bytes": 0, "left": []}
     monkeypatch.setattr(hd.housekeep_builds, "apply", apply)
-    with pytest.raises(hd.DailyDeferred, match="the settings were changed"):
+    with pytest.raises(hd.DailyDeferred, match=said):
         hd.clean_builds(cfg)
-    assert asked == ["", "the settings were changed while it ran"]
+    assert asked == ["", said]
 
 
 @pytest.mark.parametrize("hours, expected", [(1, ["look", "builds"]), (4, [])])

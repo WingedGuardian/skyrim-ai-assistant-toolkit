@@ -956,14 +956,14 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
             continue
         label = re.sub(r"[^\w.-]+", "_", t.parent.name) or "root"
         try:
-            leaves = min(archive_leaves(t, guard), fp[1])
+            leaves = archive_worth(cfg, t, fp[1], guard)
         except OSError as exc:                                  # it changed meanwhile, or holds a link: its size is unknown now
             inventory["candidates_held"] += 1
             inventory["candidates_inspected"] -= 1
             held.append({"path": str(t), "reason": str(exc), "bytes": None, "scope": "archive"})
             continue
         if not leaves:
-            keep("kept: archive folder done, but nothing of it would leave (backups, notes, evidence)", fp[1], from_root)
+            keep("kept: archive folder done, but nothing of it would leave, or next to nothing (backups, notes, evidence)", fp[1], from_root)
             continue
         action = {"class": "archive", "path": str(t), "bytes": leaves, "fingerprint": list(fp),
                   "nas": str(Path(cfg["archive_root"]) / label), "idle_days": round(idle, 1),
@@ -1062,9 +1062,15 @@ def archive_extra(task: Path, guard) -> list:
 
 def archive_leaves(task: Path, guard) -> int:
     """Bytes that leave the drive when TASK is archived: asked of the rule that later picks what is deleted."""
-    ha = _archive_module()
+    ha, task = _archive_module(), Path(os.path.abspath(task))       # as archive_folder has it: what stays is known by its plain path
     victims = ha._victims(task, ha.keep_local(task, archive_extra(task, guard)))
     return sum(f.lstat().st_size for v in victims for f in ([v] if not v.is_dir() else walk_files(v)))
+
+
+def archive_worth(cfg, task: Path, size: int, guard) -> int:
+    """Bytes that archiving TASK of SIZE bytes frees; 0 when that is nothing, or next to nothing beside what stays here."""
+    leaves = min(archive_leaves(task, guard), size)
+    return 0 if leaves < min(cfg["min_bytes"], size - leaves) else leaves
 
 
 def folder_protection(folder: Path, guard) -> str:
@@ -2464,7 +2470,8 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
     def taken_back():
         if agreed and "archive" not in consent.classes(cfg["root"]):
             return "the user switched cleaning off"
-        return settings_changed(cfg)
+        return settings_changed(cfg) or (
+            "" if cfg["approved_sha256"] == cleanup_code_sha256() else "housekeep was updated while it ran")
 
     def did(action):
         print("  DONE     {:<11} {}".format(action["class"], action["path"]))

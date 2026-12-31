@@ -387,3 +387,52 @@ def test_a_folder_that_cannot_be_measured_is_held_and_the_rest_goes_on(install, 
     assert [Path(a["path"]).name for a in plan["actions"]] == ["another-task"]
     assert ["old-task"] == [Path(i["path"]).name for i in plan["coverage"]["held"]]
     assert h.accounting(plan["rows"], plan["actions"]) == "OK"
+
+
+def test_the_user_hears_about_finished_work_that_is_all_backups(install, monkeypatch):
+    """Housekeep never deletes a backup, so a large folder of them is the user's to decide."""
+    cfg, task, _ = install
+    cfg["limit_gib"] = 1
+    (task / "deep").rename(task / "backup")
+    item = {"path": str(task), "bytes": 5 * 1024 ** 3, "written": time.time() - 30 * DAY}
+    monkeypatch.setattr(hd.housekeep_space, "last_look", lambda folder: {"began": time.time(), "items": [item]})
+    monkeypatch.setattr(hd.housekeep_space, "bytes_now", lambda *args: item["bytes"])
+    text = hd.space_note(cfg)
+    assert "old-task" in text and "which housekeep never deletes" in text
+    monkeypatch.setattr(h, "archive_facts", lambda folder, *more: (_ for _ in ()).throw(OSError("locked")))
+    assert "it cannot be read (locked)" in hd.space_note(cfg)
+
+
+def test_a_root_written_with_dots_counts_the_same(install, tmp_path):
+    cfg, _, _ = install
+    old_backup(tmp_path)
+    cfg["archive_roots"] = {"../mods/backups": 7}
+    assert [Path(a["path"]).name for a in h.plan(cfg, only={"archive"})["actions"]] == ["old-task"]
+
+
+def test_a_few_bytes_are_no_reason_to_zip_a_large_backup(install, tmp_path):
+    cfg, _, _ = install
+    backup = old_backup(tmp_path, "kept")
+    folder = tmp_path / "work/done"
+    folder.mkdir(parents=True)
+    backup.rename(folder / "backup")
+    (folder / "run.py").write_text("x = 1")
+    os.utime(folder / "run.py", (time.time() - 30 * DAY,) * 2)
+    cfg["archive_roots"] = {str(folder.parent): 7}
+    plan = h.plan(cfg, only={"archive"})
+    assert [Path(a["path"]).name for a in plan["actions"]] == ["old-task"]
+    assert h.accounting(plan["rows"], plan["actions"]) == "OK"
+    (folder / "backup/devbench.dll").unlink()                      # small, but nothing stays: it goes as before
+    os.utime(folder, (time.time() - 30 * DAY,) * 2)
+    assert "done" in [Path(a["path"]).name for a in h.plan(cfg, only={"archive"})["actions"]]
+
+
+def test_a_folder_stays_when_housekeep_is_updated_while_it_is_zipped(install, monkeypatch):
+    cfg, task, _ = install
+    module, code = h._archive_module(), [h.cleanup_code_sha256()]
+    real = module.archive_folder
+    monkeypatch.setattr(h, "cleanup_code_sha256", lambda: code[-1])
+    monkeypatch.setattr(module, "archive_folder", lambda *args: (real(*args), code.append("0" * 64))[0])
+    monkeypatch.setattr(h, "_archive_module", lambda: module)
+    assert run(cfg)["failed"] == 1
+    assert (task / "deep/data.txt").exists() and not (task / "ARCHIVED.md").exists()

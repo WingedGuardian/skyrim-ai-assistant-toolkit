@@ -785,7 +785,7 @@ def clean_builds(cfg, dry=False) -> str:
     roots = sorted((Path(os.path.realpath(root)) for root in settings["roots"]), key=lambda root: len(root.parts))
 
     game, minutes = game_check(cfg), 2 * _look_minutes(cfg)
-    limit = {"search": time.monotonic() + minutes * 60}
+    limit, code = {"search": time.monotonic() + minutes * 60}, code_sha256()
 
     def check():
         game()
@@ -804,7 +804,7 @@ def clean_builds(cfg, dry=False) -> str:
         end = limit.setdefault("end", time.monotonic() + cfg["daily_minutes"] * 60)
         if not housekeep.consent.may(cfg["root"], "builds"):
             return "the user switched cleaning off"
-        outdated = housekeep.settings_changed(cfg)
+        outdated = housekeep.settings_changed(cfg) or ("" if code_sha256() == code else "housekeep was updated while it ran")
         if outdated:
             limit["gave way"] = outdated
             return outdated
@@ -913,7 +913,7 @@ def never_finishes(cfg) -> str:
         days, f(cfg, "ALERTS")) if days > 3 else ""
 
 
-def _finished(cfg, path, item) -> str:
+def _finished(cfg, path, item, guard) -> str:
     """Why finished work is still here although nothing speaks against moving it; "" when housekeep will do it."""
     if (path / "ARCHIVED.md").exists():
         return "archived, but the original could not be deleted; ARCHIVED.md in it says why"
@@ -926,6 +926,11 @@ def _finished(cfg, path, item) -> str:
     if not (path / housekeep.CLOSED_MARK).exists() and not housekeep.reads_recorded(path.parent):
         return "looks finished, but this drive does not record when files are read; if it is, put an empty file {} in it".format(
             housekeep.CLOSED_MARK)
+    try:                                                    # its size now: the last look can be days old
+        if not housekeep.archive_worth(cfg, path, housekeep.archive_facts(path)[0][1], guard):
+            return "finished, but all of it is backups, notes or evidence, which housekeep never deletes"
+    except OSError as exc:
+        return "finished, but it cannot be read ({})".format(exc)
     place = housekeep.archive_place(cfg, path, item["bytes"])
     return "" if place["folder"] else "finished; {}{}".format(place["why"], ": " + place["ask"] if place["ask"] else "")
 
@@ -999,7 +1004,7 @@ def space_note(cfg) -> str:
             return "housekeep only cleans old builds there"
         guard = guard or housekeep.Guard(cfg)
         reason = housekeep.is_done(path, cfg["min_idle_days"], tokens, cwds, guard)
-        return PLAIN.get(reason, reason) if reason else _finished(cfg, path, item)
+        return PLAIN.get(reason, reason) if reason else _finished(cfg, path, item, guard)
 
     def fresh(item):
         end = time.monotonic() + 60                         # each of the few it is asked about

@@ -158,7 +158,7 @@ def test_a_live_state_line_naming_the_output_root_itself_holds_nothing(root):
 def test_a_stub_folder_keeping_a_large_file_is_not_archived_again(root):
     put(root / "out/big/.housekeep-closed", b"")
     put(root / "out/big/evid.bin", b"y" * (2 << 20))
-    put(root / "out/big/other.bin")
+    put(root / "out/big/other.bin", b"z" * (2 << 20))          # worth an archive beside what stays
     (root / "CLAUDE.md").write_text("see out/big/evid.bin\n", encoding="utf-8")
     age(root)
     cfg = config(root)
