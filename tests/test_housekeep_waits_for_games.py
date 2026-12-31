@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from test_housekeep_pace import run_session
 from test_housekeep_rules import h, hd
 
 MINUTE = 60
@@ -156,33 +157,27 @@ def test_an_unanswered_question_while_waiting_is_no_sign_that_the_game_ended(dai
 def test_nothing_is_open_while_it_waits_and_the_cut_off_piece_is_done_again(daily, monkeypatch):
     """A folder that is being listed cannot be renamed, and a file being read cannot be replaced: not for a whole game."""
     cfg, clock = daily
-    path = cfg["root"] / "live/first.bin"
-    real, tries, opened = h._archive_module()._retirement_hash, [], []
+    path, archive = cfg["root"] / "live/first.bin", h._archive_module()
+    real, streams, sleep = archive.open_unrecorded, [], hd.time.sleep
 
-    def hashing(target, deadline, chunk, *, checkpoint):
-        tries.append(target.name)
-        opened.append(1)
-        try:
-            if len(tries) == 1:
-                play(clock, 25)
-                checkpoint()
-            return real(target, deadline, chunk, checkpoint=checkpoint)
-        finally:
-            opened.pop()
-    sleep = hd.time.sleep
+    def opening(target):
+        streams.append(real(target))
+        if len(streams) == 1:
+            play(clock, 25)                                 # the next question comes before the first block is read
+        return streams[-1]
 
     def waiting(seconds):
-        assert not opened, "waited with a file open"
+        assert streams and all(stream.closed for stream in streams), "waited with a file open"
         if clock.slept == 0:
             path.write_bytes(b"changed meanwhile")
         sleep(seconds)
     monkeypatch.setattr(hd.time, "sleep", waiting)
-    monkeypatch.setattr(h._archive_module(), "_retirement_hash", hashing)
+    monkeypatch.setattr(archive, "open_unrecorded", opening)
     found = []
     monkeypatch.setattr(h, "plan", lambda c: found.append(h.blake(path)) or empty_plan())
     assert "planned 0" in hd.run(cfg)
-    assert tries == ["first.bin", "first.bin"]
-    assert found == [real(path, float("inf"))]              # of the file as it is after the game
+    assert len(streams) == 2 and clock.slept
+    assert found == [archive._retirement_hash(path, float("inf"))]              # of the file as it is after the game
 
 
 def test_a_resting_place_inside_a_piece_of_work_waits_only_after_the_piece_is_closed(daily, monkeypatch):
@@ -323,10 +318,13 @@ def test_a_live_folder_that_changed_during_the_wait_is_listed_again(daily, monke
 def test_a_whole_plan_survives_a_game_at_any_moment(daily, monkeypatch):
     """The real plan on a small install, with a game starting at every question it asks in turn."""
     cfg, clock = daily
+    cfg, _ = SettingsChangedMeanwhile.installed(cfg)        # read from a file, so planning itself must not change them
     for task in ("one", "two"):
         (cfg["root"] / "out" / task).mkdir(parents=True)
-        (cfg["root"] / "out" / task / "copy.bin").write_bytes(b"first.bin")
-        os.utime(cfg["root"] / "out" / task / "copy.bin", (0, 0))
+        for name, content in (("copy.bin", b"first.bin"), ("old.obj", b"compiled")):
+            (cfg["root"] / "out" / task / name).write_bytes(content)
+            os.utime(cfg["root"] / "out" / task / name, (0, 0))
+        os.utime(cfg["root"] / "out" / task, (0, 0))        # a folder counts as well: a new one is in use
     (cfg["root"] / ".claude/archive/out").mkdir(parents=True)
     (cfg["root"] / ".claude/archive/out/old.zip").write_bytes(b"zip")
     monkeypatch.setattr(h, "apply", lambda *a, **kw: {"gib": 0, "failed": 0, "deferred": 0})
@@ -345,8 +343,12 @@ def test_a_whole_plan_survives_a_game_at_any_moment(daily, monkeypatch):
         self.next_probe = 0
         return pause(self, force=force)
     monkeypatch.setattr(hd.PlanningControl, "pause", always)
+    code = hd.code_sha256()
+    monkeypatch.setattr(hd, "code_sha256", lambda: code)    # read from disk at every question it makes this test slow
     assert "deferred" not in hd.run(cfg)
-    questions, expected = asked[0], json.loads(hd.f(cfg, "PLAN").read_text())["rows"]
+    found = json.loads(hd.f(cfg, "PLAN").read_text())
+    questions, expected = asked[0], (found["rows"], found["actions"])
+    assert len(expected[1]) >= 2, "nothing to do in this install, so nothing is proved"
     gave_up = []
     assert questions > 30
     for number in range(2, questions - 1):                  # 1 is before the plan, the last before applying
@@ -356,5 +358,236 @@ def test_a_whole_plan_survives_a_game_at_any_moment(daily, monkeypatch):
         if "deferred" in summary:
             gave_up.append((number, summary))
         else:
-            assert json.loads(hd.f(cfg, "PLAN").read_text())["rows"] == expected
+            again = json.loads(hd.f(cfg, "PLAN").read_text())
+            assert (again["rows"], again["actions"]) == expected
     assert not gave_up, "{} of the moments: {}".format(len(gave_up), gave_up[:3])
+
+
+def test_the_questions_asked_while_waiting_do_not_use_up_the_time_either(daily, monkeypatch):
+    cfg, clock = daily
+    games = hd.running_games
+
+    def slow(names, **kwargs):
+        clock.tick += 20 if clock.slept else 0
+        return games(names, **kwargs)
+
+    def plan(_cfg):
+        play(clock, 60)
+        h.planning_rest()                                   # some 45 questions of 20 seconds: 15 minutes, more than the limit
+        clock.tick += 9 * MINUTE
+        h.planning_checkpoint()
+        return empty_plan()
+    monkeypatch.setattr(hd, "running_games", slow)
+    monkeypatch.setattr(h, "plan", plan)
+    assert "planned 0" in hd.run(cfg)
+
+
+def test_a_computer_that_slept_is_asked_twice_whether_the_game_is_gone(daily, monkeypatch):
+    cfg, clock = daily
+    sleep, asked, games = hd.time.sleep, [], hd.running_games
+
+    def waiting(seconds):
+        sleep(seconds)
+        if not asked:
+            clock.tick += 30 * MINUTE                       # the lid was closed while a game ran
+
+    def counting(names, **kwargs):
+        if clock.slept:
+            asked.append(clock.tick)
+        return games(names, **kwargs)
+
+    def plan(_cfg):
+        play(clock, 1)
+        h.planning_rest()
+        assert len(asked) == 2
+        return empty_plan()
+    monkeypatch.setattr(hd.time, "sleep", waiting)
+    monkeypatch.setattr(hd, "running_games", counting)
+    monkeypatch.setattr(h, "plan", plan)
+    assert "planned 0" in hd.run(cfg)
+
+
+class SettingsChangedMeanwhile:
+    """The user is at the PC for hours while a plan waits: what they change must count for this run."""
+
+    @staticmethod
+    def installed(cfg, **changes):
+        """CFG as it comes from a settings file, and a function that edits that file."""
+        path = cfg["root"] / ".claude/housekeep.json"
+        path.parent.mkdir(exist_ok=True)
+        base = dict(root=str(cfg["root"]), live_roots=["live"], agent_output=["out"], min_bytes=1, daily_plan_minutes=10,
+                    approved_sha256=hd.code_sha256(), **changes)
+
+        def edit(**new):
+            path.write_text(json.dumps(dict(base, **new)))
+        edit()
+        return h.load_config(path), edit
+
+
+@pytest.mark.parametrize("change", [{"approved_sha256": ""}, {"archive_enabled": False}, {"protected_globs": ["*/first.bin"]}])
+def test_nothing_is_done_by_settings_that_were_changed_during_the_wait(daily, monkeypatch, change):
+    cfg, clock = daily
+    cfg, edit = SettingsChangedMeanwhile.installed(cfg)
+
+    def plan(_cfg):
+        play(clock, 25)
+        edit(**change)
+        h.planning_rest()
+        return dict(empty_plan(), actions=[{"bytes": 1}])
+    monkeypatch.setattr(h, "plan", plan)
+    monkeypatch.setattr(h, "apply", lambda *a, **kw: pytest.fail("it cleaned by the old settings"))
+    assert "the settings were changed" in hd.run(cfg)
+    assert json.loads(hd.f(cfg, "STAMP").read_text())["outcome"] == "paused"
+
+
+def test_settings_changed_right_after_the_plan_stop_the_cleaning(daily, monkeypatch):
+    cfg, clock = daily
+    cfg, edit = SettingsChangedMeanwhile.installed(cfg)
+    write = hd.atomic_text
+
+    def publish(path, text):
+        write(path, text)
+        if path == hd.f(cfg, "PLAN"):
+            edit(archive_enabled=False)
+    monkeypatch.setattr(hd, "atomic_text", publish)
+    monkeypatch.setattr(h, "plan", lambda c: dict(empty_plan(), actions=[{"bytes": 1}]))
+    monkeypatch.setattr(h, "apply", lambda *a, **kw: pytest.fail("it cleaned by the old settings"))
+    assert "the settings were changed" in hd.run(cfg)
+
+
+def test_settings_that_cannot_be_read_any_more_stop_the_run(daily, monkeypatch):
+    cfg, clock = daily
+    cfg, edit = SettingsChangedMeanwhile.installed(cfg)
+
+    def plan(_cfg):
+        play(clock, 5)
+        (cfg["root"] / ".claude/housekeep.json").write_text("{ half")
+        h.planning_rest()
+        pytest.fail("it went on")
+    monkeypatch.setattr(h, "plan", plan)
+    assert "the settings cannot be read" in hd.run(cfg)
+
+
+def test_a_newer_housekeep_installed_during_the_wait_is_not_mixed_with_this_one(daily, monkeypatch):
+    cfg, clock = daily
+    cfg, edit = SettingsChangedMeanwhile.installed(cfg)
+    code = hd.code_sha256()
+    monkeypatch.setattr(hd, "code_sha256", lambda: "another" if clock.slept else code)
+
+    def plan(_cfg):
+        play(clock, 5)
+        h.planning_rest()
+        return dict(empty_plan(), actions=[{"bytes": 1}])
+    monkeypatch.setattr(h, "plan", plan)
+    monkeypatch.setattr(h, "apply", lambda *a, **kw: pytest.fail("it cleaned with half of an update"))
+    assert "housekeep was updated" in hd.run(cfg)
+
+
+@pytest.mark.parametrize("appears", [False, True])
+def test_an_install_without_a_settings_file_runs_until_there_is_one(daily, monkeypatch, appears):
+    cfg, clock = daily
+    path = cfg["root"] / ".claude/housekeep.json"
+    path.parent.mkdir()
+    monkeypatch.setattr(h, "DEFAULT_CONFIG", path)
+    monkeypatch.setattr(h, "TOOLKIT_ROOT", cfg["root"])
+
+    def plan(_cfg):
+        play(clock, 5)
+        if appears:
+            path.write_text(json.dumps({"archive_enabled": False}))
+        h.planning_rest()
+        return empty_plan()
+    monkeypatch.setattr(h, "plan", plan)
+    assert ("the settings were changed" if appears else "(0 actions") in hd.run(h.load_config(None))
+
+
+def test_an_update_that_is_being_copied_puts_the_run_off_and_does_not_fail_it(daily, monkeypatch):
+    cfg, clock = daily
+    code = hd.code_sha256()
+
+    def half_copied():
+        if clock.slept:
+            raise PermissionError("housekeep_builds.py")
+        return code
+    monkeypatch.setattr(hd, "code_sha256", half_copied)
+
+    def plan(_cfg):
+        play(clock, 5)
+        h.planning_rest()
+        pytest.fail("it went on")
+    monkeypatch.setattr(h, "plan", plan)
+    assert "own files cannot be read" in hd.run(cfg)
+    assert json.loads(hd.f(cfg, "STAMP").read_text())["outcome"] == "paused"
+
+
+@pytest.mark.parametrize("take_back", ["settings", "consent", None])
+def test_a_folder_stays_when_the_user_takes_the_permission_back_while_it_is_zipped(daily, monkeypatch, take_back):
+    cfg, clock = daily
+    cfg, edit = SettingsChangedMeanwhile.installed(cfg)
+    agreed = [h.consent.classes(cfg["root"])]
+    assert "archive" in agreed[0]
+    monkeypatch.setattr(h.consent, "classes", lambda root: agreed[-1])
+    folder, archive = cfg["root"] / "out/done", h._archive_module()
+    folder.mkdir(parents=True)
+    (folder / "notes.txt").write_text("notes")
+    real = archive.archive_folder
+
+    def zipping(*args):
+        record = real(*args)
+        if take_back == "settings":
+            edit(archive_enabled=False)
+        elif take_back:
+            agreed.append(set())
+        return record
+    monkeypatch.setattr(archive, "archive_folder", zipping)
+    monkeypatch.setattr(h, "check", lambda *a: "")
+    monkeypatch.setattr(h, "archive_place", lambda *a: {"folder": cfg["root"], "why": ""})
+    result = h.apply({"actions": [{"class": "archive", "path": str(folder), "nas": str(cfg["root"] / "zips"), "bytes": 5}]}, cfg, summary=True)
+    assert (folder / "notes.txt").exists() is bool(take_back) and result["failed"] == bool(take_back), result
+    assert not take_back or not (folder / archive.STUB).exists()
+
+
+def test_old_builds_are_not_judged_by_settings_that_were_changed(daily, monkeypatch):
+    cfg, clock = daily
+    cfg, edit = SettingsChangedMeanwhile.installed(cfg, builds={"roots": [str(cfg["root"] / "out")], "mode": "delete"})
+    edit(builds={"roots": [str(cfg["root"] / "out")], "mode": "report"})
+    with pytest.raises(hd.DailyDeferred, match="the settings were changed"):
+        hd.clean_builds(cfg)
+
+
+def test_settings_changed_while_builds_are_deleted_stop_at_the_next_build(daily, monkeypatch):
+    cfg, clock = daily
+    builds = {"roots": [str(cfg["root"] / "out")], "mode": "delete"}
+    (cfg["root"] / "out").mkdir()
+    cfg, edit = SettingsChangedMeanwhile.installed(cfg, builds=builds)
+    key = hd.housekeep_space._key(builds["roots"][0])
+    monkeypatch.setattr(hd.housekeep_space, "last_look", lambda diag: {"cmake": [], "vcpkg": [], "roots": [key]})
+    row = {"bytes": 1, "path": "b", "files": []}
+    monkeypatch.setattr(hd.housekeep_builds, "plan", lambda *a, **kw: {"clean": [row], "kept": []})
+    hd.f(cfg, "BUILDS").parent.mkdir(parents=True, exist_ok=True)
+    hd.f(cfg, "BUILDS").with_suffix(".json").write_text(json.dumps({"by": hd.code_sha256(), "listed": builds["roots"], "since": {}}))
+    asked = []
+
+    def apply(doc, settings, protected, now, *, stop, **kw):
+        asked.append(stop())
+        edit(builds=dict(builds, mode="report"))
+        asked.append(stop())
+        return {"files": 0, "bytes": 0, "left": []}
+    monkeypatch.setattr(hd.housekeep_builds, "apply", apply)
+    with pytest.raises(hd.DailyDeferred, match="the settings were changed"):
+        hd.clean_builds(cfg)
+    assert asked == ["", "the settings were changed while it ran"]
+
+
+@pytest.mark.parametrize("hours, expected", [(1, ["look", "builds"]), (4, [])])
+def test_a_run_that_waited_long_leaves_the_builds_to_the_next_hour(tmp_path, monkeypatch, hours, expected):
+    """Windows ends the hourly task after six hours, in the middle of whatever it is doing."""
+    done, tick = [], [0]
+    monkeypatch.setattr(h.time, "monotonic", lambda: tick[0])
+
+    def run(cfg):
+        tick[0] += hours * 3600
+        return ""
+    run_session(monkeypatch, tmp_path, run=run, look=lambda cfg: done.append("look") or "",
+                clean_builds=lambda cfg: done.append("builds") or "")
+    assert done == expected

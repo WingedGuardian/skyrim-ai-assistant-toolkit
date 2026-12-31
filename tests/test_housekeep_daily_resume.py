@@ -518,12 +518,12 @@ def test_a_completed_plan_sets_the_next_budget_from_the_time_it_needed(daily, mo
     assert json.loads(hd.f(cfg, "STAMP").read_text())["next_plan_minutes"] == cfg["daily_plan_minutes"]
 
 
-def test_a_deferred_run_is_due_again_after_an_hour_and_a_completed_one_after_a_day(daily, monkeypatch):
+def test_a_deferred_run_is_due_at_the_next_hourly_start_and_a_completed_one_after_a_day(daily, monkeypatch):
     cfg, clock = daily
     monkeypatch.setattr(h, "plan", _plan_taking(clock, 15))
     hd.run(cfg)
-    assert "ran" in hd.due(cfg, clock.now + 3599)
-    assert hd.due(cfg, clock.now + 3600) == ""
+    assert "ran" in hd.due(cfg, clock.now + 14 * 60)        # not at once: a session may start any minute
+    assert hd.due(cfg, clock.now + 44 * 60) == ""           # cut off at :13, and the hourly start is at :57 (2026-12-30)
     clock.now += 3600
     hd.run(cfg)
     assert "ran" in hd.due(cfg, clock.now + 3600)

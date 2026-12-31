@@ -271,7 +271,7 @@ def test_saying_off_stops_a_cleanup_that_is_running(install, monkeypatch):
     monkeypatch.setattr(h, "_archive_module", lambda: module)
     done = run(cfg)
     assert len(answers) == 1 and done["deferred"] == 1 and "switched" in done["paused"]
-    assert [(task / "deep/data.txt").exists(), (second / "data.txt").exists()].count(True) == 1
+    assert (task / "deep/data.txt").exists() and (second / "data.txt").exists()     # the one being zipped stays as well
     monkeypatch.setattr(h.consent, "read", yes)
 
 

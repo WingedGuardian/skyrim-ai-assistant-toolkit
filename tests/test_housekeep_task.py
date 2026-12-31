@@ -502,7 +502,7 @@ def test_the_answer_takes_effect_at_once(install, answer, there):
 
 
 def test_off_also_ends_a_run_under_way(install):
-    control = hd.PlanningControl(dict(install.cfg, pause_while_running=[]), "sha")
+    control = hd.PlanningControl(dict(install.cfg, pause_while_running=[]), hd.code_sha256())
     assert control.pause(force=True) == ""
     consent.record(install.cfg["root"], "off")
     assert "switched housekeep off" in control.pause(force=True)

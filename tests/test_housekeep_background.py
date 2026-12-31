@@ -47,3 +47,18 @@ def test_a_command_you_asked_for_runs_outside_the_background_caps(tmp_path, monk
     config = tmp_path / "housekeep.json"
     config.write_text(json.dumps({"root": str(tmp_path)}), encoding="utf-8")
     assert housekeep.main(["--config", str(config), "plan", "-o", str(tmp_path / "plan.json")], cli=True) == 0
+
+
+def test_a_session_start_never_waits_for_the_background_run(tmp_path):
+    """The knowledgebase guard asks for this while a session starts. Its hook is ended after two minutes, and the session then
+    has no banners, no preferences and no alarm; the background run may wait two hours for a game."""
+    old = tmp_path / "old"
+    old.mkdir()
+    config = tmp_path / "housekeep.json"
+    config.write_text(json.dumps({"root": str(tmp_path)}), encoding="utf-8")
+    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    with worker_slot(tmp_path) as acquired:
+        assert acquired
+        got = subprocess.run([sys.executable, "-B", str(ROOT / "tools/housekeep.py"), "--config", str(config), "recycle",
+                              "--by-itself", str(old)], **flags, capture_output=True, text=True, timeout=30)
+    assert got.returncode == 1 and "nothing was done" in got.stderr and old.is_dir()

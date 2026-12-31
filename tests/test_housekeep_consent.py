@@ -162,6 +162,7 @@ def test_the_daily_run_acts_only_on_a_yes_and_otherwise_says_what_it_found(tmp_p
     root.mkdir()
     cfg = dict(h.DEFAULTS, root=root, approved_sha256=hd.code_sha256(), pause_while_running=[])
     consent.record(root, answer)
+    monkeypatch.setattr(hd, "low_priority", lambda: None)   # it would slow down every test after this one
     action = {"class": "recreatable", "path": str(root / "x"), "bytes": 3 * 1024 ** 3}
     monkeypatch.setattr(hd.housekeep, "plan", lambda cfg: {"rows": {}, "actions": [action], "coverage": {}})
     monkeypatch.setattr(hd.housekeep, "print_coverage", lambda doc: None)

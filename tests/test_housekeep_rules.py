@@ -54,6 +54,7 @@ class Fixture(unittest.TestCase):
         cfg_file.write_text(json.dumps({"agent_output": [str(self.out)], "live_roots": [str(self.d / "Data")],
                                         "root": str(self.d)}), encoding="utf-8")
         self.cfg = h.load_config(cfg_file)
+        del self.cfg["settings_file"]                     # these tests change the settings here and not in the file
         h._CMAKE_DIRS.clear()
 
     def tearDown(self):

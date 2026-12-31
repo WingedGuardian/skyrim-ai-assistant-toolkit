@@ -73,7 +73,7 @@ class PlanningTimeLimit(DailyDeferred):
     """The plan ran out of its time budget; the next run gets more (see next_plan_minutes)."""
 
 
-RETRY_AFTER_DEFERRAL_HOURS = 1
+RETRY_AFTER_DEFERRAL_HOURS = 0.25       # then the next hourly start does it; a full hour here made that start come too early
 WAIT_FOR_GAMES_S = 2 * 3600     # for all games of one run together: Windows ends the hourly task after 6 h (housekeep_task.py)
 LOOK_FOR_GAMES_EVERY_S = 60     # while waiting; each look starts a (hidden) program beside the game
 QUIET_AFTER_GAMES_S = 120       # a test closes one game and starts the next within a minute
@@ -191,6 +191,7 @@ class PlanningControl:
     def __init__(self, cfg, sha, *, dry=False, minutes=None):
         self.games = [] if dry else cfg.get("pause_while_running", housekeep.DEFAULTS["pause_while_running"])
         self.root = None if dry else cfg["root"]
+        self.cfg, self.code = cfg, sha
         if minutes is None:
             minutes = _plan_setting(cfg, "daily_plan_minutes")
         self.minutes = minutes
@@ -232,9 +233,8 @@ class PlanningControl:
         if self.root is not None and not self.reason and (force or time.monotonic() >= self.next_probe):
             try:
                 games = running_games(self.games, strict=True)
-                if not housekeep.consent.may_look(self.root):
-                    self.reason = "the user switched housekeep off"
-                if games:
+                self.reason = self.outdated()
+                if games and not self.reason:
                     self.reason, self.game = "game or VR runtime running: " + ", ".join(games), True
                 self.unanswered = 0
             except GameProbeUnavailable as exc:
@@ -243,6 +243,16 @@ class PlanningControl:
                     self.reason = str(exc)
             self.next_probe = time.monotonic() + 10
         return self.reason
+
+    def outdated(self):
+        """Why this run must not go on as it started, or "": what the user or an update changed since then."""
+        if not housekeep.consent.may_look(self.root):
+            return "the user switched housekeep off"
+        why = housekeep.settings_changed(self.cfg)
+        try:
+            return why or ("" if code_sha256() == self.code else "housekeep was updated while it ran")
+        except OSError as exc:                              # an update that is being copied right now
+            return "housekeep's own files cannot be read ({})".format(exc)
 
     def remaining(self):
         remaining = self.deadline - time.monotonic()
@@ -287,24 +297,29 @@ class PlanningControl:
         """Return once no game has run for a while. The plan may be hours old then: apply looks at everything again anyway."""
         if self.cache is not None:
             self.cache.commit()                             # Windows may be shut down while the game runs
-        quiet = 0.0
-        while quiet < QUIET_AFTER_GAMES_S:
-            if self.waited >= WAIT_FOR_GAMES_S:
-                raise GameRunning(self.reason)
-            before = time.monotonic()
-            time.sleep(LOOK_FOR_GAMES_EVERY_S)
-            passed = time.monotonic() - before
+        quiet, mark = 0.0, time.monotonic()
+
+        def not_planning():
+            nonlocal mark
+            passed, mark = time.monotonic() - mark, time.monotonic()
             self.waited += passed
             self.deadline += passed
             self.phase_start += passed
-            if not housekeep.consent.may_look(self.root):
-                self.reason, self.game = "the user switched housekeep off", False
-                raise DailyDeferred(self.reason)
+        while quiet < QUIET_AFTER_GAMES_S:
+            if self.waited >= WAIT_FOR_GAMES_S:
+                raise GameRunning(self.reason)
+            time.sleep(LOOK_FOR_GAMES_EVERY_S)
+            not_planning()                                  # before the question, whose own time limit is the plan's
+            outdated = self.outdated()
+            if outdated:
+                self.reason, self.game = outdated, False
+                raise DailyDeferred(outdated)
             try:
                 games = running_games(self.games, strict=True)
             except GameProbeUnavailable:
                 games = ["unknown"]                         # no answer is no sign that the game ended
-            quiet = 0.0 if games else quiet + passed
+            not_planning()
+            quiet = 0.0 if games else quiet + LOOK_FOR_GAMES_EVERY_S        # looks count, not the clock: the PC may have slept
         self.reason, self.game, self.unanswered = "", False, 0
         self.next_probe = time.monotonic() + 10
 
@@ -649,8 +664,8 @@ def run(cfg, dry=False, now=None) -> str:
                 summary = "planning stopped during {} because {} (dry run; nothing scheduled)".format(
                     control.phase_name, exc)
             else:
-                summary = "planning deferred during {} because {}; previous plan retained; next attempt in about " \
-                          "{} h with {:g} min".format(control.phase_name, exc, RETRY_AFTER_DEFERRAL_HOURS, next_minutes)
+                summary = "planning deferred during {} because {}; previous plan retained; next attempt within about " \
+                          "an hour with {:g} min".format(control.phase_name, exc, next_minutes)
         else:
             summary = "apply deferred because {}; complete plan retained".format(exc)
     except Exception as exc:
@@ -757,6 +772,9 @@ def clean_builds(cfg, dry=False) -> str:
     """Old builds lose what CMake and vcpkg make again (housekeep_builds.py) -> one line for the session, or "". It deletes
     only with this code approved AND builds.mode "delete"; otherwise it only writes the list, OLD-BUILDS.md. Housekeep's own
     Forever rules (Guard) are asked about every file."""
+    outdated = "" if dry else housekeep.settings_changed(cfg)
+    if outdated:                                            # the plan before this may have waited for hours
+        raise DailyDeferred(outdated)
     settings = dict(build_settings(cfg), mode=build_mode(cfg))
     if settings["mode"] == "off" or not settings["roots"]:
         return ""
@@ -786,6 +804,10 @@ def clean_builds(cfg, dry=False) -> str:
         end = limit.setdefault("end", time.monotonic() + cfg["daily_minutes"] * 60)
         if not housekeep.consent.may(cfg["root"], "builds"):
             return "the user switched cleaning off"
+        outdated = housekeep.settings_changed(cfg)
+        if outdated:
+            limit["gave way"] = outdated
+            return outdated
         running = running_games([*cfg["pause_while_running"], *COMPILERS])
         limit["gave way"] = "{} is running".format(", ".join(running)) if running else ""
         return limit["gave way"] or ("the time for today is up" if time.monotonic() > end else "")

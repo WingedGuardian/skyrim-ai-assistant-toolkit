@@ -13,6 +13,7 @@ from contextlib import contextmanager
 FASTER = 10
 LOOK_EVERY_S = 1
 ASK_FOR_GAMES_EVERY_S = 10
+ASK_AGAIN_BESIDE_A_GAME_S = 60         # each question starts a program, and housekeep may wait for the game for hours
 
 
 class _LastInput(c.Structure):
@@ -57,7 +58,7 @@ def faster_while_away(cfg, budget, games):
     slow, over, known = (budget.BYTE_RATE, budget.OPERATION_RATE), threading.Event(), [float("-inf"), []]
 
     def running():
-        if time.monotonic() - known[0] >= ASK_FOR_GAMES_EVERY_S:
+        if time.monotonic() - known[0] >= (ASK_AGAIN_BESIDE_A_GAME_S if known[1] else ASK_FOR_GAMES_EVERY_S):
             known[1] = games()
             known[0] = time.monotonic()
         return known[1]

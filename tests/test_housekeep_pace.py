@@ -1,5 +1,6 @@
 """How fast the background run works: slow beside the user, faster while nobody is at the PC, stopped while a game runs."""
 import os
+import threading
 import time
 from types import SimpleNamespace
 
@@ -63,6 +64,26 @@ def test_the_brake_is_loosened_while_away_and_is_back_when_the_user_is(monkeypat
         away[0] = True
         until(4000)
     assert (budget.OPERATION_RATE, budget.BYTE_RATE) == (400, 4), "nothing stays loosened after the run"
+
+
+@pytest.mark.parametrize("games, questions", [(["SkyrimVR.exe"], 2), ([], 12)])
+def test_windows_is_asked_less_often_while_a_game_runs(monkeypatch, games, questions):
+    """In VR nobody touches the mouse, so this asks all the time, and each question starts a program beside the game."""
+    asked, over, tick = [], threading.Event(), [0]
+    monkeypatch.setattr(pace, "LOOK_EVERY_S", 0)
+    monkeypatch.setattr(pace.time, "monotonic", lambda: tick[0])
+
+    def away(cfg, running):
+        if tick[0] < 120:
+            running()
+            tick[0] += 1
+        else:
+            over.set()
+        return False
+    monkeypatch.setattr(pace, "away", away)
+    with pace.faster_while_away({}, SimpleNamespace(BYTE_RATE=4, OPERATION_RATE=400), lambda: asked.append(1) or games):
+        assert over.wait(20)
+    assert len(asked) == questions
 
 
 def test_the_brake_reads_its_rates_while_it_runs():

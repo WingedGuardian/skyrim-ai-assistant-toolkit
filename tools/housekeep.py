@@ -213,7 +213,22 @@ def load_config(path: Path | None) -> dict:
     if not cfg["archive_root"]:
         cfg["archive_root"] = str(cfg["root"] / ".claude" / "archive")
     cfg["archive_root"] = str(_abs(cfg,cfg["archive_root"]))
+    cfg["settings_file"], cfg["settings_file_there"] = str(p), p.is_file()
     return cfg
+
+
+def settings_changed(cfg) -> str:
+    """Why the settings this run started with no longer hold, or "". A run can wait for hours while the user is at the PC, and
+    an approval they withdraw or a rule they add meanwhile must count for it too."""
+    if "settings_file" not in cfg:                          # made by hand: a test, or a caller with its own
+        return ""
+    path = Path(cfg["settings_file"])
+    try:
+        if not cfg["settings_file_there"] and not path.exists():
+            return ""                                       # it runs on the defaults, as it did at the start
+        return "" if load_config(path) == cfg else "the settings were changed while it ran"
+    except (OSError, ValueError) as exc:
+        return "the settings cannot be read ({})".format(exc)
 
 
 def _abs(cfg, p) -> Path:
@@ -802,19 +817,23 @@ def flush_to_disk(path) -> None:
         os.fsync(stream.fileno())
 
 
-def archive_and_delete(cfg, action, extra, ha) -> dict:
+def archive_and_delete(cfg, action, extra, ha, taken_back=lambda: "") -> dict:
     """Zip one finished folder, prove the zip, then delete the original -> what stayed, {path: why}. Folder by folder, so
-    that each one's space is free before the next is zipped. A zip that cannot be proven leaves the folder as it was."""
+    that each one's space is free before the next is zipped. A zip that cannot be proven leaves the folder as it was, and so
+    does a user who took the permission back: TAKEN_BACK() says why, since a large folder is zipped for half an hour and more."""
     record = ha.archive_folder(Path(action["path"]), Path(action["nas"]), None, extra)
-    place = _abs(cfg, cfg["archive_root"] or ".claude/archive")
+    place, proven = _abs(cfg, cfg["archive_root"] or ".claude/archive"), "not proven"
     try:
         if _archive_named(cfg) and destination.stranger(place):
             raise OSError("{} went away while it was used".format(place))
         flush_to_disk(record["zip"])
         ha.verify_source(Path(action["path"]), record)
+        why, proven = taken_back(), "proven, but not used"
+        if why:
+            raise OSError(why)
     except (OSError, ValueError, ha.ArchiveError) as exc:
         os.unlink(Path(action["path"]) / ha.STUB)       # written a moment ago; it would say that this folder is archived
-        raise OSError("the original stays, its zip is not proven: {} ({})".format(record["zip"], exc)) from exc
+        raise OSError("the original stays, its zip is {}: {} ({})".format(proven, record["zip"], exc)) from exc
     return {path: why for path, why in delete_archived(action["path"], record, ha._hash).items() if why}
 
 
@@ -2414,6 +2433,11 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
             pause_reason = "the user switched cleaning off"
         return bool(pause_reason)
 
+    def taken_back():
+        if agreed and "archive" not in consent.classes(cfg["root"]):
+            return "the user switched cleaning off"
+        return settings_changed(cfg)
+
     def did(action):
         print("  DONE     {:<11} {}".format(action["class"], action["path"]))
 
@@ -2491,7 +2515,7 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
                     place = archive_place(cfg, Path(a["path"]), a["bytes"])      # the plan may be hours old
                     if place["folder"] is None:
                         raise OSError(place["why"])
-                    left = archive_and_delete(cfg, a, extra, ha)
+                    left = archive_and_delete(cfg, a, extra, ha, taken_back)
                     if left:
                         report_archive_leftovers(ha, a, {"zip": a["nas"]}, left)
                         failed += 1
@@ -2963,6 +2987,9 @@ def _builds_alone(cfg, state: Path, daily) -> None:
         _add_to_note(state, note)
 
 
+LATEST_START_S = 3.5 * 3600     # the look and the builds can take 3 h, and Windows ends the hourly task after 6 (housekeep_task.py)
+
+
 def session(cfg, state: Path, *, hourly=False) -> int:
     """The session-start job: sweep the toolkit's temp dirs, then write a one-line note for the next banner when
     something needs the user (free space near the floor, Codex sessions or worktrees past their threshold).
@@ -2971,7 +2998,7 @@ def session(cfg, state: Path, *, hourly=False) -> int:
     becomes the next session's note. HOURLY: started by Windows (housekeep_task.py) and not by a session. What was deleted
     is kept until a session has read it. SKYGUARD_HOUSEKEEP_SWEEP=off: nothing, and no hourly start either: Windows would
     not know about that switch."""
-    now, no_task = time.time(), ""
+    now, no_task, began = time.time(), "", time.monotonic()
     off = sweep_switched_off() or hourly and not housekeep_task.may_run(cfg["root"], now)
     try:
         if off:
@@ -2999,6 +3026,11 @@ def session(cfg, state: Path, *, hourly=False) -> int:
 
     def game():
         return ", ".join(daily.running_games(cfg["pause_while_running"]))
+
+    def in_time():
+        hours = (time.monotonic() - began) / 3600
+        if hours * 3600 > LATEST_START_S:
+            raise daily.DailyDeferred("this run has already taken {:.1f} hours".format(hours))
 
     def gives_way():
         return game() or ("" if consent.may(cfg["root"], "temp") else "the user switched it off")
@@ -3065,6 +3097,7 @@ def session(cfg, state: Path, *, hourly=False) -> int:
                 type(e).__name__, e, daily.f(cfg, "LOG")))
             urgent.append(daily.failed(cfg, "daily run", e))
         try:                                      # each part on its own: one that fails does not stop the next
+            in_time()
             note = daily.look(cfg)
             daily.worked(cfg, "look at the work folders")
             if note:
@@ -3077,6 +3110,7 @@ def session(cfg, state: Path, *, hourly=False) -> int:
             urgent.append(daily.failed(cfg, "look at the work folders", e))
         urgent.append(daily.look_overdue(cfg))
         try:
+            in_time()
             with _told(cfg, "cleanup of old builds") as did:
                 note = daily.clean_builds(cfg)
                 if note.startswith("deleted "):
@@ -3291,8 +3325,10 @@ def main(argv, *, cli=False) -> int:
         if cli and cmd not in ("announce", "version", "consent", "accept", "archive-to"):     # these clean nothing
             # A command the user asked for (user, 2026-11-29): it waits for a running background job, saying so,
             # then runs at below-normal priority with no hard caps and no pacing.
-            from modding_harness.housekeep_budget import run as run_budgeted
-            return run_budgeted(cfg["root"], lambda: _run(cmd, args, cfg), directed=True)
+            from modding_harness.housekeep_budget import DIRECTED_WAIT, run as run_budgeted
+            # A session start asks for "recycle --by-itself" and may take only two minutes: it never waits for the slot.
+            wait = 0 if args[:1] == ["--by-itself"] else DIRECTED_WAIT
+            return run_budgeted(cfg["root"], lambda: _run(cmd, args, cfg), directed=True, wait=wait)
         return _run(cmd, args, cfg)
     except Exception as e:                           # fail closed: a protection that cannot be evaluated refuses
         if not isinstance(e, (ProtectionUnavailable, OSError, ValueError, KeyError)) \
