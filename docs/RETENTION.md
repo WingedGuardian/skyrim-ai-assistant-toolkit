@@ -350,7 +350,8 @@ then keeps what is recycled only that long.
 
 Finished folders are zipped to `archive_root` (default `.claude/archive`, on the same drive: evidence and logs
 compress several times over). Anything protected in a finished folder (a Forever name, linked evidence, a nested
-`.housekeep-keep`) stays where it is; the zip holds a verified copy and the rest of the folder is retired. Age never proves an archive obsolete. Point
+`.housekeep-keep`) stays where it is; the zip holds a verified copy and the rest of the folder is retired. The list counts only what leaves the drive, and a folder of which
+nothing would leave is not zipped. Age never proves an archive obsolete. Point
 `archive_root` at another drive or a NAS share if you have one, and add `archive_roots` entries (`{"folder":
 days}`) for folders of your own whose subfolders should be archived after that many idle days. Restore a folder
 with `python tools/housekeep.py restore "<folder>/ARCHIVED.md"`; it refuses to overwrite anything.

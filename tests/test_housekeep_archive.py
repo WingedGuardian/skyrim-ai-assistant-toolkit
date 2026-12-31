@@ -512,7 +512,7 @@ class Selection(DoneTest):
         self.assertEqual([], self.plan_paths()[0])
 
     def test_budget_never_shortens_an_archive_roots_age(self):
-        root = self.d / "backups"                            # root age 14 > min_idle_days 7
+        root = self.d / "old-downloads"                      # root age 14 > min_idle_days 7
         touch(root / "ten-days" / "x.bin", mtime=time.time() - 10 * DAY)
         touch(root / "twenty-days" / "x.bin", mtime=time.time() - 20 * DAY)
         self.cfg["archive_roots"] = {str(root): 14}

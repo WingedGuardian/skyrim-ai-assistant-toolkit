@@ -784,6 +784,7 @@ def test_what_is_planned_already_does_not_count_when_a_later_folder_turns_out_la
         fingerprint, wrote, read = exact(folder)
         return [fingerprint[0], sizes[folder.name] * gib, fingerprint[2]], wrote, now if folder.name == "b" else read       # b is in use
     monkeypatch.setattr(h, "archive_facts", exact_sizes)
+    monkeypatch.setattr(h, "archive_leaves", lambda folder, guard: sizes[folder.name] * gib)
     cfg["budget_gib"] = 98
     hd.run(cfg)
     assert sorted(planned(cfg)) == ["a"], "by its age; what stays is 49 of 98 GiB, so c and d may stay their full time"

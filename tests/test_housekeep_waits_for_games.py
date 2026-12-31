@@ -542,7 +542,8 @@ def test_a_folder_stays_when_the_user_takes_the_permission_back_while_it_is_zipp
     monkeypatch.setattr(archive, "archive_folder", zipping)
     monkeypatch.setattr(h, "check", lambda *a: "")
     monkeypatch.setattr(h, "archive_place", lambda *a: {"folder": cfg["root"], "why": ""})
-    result = h.apply({"actions": [{"class": "archive", "path": str(folder), "nas": str(cfg["root"] / "zips"), "bytes": 5}]}, cfg, summary=True)
+    result = h.apply({"actions": [{"class": "archive", "path": str(folder), "nas": str(cfg["root"] / "zips"), "bytes": 5,
+                                   "fingerprint": [1, 5, 0]}]}, cfg, summary=True)
     assert (folder / "notes.txt").exists() is bool(take_back) and result["failed"] == bool(take_back), result
     assert not take_back or not (folder / archive.STUB).exists()
 

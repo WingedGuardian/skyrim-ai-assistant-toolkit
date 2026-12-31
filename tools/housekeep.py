@@ -837,6 +837,9 @@ def archive_and_delete(cfg, action, extra, ha, taken_back=lambda: "") -> dict:
     return {path: why for path, why in delete_archived(action["path"], record, ha._hash).items() if why}
 
 
+ARCHIVED_STAYS = "kept: stays here when its folder is archived (backups, notes, evidence)"
+
+
 def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tuple:
     """([action], rows) for every done folder due: closed first, then by age; over budget, down to min_idle_days."""
     tokens, cwds = live_state_tokens(cfg), rb_job_cwds()
@@ -952,7 +955,17 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
             held_back[place["why"]] = held_back.get(place["why"], 0) + (0 if from_root else fp[1])
             continue
         label = re.sub(r"[^\w.-]+", "_", t.parent.name) or "root"
-        action = {"class": "archive", "path": str(t), "bytes": fp[1], "fingerprint": list(fp),
+        try:
+            leaves = min(archive_leaves(t, guard), fp[1])
+        except OSError as exc:                                  # it changed meanwhile, or holds a link: its size is unknown now
+            inventory["candidates_held"] += 1
+            inventory["candidates_inspected"] -= 1
+            held.append({"path": str(t), "reason": str(exc), "bytes": None, "scope": "archive"})
+            continue
+        if not leaves:
+            keep("kept: archive folder done, but nothing of it would leave (backups, notes, evidence)", fp[1], from_root)
+            continue
+        action = {"class": "archive", "path": str(t), "bytes": leaves, "fingerprint": list(fp),
                   "nas": str(Path(cfg["archive_root"]) / label), "idle_days": round(idle, 1),
                   "closed": closed}
         if read > recent:
@@ -962,7 +975,9 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
             keep("kept: archive scope ("+why+")",fp[1],from_root)
             continue
         actions.append(action)
-        total -= fp[1]
+        # Counted here for every folder: the file-level loop leaves out a folder that is archived.
+        rows[ARCHIVED_STAYS] = rows.get(ARCHIVED_STAYS, 0) + fp[1] - leaves
+        total -= leaves
         over = cfg["budget_gib"] and total > cfg["budget_gib"] * GIB
     return actions, rows, pins, measured
 
@@ -1037,6 +1052,19 @@ def archive_keeps(task: Path, guard) -> list:
         pinned = under_pin(Path(dp) / "x", task)
         keep += [_key(os.path.join(dp, f)) for f in fs if pinned or guard.why_protected(os.path.join(dp, f))]
     return keep
+
+
+def archive_extra(task: Path, guard) -> list:
+    """What stays in TASK when it is archived, on top of the archive module's own README and receipts."""
+    below = _key(task) + os.sep
+    return [x for x in guard.tracked | guard.links if x.startswith(below)] + archive_keeps(task, guard)
+
+
+def archive_leaves(task: Path, guard) -> int:
+    """Bytes that leave the drive when TASK is archived: asked of the rule that later picks what is deleted."""
+    ha = _archive_module()
+    victims = ha._victims(task, ha.keep_local(task, archive_extra(task, guard)))
+    return sum(f.lstat().st_size for v in victims for f in ([v] if not v.is_dir() else walk_files(v)))
 
 
 def folder_protection(folder: Path, guard) -> str:
@@ -2504,15 +2532,14 @@ def apply(plan_doc: dict, cfg, only=None, recycler=recycle, now: float | None = 
                     to_recycle.append(a)
                 elif cls == "archive":
                     ha = _archive_module()
-                    k = _key(a["path"]) + os.sep
-                    extra = [x for x in guard.tracked | guard.links if x.startswith(k)] + archive_keeps(Path(a["path"]), guard)
+                    extra = archive_extra(Path(a["path"]), guard)
                     if paused(force=True) or (deadline is not None and deadline < time.time()):
                         deferred += 1
                         continue
                     if goes_to_bin:
                         archived.append((a, ha.archive_folder(Path(a["path"]), Path(a["nas"]), None, extra)))
                         continue
-                    place = archive_place(cfg, Path(a["path"]), a["bytes"])      # the plan may be hours old
+                    place = archive_place(cfg, Path(a["path"]), a["fingerprint"][1])     # the plan may be hours old
                     if place["folder"] is None:
                         raise OSError(place["why"])
                     left = archive_and_delete(cfg, a, extra, ha, taken_back)

@@ -318,3 +318,72 @@ def test_the_user_hears_about_finished_work_with_nowhere_to_go(install, monkeypa
     monkeypatch.setattr(hd.housekeep_space, "bytes_now", lambda *args: item["bytes"])
     text = hd.space_note(cfg)
     assert "old-task" in text and "would not save enough" in text and "archive_root" in text
+
+
+def old_backup(tmp_path, name="DevBench-1.39"):
+    """A mod's backup: housekeep never removes a file below a folder named "backup", so archiving it frees nothing."""
+    folder = tmp_path / "mods/backups" / name
+    folder.mkdir(parents=True)
+    (folder / "devbench.dll").write_bytes(b"x" * 90_000)
+    os.utime(folder / "devbench.dll", (time.time() - 30 * DAY,) * 2)
+    return folder
+
+
+def test_a_folder_of_which_nothing_would_leave_is_not_archived(install, tmp_path):
+    """2026-12-30: 1.6 GB of mod backups were zipped, stayed on the drive and were reported as freed."""
+    cfg, _, nas = install
+    backup = old_backup(tmp_path)
+    cfg["archive_roots"] = {str(backup.parent): 7}
+    plan = h.plan(cfg, only={"archive"})
+    assert [Path(a["path"]).name for a in plan["actions"]] == ["old-task"]
+    assert sum(size for row, size in plan["rows"].items() if "nothing of it would leave" in row) == 90_000
+    assert h.accounting(plan["rows"], plan["actions"]) == "OK"
+    h.apply(plan, cfg, only={"archive"}, summary=True, recycler=forbidden)
+    assert (backup / "devbench.dll").exists() and not (backup / "ARCHIVED.md").exists()
+    assert [z.name for z in nas.rglob("*.zip")] == ["old-task.zip"]
+
+
+def test_only_what_leaves_the_drive_is_counted(install):
+    cfg, task, _ = install
+    held = task / "backup of the settings"
+    held.mkdir()
+    (held / "a.ini").write_bytes(b"y" * 70_000)
+    os.utime(held / "a.ini", (time.time() - 30 * DAY,) * 2)
+    leaves, stays = (task / "deep/data.txt").stat().st_size, 70_000 + (task / "README.md").stat().st_size
+    plan = h.plan(cfg, only={"archive"})
+    action, = plan["actions"]
+    assert action["bytes"] == leaves
+    assert sum(size for row, size in plan["rows"].items() if "stays here" in row) == stays
+    assert sum(plan["rows"].values()) == leaves + stays and h.accounting(plan["rows"], plan["actions"]) == "OK"
+    done = h.apply(plan, cfg, only={"archive"}, summary=True, recycler=forbidden)
+    assert done["failed"] == 0 and round(done["gib"] * h.GIB) == leaves
+    assert (held / "a.ini").exists() and not (task / "deep").exists()
+
+
+def test_the_archive_needs_room_for_the_whole_folder(install, monkeypatch):
+    """The zip also holds what stays here."""
+    cfg, task, _ = install
+    whole = sum(p.stat().st_size for p in task.rglob("*") if p.is_file())
+    asked, real = [], h.archive_place
+    monkeypatch.setattr(h, "archive_place", lambda cfg, folder, size: asked.append(size) or real(cfg, folder, size))
+    run(cfg)
+    assert asked == [whole, whole]
+
+
+def test_a_folder_that_cannot_be_measured_is_held_and_the_rest_goes_on(install, monkeypatch):
+    cfg, task, _ = install
+    other = task.with_name("another-task")
+    other.mkdir()
+    (other / "data.txt").write_bytes(b"z" * 80_000)
+    os.utime(other / "data.txt", (time.time() - 30 * DAY,) * 2)
+    real = h.archive_leaves
+
+    def gone(folder, guard):
+        if folder.name == "old-task":
+            raise FileNotFoundError("deleted meanwhile")
+        return real(folder, guard)
+    monkeypatch.setattr(h, "archive_leaves", gone)
+    plan = h.plan(cfg, only={"archive"})
+    assert [Path(a["path"]).name for a in plan["actions"]] == ["another-task"]
+    assert ["old-task"] == [Path(i["path"]).name for i in plan["coverage"]["held"]]
+    assert h.accounting(plan["rows"], plan["actions"]) == "OK"
