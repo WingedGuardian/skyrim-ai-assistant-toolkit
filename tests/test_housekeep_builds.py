@@ -530,6 +530,15 @@ class Libraries(Base):
             self.assertEqual(self.clear(store)["bytes"], 0)
         self.assertTrue((self.old / "vcpkg_installed/x64/lib/z.lib").exists())
 
+    def test_a_reason_to_stop_holds_for_the_libraries_after_it(self):
+        store = self.store()
+        doc = hb.plan(self.cfg, now=NOW)
+        doc["libraries"].insert(0, dict(doc["libraries"][0], folder="another"))
+        reasons = iter(["", "a game is running"])
+        done = self.clear(store, doc, stop=lambda: next(reasons, ""))
+        self.assertEqual([why for _, why in done["left"]], ["a game is running"] * 2)
+        self.assertTrue((self.old / "vcpkg_installed/x64/lib/z.lib").exists())
+
     def test_without_a_store_or_with_a_reason_to_stop_they_stay(self):
         store = self.store()
         self.assertEqual(self.clear(None)["bytes"], 0)
