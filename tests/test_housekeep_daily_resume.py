@@ -17,7 +17,9 @@ def daily(tmp_path, monkeypatch):
     cfg = dict(h.DEFAULTS, root=tmp_path, live_roots=["live"], min_bytes=1)
     cfg["approved_sha256"] = hd.code_sha256()
     clock = SimpleNamespace(now=1_000, tick=0)
-    monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.tick))
+    def sleep(seconds):
+        clock.tick += seconds
+    monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.tick, sleep=sleep))
     monkeypatch.setattr(hd, "low_priority", lambda: None)
     monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: [])
     live = tmp_path / "live"

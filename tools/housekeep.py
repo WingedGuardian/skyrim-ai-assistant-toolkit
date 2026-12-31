@@ -230,9 +230,23 @@ daily_planning = ContextVar("daily_planning", default=None)
 
 
 def planning_checkpoint():
+    """Stop here when a game starts or the time is up. The daily plan does the piece it is in over after the game."""
     control = daily_planning.get()
     if control is not None:
         control.check()
+
+
+def planning_rest():
+    """planning_checkpoint for a place where no file and no folder is open: the daily plan waits here while a game runs."""
+    control = daily_planning.get()
+    if control is not None:
+        control.rest()
+
+
+def planning_unit(work):
+    """WORK(), which opens files or folders: see PlanningControl.unit."""
+    control = daily_planning.get()
+    return work() if control is None else control.unit(work)
 
 
 def planning_phase(name):
@@ -347,7 +361,7 @@ def newest_mtime(folder: Path) -> float:
         newest = folder.stat().st_mtime
         for dp, dirs, files in os.walk(folder, onerror=walk_error):
             for name in dirs + files:
-                planning_checkpoint()
+                planning_rest()
                 newest = max(newest, os.stat(os.path.join(dp, name)).st_mtime)
         return newest
     except OSError:
@@ -385,7 +399,7 @@ def tracked_files(root: Path) -> set:
         out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"], capture_output=True, timeout=planning_timeout(120),
                              **NO_WINDOW)
     except (OSError, subprocess.SubprocessError) as e:
-        planning_checkpoint()
+        planning_rest()
         if isinstance(e, OSError) and not _in_git_work_tree(root):
             return set()                         # no git, and no repository either: nothing here is tracked
         raise ProtectionUnavailable("git tracked-file protection unavailable ({}: {})".format(type(e).__name__, e)) from e
@@ -440,7 +454,7 @@ def evidence_links(cfg) -> set:
         views |= {re.sub(r"\\([!\"#$%&'()*+,./:;<=>?@\[\]^_`{|}~\\-])", r"\1", s) for s in tuple(views)}
         for view in views:
             for number, line in enumerate(view.splitlines(), 1):
-                planning_checkpoint()
+                planning_rest()
                 for pattern, base in ((start_re, cfg["root"]), (doc_re, p.parent)):
                     if pattern is None:
                         continue
@@ -462,7 +476,7 @@ def evidence_links(cfg) -> set:
                         seen.add(identity)
                         ends = [i for i, ch in enumerate(tail) if ch.isspace() or ch in ")]\"'`<>|.,;:*"]
                         for end in ends + [len(tail)]:
-                            planning_checkpoint()
+                            planning_rest()
                             candidate = tail[:end]
                             if candidate:
                                 budget -= len(candidate)
@@ -573,7 +587,7 @@ class Guard:
                     self.tracked.update(tracked_files(Path(folder)))
                     why = ""
             except (OSError, subprocess.SubprocessError, ProtectionUnavailable):
-                planning_checkpoint()
+                planning_rest()
         elif folder != root and parent != folder:
             why = self._nested_repository(parent)
         self.nested[folder] = why
@@ -597,7 +611,7 @@ def task_folders(cfg, held=None):
 
     def visit(folder: Path):
         for e in sorted(os.scandir(folder), key=lambda e: e.name):
-            planning_checkpoint()
+            planning_rest()
             p = Path(e.path)
             try:
                 info = p.lstat()
@@ -722,7 +736,7 @@ def is_done(task: Path, idle_days: float, tokens: set, cwds: list, guard) -> str
     if any(c == k or c.startswith(k + os.sep) for c in cwds):
         return "a running rb job works here"
     for dp, dirs, files in os.walk(task):
-        planning_checkpoint()
+        planning_rest()
         if ".git" in dirs or ".git" in files:
             return "a git repository"
         for f in files:
@@ -766,7 +780,7 @@ def _folder_users(cfg, folders):
         print("  NOTE every recent read keeps its folder, a search's too: the last walk through the work folders is missing, older than "
               "3 days or did not cover them all, so builds that use them are not known")
     return housekeep_reads.Users(cfg["root"], folders, builds, daily.housekeep_builds._config_texts,
-                                 planning_checkpoint)
+                                 planning_rest)
 
 
 def _archive_named(cfg) -> bool:
@@ -853,7 +867,7 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
             return read
         return housekeep_reads.last_use(windows, searched, read)
     for t, days, from_root in cands:
-        planning_checkpoint()
+        planning_rest()
         try:
             if hinted:
                 facts = _daily_task_facts(t)
@@ -884,7 +898,7 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
     measured = total
     over = cfg["budget_gib"] and total > cfg["budget_gib"] * GIB
     for _, _, t, days, fp, idle, closed, from_root in info:
-        planning_checkpoint()
+        planning_rest()
         if marked(t) and fp[1] >= cfg["pin_warn_gib"] * GIB:
             pins.append((t, fp[1]))
 
@@ -948,11 +962,11 @@ def walk_files(target: Path, strict=False):
         yield target
         return
     for dp, dirs, fn in os.walk(target, onerror=failed):
-        planning_checkpoint()
+        planning_rest()
         if strict:
             os.stat(dp)
         for name in dirs + fn:
-            planning_checkpoint()
+            planning_rest()
             p = Path(dp) / name
             if linked(p):
                 raise OSError("symbolic link or reparse point inside cleanup target: {}".format(p))
@@ -1084,7 +1098,7 @@ def _live_directory_entries(root, collect_rows, control):
     """Traverse live roots, reusing identity-checked completed listings for daily plans."""
     pending = [root]
     while pending:
-        planning_checkpoint()
+        planning_rest()
         directory = pending.pop()
         if directory != root and os.path.islink(directory):
             continue  # As with os.walk, skip symlinked subdirectories.
@@ -1096,7 +1110,7 @@ def _live_directory_entries(root, collect_rows, control):
                                                _live_listing_valid)
             except OSError:
                 # Use the available hints now, but let another run retry an incomplete listing.
-                listing = _live_listing(directory, collect_rows, None)
+                listing = control.unit(lambda: _live_listing(directory, collect_rows, None))
         if listing is not None:
             children, rows = listing
             pending.extend(directory / name for name in reversed(children))
@@ -1120,7 +1134,7 @@ def live_index(cfg):
     def files(entries, names, *, strict):
         rows = []
         for name in names:
-            planning_checkpoint()
+            planning_rest()
             if _state_reference(name, state):
                 continue
             try:
@@ -1134,13 +1148,13 @@ def live_index(cfg):
         return rows
 
     for r in cfg["live_roots"]:
-        planning_checkpoint()
+        planning_rest()
         root = _abs(cfg, r)
         if not root.is_dir():
             continue
         for directory, rows in _live_directory_entries(root, files, control):
             for size, name in rows:
-                planning_checkpoint()
+                planning_rest()
                 if size >= cfg["min_bytes"] and not _state_reference(name, state):
                     idx.setdefault(size, []).append(str(directory / name))
     return idx
@@ -1235,7 +1249,7 @@ def manifest_references(cfg):
             if not plain_path(Path(dp)) or not all(plain_path(Path(dp) / name) for name in dirs):
                 raise ValueError("manifest directory is a link")
             for name in files:
-                planning_checkpoint()
+                planning_rest()
                 path = Path(dp) / name
                 if not plain_path(path):
                     raise ValueError("manifest is a link")
@@ -1380,7 +1394,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
     wants = (lambda *classes: True) if not only else (lambda *classes: bool(set(classes) & set(only)))
 
     def count(row, n):
-        planning_checkpoint()
+        planning_rest()
         rows[row] = rows.get(row, 0) + n
 
     def act(action, row):
@@ -1448,7 +1462,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
     planning_phase("file candidates and content proofs")
     tokens = live_state_tokens(cfg) if tasks else set()
     for task, state in tasks:
-        planning_checkpoint()
+        planning_rest()
         named = named_in_live_state(task, tokens)
         if state == "active" and not cfg["staging_roots"] and os.name == "nt" and daily_planning.get() is not None:
             # Nothing in it is a candidate, and the walk that found it active also added up its size.
@@ -1505,7 +1519,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
                 h = blake(f)
                 match = None
                 for lp in live[size]:
-                    planning_checkpoint()
+                    planning_rest()
                     if lp not in live_hash:
                         try:
                             resolved = Path(lp).resolve(strict=True)
@@ -1618,7 +1632,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
                 prev_path = p
 
     # ---- ordinary archives are reviewed independently of age-based retention settings
-    archive_review = review_archives(cfg, guard) if wants('expire') else {}
+    archive_review = planning_unit(lambda: review_archives(cfg, guard)) if wants('expire') else {}
     for row in archive_review.get('rows', []):
         if row['state']=='review retirement' and archive_review['state']=='complete':
             act({'class':'expire','path':row['path'],'bytes':row['bytes'],'mtime':row['mtime'],

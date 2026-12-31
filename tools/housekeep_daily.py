@@ -65,11 +65,18 @@ class DailyDeferred(RuntimeError):
     """The daily run must yield at the next safe boundary."""
 
 
+class GameRunning(DailyDeferred):
+    """A game runs. While planning, PlanningControl waits for its end; a run that applies its plan stops."""
+
+
 class PlanningTimeLimit(DailyDeferred):
     """The plan ran out of its time budget; the next run gets more (see next_plan_minutes)."""
 
 
 RETRY_AFTER_DEFERRAL_HOURS = 1
+WAIT_FOR_GAMES_S = 2 * 3600     # for all games of one run together: Windows ends the hourly task after 6 h (housekeep_task.py)
+LOOK_FOR_GAMES_EVERY_S = 60     # while waiting; each look starts a (hidden) program beside the game
+QUIET_AFTER_GAMES_S = 120       # a test closes one game and starts the next within a minute
 INCOMPLETE = "housekeep plan incomplete"
 
 
@@ -192,6 +199,9 @@ class PlanningControl:
         self.next_probe = 0
         self.unanswered = 0
         self.reason = ""
+        self.game = False       # REASON is a game, and not something else
+        self.waited = 0.0       # seconds, for games; they are no planning time
+        self.working = 0        # how deep in unit(): a file or a folder may be open
         self.scope = hashlib.sha256((sha + "\0" + json.dumps(cfg, sort_keys=True, default=str)).encode()).hexdigest()
         self.path = None if dry else f(cfg, "PROGRESS")
         self.cache = None
@@ -205,11 +215,16 @@ class PlanningControl:
         self.timings.append((self.phase_name, now - self.phase_start))
         self.phase_name = name
         self.phase_start = now
-        self.check()
+        self.rest()
 
     def timing_note(self):
         entries = self.timings + [(self.phase_name, time.monotonic() - self.phase_start)]
-        return ", ".join("{} {:.1f}s".format(phase, seconds) for phase, seconds in entries)
+        waited = ["waited {:.0f} min for games".format(self.waited / 60)] if self.waited else []
+        return ", ".join(["{} {:.1f}s".format(phase, seconds) for phase, seconds in entries] + waited)
+
+    def spent(self):
+        """Seconds this run has planned, without the waiting."""
+        return time.monotonic() - self.started - self.waited
 
     def pause(self, *, force=False):
         """Why to stop, or "". FORCE asks Windows now and is used before anything is written, moved or deleted: there one
@@ -220,7 +235,7 @@ class PlanningControl:
                 if not housekeep.consent.may_look(self.root):
                     self.reason = "the user switched housekeep off"
                 if games:
-                    self.reason = "game or VR runtime running: " + ", ".join(games)
+                    self.reason, self.game = "game or VR runtime running: " + ", ".join(games), True
                 self.unanswered = 0
             except GameProbeUnavailable as exc:
                 self.unanswered += 1
@@ -240,8 +255,58 @@ class PlanningControl:
         reason = self.pause(force=force)
         if reason:
             self.remaining()  # a game probe cut short by the end of the budget is a cut-off, not a game
-            raise DailyDeferred(reason)
+            raise (GameRunning if self.game else DailyDeferred)(reason)
         self.remaining()
+
+    def rest(self, *, force=False):
+        """check(), at a place where no file and no folder is open: there a game is waited for and planning goes on. Starting
+        over cost up to an hour each time, and on a day with many tests no plan was ever finished (2026-12-30)."""
+        try:
+            self.check(force=force)
+        except GameRunning:
+            if self.working:
+                raise                       # unit() closes what is open first
+            self.wait_for_games()
+
+    def unit(self, work):
+        """WORK(), done over from its start when a game cuts it off: an open folder cannot be renamed and an open file not
+        replaced, so nothing stays open for the length of a game."""
+        self.rest()
+        while True:
+            self.working += 1
+            try:
+                return work()
+            except GameRunning:
+                if self.working > 1:
+                    raise
+            finally:
+                self.working -= 1
+            self.wait_for_games()
+
+    def wait_for_games(self):
+        """Return once no game has run for a while. The plan may be hours old then: apply looks at everything again anyway."""
+        if self.cache is not None:
+            self.cache.commit()                             # Windows may be shut down while the game runs
+        quiet = 0.0
+        while quiet < QUIET_AFTER_GAMES_S:
+            if self.waited >= WAIT_FOR_GAMES_S:
+                raise GameRunning(self.reason)
+            before = time.monotonic()
+            time.sleep(LOOK_FOR_GAMES_EVERY_S)
+            passed = time.monotonic() - before
+            self.waited += passed
+            self.deadline += passed
+            self.phase_start += passed
+            if not housekeep.consent.may_look(self.root):
+                self.reason, self.game = "the user switched housekeep off", False
+                raise DailyDeferred(self.reason)
+            try:
+                games = running_games(self.games, strict=True)
+            except GameProbeUnavailable:
+                games = ["unknown"]                         # no answer is no sign that the game ended
+            quiet = 0.0 if games else quiet + passed
+        self.reason, self.game, self.unanswered = "", False, 0
+        self.next_probe = time.monotonic() + 10
 
     def __enter__(self):
         self.check(force=True)
@@ -282,7 +347,9 @@ class PlanningControl:
         return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
     def remember(self, kind, path, identity, collect, *, validate=None):
-        self.check()
+        return self.unit(lambda: self._remember(kind, path, identity, collect, validate))
+
+    def _remember(self, kind, path, identity, collect, validate):
         if self.cache is None:
             return collect()
         key = os.path.normcase(os.path.abspath(path))
@@ -308,6 +375,9 @@ class PlanningControl:
         return result
 
     def hash_file(self, path, collect):
+        return self.unit(lambda: self._hash_file(path, collect))
+
+    def _hash_file(self, path, collect):
         # Metadata is only a cache key here. No saved hash can replace a proof before mutation.
         before = self.identity(path)
 
@@ -320,6 +390,9 @@ class PlanningControl:
         return self.remember("hash", path, before, prove)
 
     def live_listing(self, directory, scan, validate):
+        return self.unit(lambda: self._live_listing(directory, scan, validate))
+
+    def _live_listing(self, directory, scan, validate):
         try:
             stamp = self.identity(directory)
         except OSError:
@@ -519,16 +592,22 @@ def run(cfg, dry=False, now=None) -> str:
             token = housekeep.daily_planning.set(control)
             try:
                 with control:
-                    complete = housekeep.plan(cfg)
+                    try:
+                        complete = housekeep.plan(cfg)
+                    except OSError as exc:
+                        if not control.waited or isinstance(exc, housekeep.ProtectionUnavailable):
+                            raise
+                        # listed before a game and gone after it: the next run lists it anew, in an hour and not tomorrow
+                        raise DailyDeferred("a file changed during the wait for a game ({})".format(exc)) from exc
                     control.phase("publish plan")
                     housekeep.print_coverage(complete)
                     housekeep.print_rows(complete["rows"], "plan", complete["actions"])
                     encoded = json.dumps(complete, indent=1)
-                    control.check(force=True)
+                    control.rest(force=True)
                     atomic_text(f(cfg, "PLAN"), encoded)
                     doc = complete
                     next_minutes = next_budget(cfg, minutes, cut_off=False,
-                                               needed_seconds=chain_seconds + time.monotonic() - control.started)
+                                               needed_seconds=chain_seconds + control.spent())
                     control.finish()
                     # Publication is complete. The next phase uses its own apply deadline.
                     control.timings.append((control.phase_name, time.monotonic() - control.phase_start))
@@ -563,7 +642,7 @@ def run(cfg, dry=False, now=None) -> str:
         outcome = "paused"
         if doc is None:
             cut_off = isinstance(exc, PlanningTimeLimit)
-            chain_seconds += time.monotonic() - control.started
+            chain_seconds += control.spent()
             if cut_off:
                 next_minutes = next_budget(cfg, minutes, cut_off=True)
             if dry:

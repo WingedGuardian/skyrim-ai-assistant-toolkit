@@ -284,7 +284,7 @@ after approval; age or a line-count limit does not establish their obsolescence.
 On Windows, a yes to housekeep also sets up one hidden task per install, `SkyrimToolkitHousekeep-<id>`. It starts
 `housekeep.py hourly` once an hour, which stops at once when nothing is due, and it gives way to games. A task that
 only started with sessions left a drive uncleaned for a day while one session stayed open and games were played.
-Nothing of it runs while a game does. The task ends one week after the last sign of a session: the end date is in the task, and Windows removes an ended task
+It deletes, moves and reads nothing while a game runs. The task ends one week after the last sign of a session: the end date is in the task, and Windows removes an ended task
 by itself, even when the toolkit is gone. Every session moves the date on; the task alone never does. What it did is
 told to the next session. `python tools/housekeep.py consent off` removes it at once, and a task you disable in
 Windows' Task Scheduler stays disabled. People who agreed before this existed are asked again first. On Linux,
@@ -309,7 +309,9 @@ burst between checkpoints. Linux uses an address-space limit and cooperative CPU
 pacing. Other POSIX hosts use cooperative CPU and metadata pacing with an address-space limit.
 
 The daily planner has its own `daily_plan_minutes` limit (10). It checks for the game and SteamVR
-during inventory and hashing. At the limit or on game start, it keeps the previous complete plan and saves completed
+during inventory and hashing. When one starts, the planner closes what it has open, looks once a minute, and goes on two
+minutes after the game is gone. That time does not count toward the limit. After two hours of waiting in one run, and at the limit, it
+stops: it keeps the previous complete plan and saves completed
 reference inventory and hash work for the next attempt. A completed directory listing can be reused when its
 directory identity and timestamps are unchanged. These are hints for planning. Apply checks the current files
 and does not use the resume cache. A filesystem call that is already blocked can delay a cooperative stop.
