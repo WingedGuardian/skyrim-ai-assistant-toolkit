@@ -589,7 +589,8 @@ class Guard:
         self.links = evidence_links(cfg)
         # A doc line naming the output root itself (`out/*.log`, `out/<task>/README.md`) protects no file under it: every
         # finished task would otherwise read as linked evidence, forever, with nothing said.
-        self.output_roots = {_key(_abs(cfg, r)) for r in cfg["agent_output"]}
+        # The same goes for the folder of old backups ("the backups are under <folder>/").
+        self.output_roots = {_key(_abs(cfg, r)) for r in [*cfg["agent_output"], *cfg["archive_backups"]]}
         self.globs = [g.lower() for g in cfg["protected_globs"]]
         self.leaving_backups = [_key(_abs(cfg, r)) for r in cfg["archive_backups"]
                                 if _archive_named(cfg) and on_another_drive(_abs(cfg, r), _abs(cfg, cfg["archive_root"]))]

@@ -84,6 +84,18 @@ def test_every_other_protection_still_holds_in_a_named_backup_folder(backups):
     assert "globbed.key" in {Path(p).name for p in h.archive_keeps(folder, guard)}
 
 
+def test_a_note_that_names_the_backups_folder_keeps_none_and_one_that_names_a_backup_keeps_that(backups):
+    cfg, folder, _ = backups
+    named = folder.parent / "Follower-2.0"
+    named.mkdir()
+    (named / "old.dll").write_bytes(b"y" * 90_000)
+    age(named)
+    (cfg["root"] / "CLAUDE.md").write_text("Backups are under {}/. Undo: `{}/old.dll`\n".format(folder.parent.as_posix(), named.as_posix()), encoding="utf-8")
+    cfg["evidence_docs"] = ["CLAUDE.md"]
+    assert run(cfg)["failed"] == 0
+    assert (named / "old.dll").exists() and not (folder / "SKSE").exists() and (folder / "ARCHIVED.md").exists()
+
+
 def test_a_save_in_a_backup_keeps_the_whole_folder(backups):
     cfg, folder, _ = backups
     (folder / "SKSE/Save1.ess").write_bytes(b"save")
