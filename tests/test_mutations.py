@@ -2481,6 +2481,8 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
            "aim", "tests/test_housekeep_builds_daily.py::test_the_users_own_goal_counts_and_the_floor_stays_the_least[30-50-50]"),
           ("libraries-go-on-after-a-stop", "tools/housekeep_builds.py", "ended = ended or stop()\n        try:",
            "ended = stop()\n        try:", "tests/test_housekeep_builds.py::Libraries::test_a_reason_to_stop_holds_for_the_libraries_after_it"),
+          ("below-the-goal-unsaid", "tools/housekeep_space.py", "        if free < aim:", "        if False:",
+           "tests/test_housekeep_attention.py::test_below_the_goal_the_largest_things_in_the_way_are_named_also_without_a_limit"),
           ("archive-ignores-rb-jobs", "tools/housekeep.py", '        return "a running rb job works here"',
            "        pass", "tests/test_housekeep_archive.py::DoneTest::test_rb_cwd_blocks"),
           ("archive-ignores-keep-pin", "tools/housekeep.py", '        return "pinned (.housekeep-keep)"',

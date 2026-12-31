@@ -14,6 +14,12 @@ hs, hb = hd.housekeep_space, hd.housekeep_builds
 DAY, NOW = 86400, 2_000_000_000.0
 
 
+@pytest.fixture(autouse=True)
+def a_drive_with_room(monkeypatch):
+    """Not the drive these tests happen to run on."""
+    monkeypatch.setattr(hd.shutil, "disk_usage", lambda path: SimpleNamespace(free=900 * 1024 ** 3, total=1000 * 1024 ** 3))
+
+
 @pytest.fixture
 def work(tmp_path):
     for i in range(12):
@@ -175,7 +181,7 @@ def test_the_look_stops_at_its_minutes_and_says_so_until_the_first_is_done(monke
 
 def test_before_the_first_look_is_done_only_the_drive_itself_is_spoken_of(monkeypatch, cfg):
     monkeypatch.setattr(hs, "measure", lambda *a, **k: pytest.fail("walked everything in one go"))
-    monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=5 * 1024 ** 3))
+    monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=5 * 1024 ** 3, total=200 * 1024 ** 3))
     assert "only 5 GiB free" in hd.space_note(dict(cfg, limit_gib=1))
 
 

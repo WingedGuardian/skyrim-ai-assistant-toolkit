@@ -14,7 +14,6 @@ next session's start note. Policy: docs/RETENTION.md.
 import collections
 import ctypes
 import datetime
-import fnmatch
 import hashlib
 import importlib.util
 import io
@@ -1102,7 +1101,11 @@ def space_note(cfg) -> str:
     taken = " (as seen on {})".format(datetime.datetime.fromtimestamp(seen["began"]).strftime("%Y-%m-%d")) \
         if seen["began"] and now - seen["began"] > 86400 else ""
     try:
-        over = housekeep_space.over_limit(items, cfg["limit_gib"], why, housekeep_space.accepted(_diag(cfg)), fresh, taken)
+        short, there = housekeep_space.below_goal(items, lambda path: free_and_goal(cfg, path)) \
+            if housekeep.consent.may_look(cfg["root"]) else ("", [])
+        within = not cfg["limit_gib"] or sum(item["bytes"] for item in items) <= cfg["limit_gib"] * GIB
+        over = housekeep_space.over_limit(there if short and within else items, cfg["limit_gib"], why,
+                                          housekeep_space.accepted(_diag(cfg)), fresh, taken, short)
     finally:
         housekeep_space.remember(_diag(cfg), {"at": now, "free": shutil.disk_usage(str(cfg["root"])).free, "look": seen["began"],
                                               "items": {item["path"]: item["bytes"] for item in items}})

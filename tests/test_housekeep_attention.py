@@ -1,5 +1,4 @@
 """What a session is told about disk space at its start, and how the user settles it."""
-import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,7 +33,8 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setattr(hd.housekeep_space, "last_look", lambda folder: {"began": hd.time.time(), "items": list(sizes.values())})
     monkeypatch.setattr(hd.housekeep_space, "look", lambda *args: True)
     monkeypatch.setattr(hd.housekeep_space, "bytes_now", lambda look, path, check, over: sizes[path]["bytes"])
-    monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=100 * GIB))
+    monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=100 * GIB, total=200 * GIB))
+    monkeypatch.setattr(hd.housekeep_space, "system_files", lambda drive: 0)
     return SimpleNamespace(cfg=cfg, folder=folder, sizes=sizes, tmp=tmp_path)
 
 
@@ -97,7 +97,7 @@ def test_fast_loss_is_said_also_below_the_limit(install, monkeypatch):
     install.folder("projects/repo", 2)
     hd.space_note(install.cfg)
     monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW + DAY, monotonic=lambda: 0))
-    monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=40 * GIB))
+    monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=40 * GIB, total=200 * GIB))
     install.sizes[str(install.tmp / "projects/repo")]["bytes"] = 9 * GIB
     text = hd.space_note(install.cfg)
     assert "lost 60 GiB" in text and "repo +7" in text
@@ -180,11 +180,34 @@ def test_a_plan_that_never_finishes_is_a_failure_after_three_days(install, monke
         assert ("has not finished a plan" in text.splitlines()[0]) == told
 
 
+def test_below_the_goal_the_largest_things_in_the_way_are_named_also_without_a_limit(install, monkeypatch):
+    install.cfg.update(limit_gib=0)
+    install.folder("game/out/pinned", 30, **{".housekeep-keep": "why"})
+    monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=90 * GIB, total=1000 * GIB))
+    text = hd.space_note(install.cfg)
+    assert "has 90 GiB free, and housekeep aims for 100 GiB there" in text and "pinned (30.0 GiB, marked to be kept)" in text
+    assert "limit (soft" not in text
+
+
+def test_a_drive_full_of_other_things_is_not_brought_up_at_every_start(install, monkeypatch):
+    install.cfg.update(limit_gib=0)
+    install.folder("game/out/finished", 30)
+    monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=90 * GIB, total=1000 * GIB))
+    monkeypatch.setattr(hd, "_finished", lambda *args: "")
+    assert hd.space_note(install.cfg) == ""
+
+
+def test_a_goal_that_is_met_is_not_mentioned(install):
+    install.cfg.update(limit_gib=0)
+    install.folder("game/out/pinned", 30, **{".housekeep-keep": "why"})
+    assert hd.space_note(install.cfg) == ""
+
+
 def test_a_nearly_full_drive_is_said_without_any_setting(install, monkeypatch):
     install.cfg.update(limit_gib=0)
-    monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=20 * GIB))
+    monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=20 * GIB, total=200 * GIB))
     assert "only 20 GiB free" in hd.space_note(install.cfg) and "low_space_warn_gib" in hd.space_note(install.cfg)
-    monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=30 * GIB))
+    monkeypatch.setattr(hd.shutil, "disk_usage", lambda p: SimpleNamespace(free=30 * GIB, total=200 * GIB))
     assert "GiB free" not in hd.space_note(install.cfg)
 
 
