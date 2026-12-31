@@ -21,6 +21,7 @@ def backups(install, tmp_path, monkeypatch):  # noqa: F811
     age(folder)
     cfg.update(archive_roots={str(root): 7}, archive_backups=[str(root)])
     monkeypatch.setattr(h, "on_another_drive", lambda a, b: Path(b).is_dir())
+    monkeypatch.setattr(h, "put_here", lambda folder: time.time() - 30 * DAY)       # the folders of a test are seconds old
     return cfg, folder, nas
 
 
@@ -97,6 +98,8 @@ def test_backups_elsewhere_and_every_other_rule_stay_as_strict_as_before(backups
     assert guard.why_protected(other, archived=True) == "backup folder"
     assert guard.why_protected(cfg["root"] / ".claude/backups/kb/x.md", archived=True) == "backup folder"
     assert guard.why_protected(folder.parent / "loose.zip", archived=True) == "backup folder", "nothing is archived but a folder of it"
+    above = folder.parent.parent                                 # archived as a whole, say by a shorter archive_roots entry
+    assert [Path(p).name for p in h.archive_keeps(above, guard)] == ["devbench.dll"]
 
 
 @pytest.mark.parametrize("value", ["backups", ["elsewhere"], [7], [""]])
@@ -105,6 +108,10 @@ def test_a_backup_folder_has_to_be_one_that_is_archived(tmp_path, value):
     path.write_text(json.dumps({"root": str(tmp_path), "archive_roots": {"mods/backups": 7}, "archive_backups": value}))
     with pytest.raises(ValueError, match="archive_backups"):
         h.load_config(path)
+    for own in (".claude", ".claude/backups", ".claude/backups/kb", "."):       # the toolkit's own stores
+        path.write_text(json.dumps({"root": str(tmp_path), "archive_roots": {own: 7}, "archive_backups": [own]}))
+        with pytest.raises(ValueError, match="archive_backups"):
+            h.load_config(path)
     path.write_text(json.dumps({"root": str(tmp_path), "archive_roots": {"mods/backups": 7}, "archive_backups": ["mods/x/../backups"]}))
     assert h.load_config(path)["archive_backups"] == ["mods/x/../backups"]
 
@@ -113,3 +120,61 @@ def test_drives_are_told_apart_and_an_unknown_one_counts_as_the_same(tmp_path):
     (tmp_path / "a").mkdir()
     assert not h.on_another_drive(tmp_path, tmp_path / "a")
     assert not h.on_another_drive(tmp_path, tmp_path / "missing")
+
+
+@pytest.mark.parametrize("when", ["planned", "applied"])
+def test_a_backup_made_this_week_stays_however_old_its_files_look(backups, monkeypatch, when):
+    """A copy keeps the times of the file it was made from: a backup of yesterday can look years old."""
+    cfg, folder, _ = backups
+    plan = h.plan(cfg, only={"archive"})
+    monkeypatch.setattr(h, "put_here", lambda folder: time.time() - 6 * DAY)
+    if when == "planned":
+        plan = h.plan(cfg, only={"archive"})
+        assert "DevBench-1.39" not in [Path(a["path"]).name for a in plan["actions"]] and h.accounting(plan["rows"], plan["actions"]) == "OK"
+    else:
+        assert "DevBench-1.39" in [Path(a["path"]).name for a in plan["actions"]]
+    h.apply(plan, cfg, only={"archive"}, summary=True, recycler=forbidden)
+    assert (folder / "SKSE/devbench.dll").exists() and not (folder / "ARCHIVED.md").exists()
+
+
+@pytest.mark.parametrize("by", ["its files", "the folder itself"])
+def test_when_a_folder_was_put_here_is_read_from_the_drive(tmp_path, monkeypatch, by):
+    before = time.time() - 5
+    folder = tmp_path / "copy"
+    (folder / "deep").mkdir(parents=True)
+    (folder / "deep/a.dll").write_bytes(b"x")
+    for path in (folder / "deep/a.dll", folder / "deep", folder):
+        os.utime(path, (time.time() - 900 * DAY,) * 2)
+    monkeypatch.setattr(h, "_changed" if by == "its files" else "_made", lambda *_: 0)
+    assert before < h.put_here(folder) < time.time() + 5
+
+
+@pytest.mark.skipif(os.name != "nt", reason="elsewhere every time of a file is its change time")
+def test_moving_an_old_backup_in_counts_from_the_move(tmp_path, monkeypatch):
+    folder = tmp_path / "old"
+    folder.mkdir()
+    (folder / "a.dll").write_bytes(b"x")
+    long_ago = time.time() - 900 * DAY
+    monkeypatch.setattr(h, "_made", lambda info: long_ago)
+    first = h.put_here(folder)
+    time.sleep(0.05)
+    folder.rename(tmp_path / "new")
+    assert h.put_here(tmp_path / "new") > first
+
+
+@pytest.mark.parametrize("name", ["saves.zip", "Saves.7Z", "old.bak", "x.tar.gz", "all.rar"])
+def test_a_backup_with_an_archive_file_stays_whole_since_saves_can_be_in_it(backups, name):
+    cfg, folder, _ = backups
+    (folder / "SKSE" / name).write_bytes(b"PK")
+    age(folder)
+    run(cfg)
+    assert (folder / "SKSE/devbench.dll").exists() and (folder / "SKSE" / name).exists()
+
+
+def test_a_file_of_protected_globs_keeps_the_whole_backup(backups):
+    cfg, folder, nas = backups
+    cfg["protected_globs"] = ["*/devbench-1.39/skse/keep.txt"]
+    (folder / "SKSE/keep.txt").write_text("k")
+    age(folder)
+    run(cfg)
+    assert (folder / "SKSE/devbench.dll").exists() and "DevBench-1.39.zip" not in [z.name for z in nas.rglob("*.zip")]

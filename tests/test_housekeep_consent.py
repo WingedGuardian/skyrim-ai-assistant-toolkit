@@ -16,6 +16,7 @@ REAL_CONSENT = True                     # tests/conftest.py: these tests are abo
 
 @pytest.fixture
 def install(tmp_path, monkeypatch):
+    monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: [])       # not the games of this machine
     root = tmp_path / "game"
     (root / "out/task").mkdir(parents=True)
     cfg = dict(h.DEFAULTS, root=root, live_roots=[], agent_output=["out"], archive_named=False,

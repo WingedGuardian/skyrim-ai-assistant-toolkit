@@ -214,6 +214,9 @@ def load_config(path: Path | None) -> dict:
     if not isinstance(cfg["archive_backups"], list) or any(not isinstance(p, str) or not p for p in cfg["archive_backups"]) or \
             not {_key(_abs(cfg, p)) for p in cfg["archive_backups"]} <= {_key(_abs(cfg, p)) for p in cfg["archive_roots"]}:
         raise ValueError("archive_backups must be a list of folders that are in archive_roots too")
+    own = _real(cfg["root"] / ".claude")
+    if any(a == own or _strictly_inside(a, own) or _strictly_inside(own, a) for a in (_real(_abs(cfg, p)) for p in cfg["archive_backups"])):
+        raise ValueError("archive_backups must not name the toolkit's own folder or one around it: {}".format(own))
     cfg["archive_named"] = bool(cfg["archive_root"])
     if not cfg["archive_root"]:
         cfg["archive_root"] = str(cfg["root"] / ".claude" / "archive")
@@ -242,6 +245,50 @@ def on_another_drive(folder, place) -> bool:
         return os.stat(folder).st_dev != os.stat(place).st_dev
     except OSError:
         return False
+
+
+def _made(info) -> float:
+    """When a file got its place in its folder. Windows and macOS keep that time; elsewhere it is the last change of any kind."""
+    return getattr(info, "st_birthtime", info.st_ctime)
+
+
+def _changed(folder) -> float:
+    """When anything about FOLDER itself last changed, a move or a new name included. Only Windows has to be asked separately."""
+    if os.name != "nt":
+        return os.stat(folder).st_ctime
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                                wintypes.HANDLE]
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    # Attributes only, shared with everybody, and a folder has to be opened with FILE_FLAG_BACKUP_SEMANTICS.
+    handle = k32.CreateFileW(str(folder), 0x80, 7, None, 3, 0x02000000, None)
+    if handle in (None, wintypes.HANDLE(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        basic = (ctypes.c_longlong * 5)()                   # FILE_BASIC_INFO: created, read, written, changed, attributes
+        if not k32.GetFileInformationByHandleEx(handle, 0, basic, ctypes.sizeof(basic)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        k32.CloseHandle(handle)
+    return basic[3] / 10 ** 7 - 11644473600                 # 100 ns steps since 1601
+
+
+def put_here(folder: Path) -> float:
+    """When the newest part of FOLDER came to its place. A copy keeps the times of the file it was made from, so by those a
+    backup of yesterday can look years old."""
+    newest = max(_changed(folder), _made(os.stat(folder)))
+    for dp, dirs, files in os.walk(folder, onerror=_raise):
+        planning_rest()
+        newest = max([newest, *(_made(os.lstat(os.path.join(dp, name))) for name in dirs + files)])
+    return newest
+
+
+def _raise(error):
+    raise error
 
 
 def _abs(cfg, p) -> Path:
@@ -551,6 +598,17 @@ class Guard:
         self.leaving_backups = [_key(_abs(cfg, r)) for r in cfg["archive_backups"]
                                 if _archive_named(cfg) and on_another_drive(_abs(cfg, r), _abs(cfg, cfg["archive_root"]))]
 
+    def lets_go(self, folder) -> bool:
+        """FOLDER itself is a backup that may leave: a direct subfolder of a root of archive_backups."""
+        return os.path.dirname(_key(folder)) in self.leaving_backups
+
+    def too_new(self, folder, now) -> str:
+        """Why the backup FOLDER may not leave yet, or "": the days of its root count from when it was put here."""
+        if not self.lets_go(folder):
+            return ""
+        days = {_key(_abs(self.cfg, r)): d for r, d in self.cfg["archive_roots"].items()}[os.path.dirname(_key(folder))]
+        return "" if (now - put_here(Path(folder))) / DAY >= max(days, self.cfg["min_idle_days"]) else "a backup made or moved here lately"
+
     def _leaving_backup(self, path) -> bool:
         """PATH is in one of the folders below a root of archive_backups, not loose in that root itself."""
         parent = os.path.dirname(_key(path))
@@ -762,6 +820,9 @@ def named_in_live_state(task: Path, tokens: set) -> bool:
                for t in tokens)
 
 
+PACKED = (".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".xz", ".bz2", ".zst", ".bak")
+
+
 def is_done(task: Path, idle_days: float, tokens: set, cwds: list, guard) -> str:
     """'' when `task` is finished work; otherwise why it is still in use or must stay. idle_days is measured by the
     caller. Written-recently is the weakest signal (a read leaves no mtime), so every other gate is independent."""
@@ -771,7 +832,7 @@ def is_done(task: Path, idle_days: float, tokens: set, cwds: list, guard) -> str
         return "the rb ledger could not be read, so a running job may work here"
     if named_in_live_state(task, tokens):
         return "named in the Live state block"
-    k = _key(task)
+    k, leaving = _key(task), guard.lets_go(task)
     if any(c == k or c.startswith(k + os.sep) for c in cwds):
         return "a running rb job works here"
     for dp, dirs, files in os.walk(task):
@@ -779,6 +840,8 @@ def is_done(task: Path, idle_days: float, tokens: set, cwds: list, guard) -> str
         if ".git" in dirs or ".git" in files:
             return "a git repository"
         for f in files:
+            if leaving and f.lower().endswith(PACKED):
+                return "a backup with an archive file, and saves could be in that"
             if fnmatch.fnmatch(f.lower(), 'owned-session*.json') or fnmatch.fnmatch(f.lower(), '*ownership*.json'):
                 # Legacy receipts have no common release schema. A dead/reused PID, age or an
                 # unqualified `released` field cannot prove that the owner's work is finished.
@@ -787,7 +850,7 @@ def is_done(task: Path, idle_days: float, tokens: set, cwds: list, guard) -> str
                 return "holds a save"
             if any(fnmatch.fnmatch(f.lower(), name) for name in KEY_FILES):
                 return "holds a file of keys or passwords"
-            if guard.globs and guard.why_protected(os.path.join(dp, f)) == "protected_globs":
+            if guard.globs and guard.why_protected(os.path.join(dp, f), archived=leaving) == "protected_globs":
                 return "holds a protected_globs file"
     return ""
 
@@ -958,6 +1021,13 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
         if why:
             keep("kept: archive folder not done ({})".format(why), fp[1], from_root)
             continue
+        try:
+            why = "" if closed else guard.too_new(t, now)
+        except OSError as exc:
+            why = "when it was put here cannot be read: {}".format(type(exc).__name__)
+        if why:
+            keep("kept: archive folder not due yet ({})".format(why), fp[1], from_root)
+            continue
         if hinted:                                              # the facts can be hours old, and apply compares exactly
             size = fp[1]
             try:
@@ -1071,10 +1141,10 @@ def under_pin(path: Path, top: Path) -> bool:
 def archive_keeps(task: Path, guard) -> list:
     """What an archive leaves in place (user ruling 2026-11-02): every Forever name, and everything under a nested pin.
     The zip still holds a verified copy; only the local retirement skips them, so a baseline never moves from its path."""
-    keep = []
+    keep, leaving = [], guard.lets_go(task)
     for dp, ds, fs in os.walk(task):
         pinned = under_pin(Path(dp) / "x", task)
-        keep += [_key(os.path.join(dp, f)) for f in fs if pinned or guard.why_protected(os.path.join(dp, f), archived=True)]
+        keep += [_key(os.path.join(dp, f)) for f in fs if pinned or guard.why_protected(os.path.join(dp, f), archived=leaving)]
     return keep
 
 
@@ -2297,6 +2367,9 @@ def check(action, cfg, guard: Guard, now: float, memo: _Memo | None = None) -> s
             return "something read here since the plan"
         if (now - wrote) / DAY < cfg["min_idle_days"] and not (p/CLOSED_MARK).is_file():
             return "something wrote here since the plan"
+        why = "" if (p/CLOSED_MARK).is_file() else guard.too_new(p, now)
+        if why:
+            return why
         why = is_done(p, action["idle_days"], live_state_tokens(cfg), rb_job_cwds(), guard) or (
             _run_from(housekeep_reads.Users(cfg["root"], [p], None, None), p) if "searched" in action else "")
         if why:
