@@ -39,6 +39,12 @@ so OpenCode and other hosts with no session start get it too. To check yourself:
 python tools/save_vault.py status
 ```
 
+After a start, the watcher first keeps what is new in your save folders in Documents, in the folders you named, and in
+every folder it watched last time. The search of the game folder for `.protect-saves` folders can take minutes, so it
+runs beside that: a folder you marked since the last run is watched once the search is done. Until the first pass is
+finished the line says `WAITING FOR FIRST SWEEP`. `STALLED` means that the watcher still runs but has not finished a pass
+for two minutes.
+
 Windows: `bash setup.sh --save-vault-task` (or answering yes at setup) adds a sign-in task, so the watcher also runs
 while no agent session is open. It needs no administrator rights; `python tools/save_vault.py uninstall-task` removes
 it. The task also retries every ten minutes, so a watcher that did not start at sign-in, or stopped later, is back

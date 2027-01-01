@@ -161,8 +161,9 @@ def _atomic_text(path, text):
 
 # --------------------------------------------------------------------------- discovery
 
-def discover(project, extra=(), env=None):
+def discover(project, extra=(), env=None, *, marked=True):
     """Every existing folder the game may read saves from, plus folders marked with .protect-saves under project.
+    marked=False leaves the marked ones out: finding them walks the install, which can take minutes.
 
     SAVE_VAULT_FOLDERS (os.pathsep list) replaces discovery outright: tests, and setups the discovery cannot see."""
     env = dict(os.environ if env is None else env)
@@ -185,7 +186,8 @@ def discover(project, extra=(), env=None):
         if invalid:
             print("save vault: ignored a malformed SKYRIM_SAVE_DIRS entry; use quoted absolute paths in "
                   "skyrim-paths.env or absolute paths in the environment", file=sys.stderr)
-        found += [Path(p) for p in save_sentinel.marked_folders(project, MARKED_DEPTH)]
+        if marked:
+            found += [Path(p) for p in save_sentinel.marked_folders(project, MARKED_DEPTH)]
     found += [Path(p) for p in extra]
     unique = {}
     for folder in found:
@@ -195,6 +197,19 @@ def discover(project, extra=(), env=None):
         except OSError:
             continue
     return list(unique.values())
+
+
+def remembered_folders(root, env=None):
+    """The folders the last watcher of this vault watched, from its heartbeat: [] when it cannot be read, and [] under
+    SAVE_VAULT_FOLDERS, which names the only folders to watch."""
+    env = os.environ if env is None else env
+    if env.get("SAVE_VAULT_FOLDERS"):
+        return []
+    try:
+        folders = json.loads((Path(root) / "status" / "heartbeat.json").read_text(encoding="utf-8"))["folders"]
+        return [f for f in folders if isinstance(f, str)]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
 
 
 def config_root(env=None):
@@ -249,6 +264,7 @@ class Vault:
         self.state_path = self.root / "status" / "state.json"      # soft: settle clocks, misses, failures
         self.kept_path = self.root / "status" / "kept.json"        # authority: what is kept (under capture.lock)
         self._busy = None
+        self.search_note = ""       # why the newest folder search failed; the vault a later search builds starts clean
 
     @cached_property
     def state(self):
@@ -329,7 +345,8 @@ class Vault:
         if watched == 0:
             ok, error = False, (error + "; " if error else "") + "no folder is watched"
         data = {"pid": os.getpid(), "last_sweep": self.clock(), "time": now_text(self.clock()), "ok": ok,
-                "pending": pending, "error": error, "notes": list(notes), "watched": watched,
+                "pending": pending, "error": error, "watched": watched,
+                "notes": ([self.search_note] if self.search_note else []) + list(notes),
                 "folders": [str(f) for f in self.folders], "free_bytes": free, "reserve_bytes": self.store.reserve}
         if starting:
             data.update(phase="starting", ok=False, error=error or "first sweep in progress")
@@ -942,6 +959,7 @@ class Vault:
 
 TASK = "SkyrimSaveVault"
 WATCH_LOG_MAX = 64 * 1024   # status/watch.log: one line per watcher start or stop, trimmed to its newest half past this
+WATCH_NOTE = "note: "       # after the date, in a line of watch.log that is neither a start nor a stop
 WATCH_LOCK_WAIT_S = 2.0     # a status probe holds watch.lock for a moment; a starting watcher waits it out, not exits
 START_HINT = ("start it: python tools/save_vault.py watch (or, with the Windows logon task installed: "
               "schtasks /Run /TN " + TASK + ")")
@@ -969,12 +987,13 @@ def _one_line(text, cap=2000):
 
 
 def _last_watch_record(root):
-    """The newest dated line of status/watch.log, said for a stopped watcher; "" when there is none."""
+    """The newest start or stop in status/watch.log, said for a stopped watcher; "" when there is none."""
     try:
         lines = (Path(root) / "status" / "watch.log").read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return ""
-    last = next((line for line in reversed(lines) if line and not line[0].isspace()), "")
+    last = next((line for line in reversed(lines) if line and not line[0].isspace()
+                 and not line.partition(" ")[2].startswith(WATCH_NOTE)), "")
     if " started (pid " in last and "; not started: " not in last:
         return "; last record: {} and no stop record (ended by a shutdown or from outside)".format(last[:200])
     return "; last record: {}".format(last[:300]) if last else ""
@@ -1017,15 +1036,18 @@ def watcher_status(root=None, now=None):
         beat.get("watched"), age, beat.get("pending"), tail)
 
 
-def watch(vault_factory, stop=None, *more_factories, log=None):
+def watch(vault_factory, stop=None, *more_factories, log=None, quick=()):
     """One watcher for every vault (saves, and the config INIs). Each vault's own watch.lock is held, so a second
     watcher on any of them exits. A vault that fails to build or to refresh never stops the others. log: the record
-    (record_watch) of when this watcher started and why it stopped; a refused second watcher writes nothing to it."""
+    (record_watch) of when this watcher started and why it stopped; a refused second watcher writes nothing to it.
+
+    quick: one factory per vault that finds its folders without walking the install. With it the first pass runs at
+    once on those folders, and the full factories search beside it."""
     import contextlib
     lower_priority()
     factories = (vault_factory,) + tuple(more_factories)
     vaults, failures = [], []
-    for f in factories:
+    for f in quick or factories:
         try:
             vaults.append(f())
         except Exception as exc:  # e.g. Documents briefly unreachable: the other vaults still run
@@ -1058,7 +1080,7 @@ def watch(vault_factory, stop=None, *more_factories, log=None):
             for vault in vaults:
                 if vault is not None:
                     mark_starting(vault)
-            _watch_loop(vaults, factories, locks, stop, first_sweeps, mark_starting)
+            _watch_loop(vaults, factories, locks, stop, first_sweeps, mark_starting, log, search_now=bool(quick))
         except BaseException as exc:  # recorded, then raised as before
             try:
                 import traceback
@@ -1078,31 +1100,37 @@ class _FolderSearch(threading.Thread):
     def __init__(self, factories):
         super().__init__(daemon=True)
         self.factories, self.found = factories, [None] * len(factories)
+        self.errors = [""] * len(factories)
 
     def run(self):
         for i, factory in enumerate(self.factories):
             try:
                 self.found[i] = factory()
-            except Exception:  # silent-ok: the watcher keeps the last good vault and searches again
-                pass
+            except Exception as exc:  # the watcher keeps the last good vault, says so and searches again
+                self.errors[i] = _one_line("{}: {}".format(type(exc).__name__, exc), 300)
 
 
-def _watch_loop(vaults, factories, locks, stop, first_sweeps, mark_starting):
+def _watch_loop(vaults, factories, locks, stop, first_sweeps, mark_starting, log, search_now):
     """The watcher's passes, from its first cleanup on, until stop() says so. first_sweeps holds the root of every
-    vault whose first pass is not finished; its heartbeat says "starting" until then."""
+    vault whose first pass is not finished; its heartbeat says "starting" until then. search_now: the vaults know only
+    the folders found quickly, so the full search starts with the first pass and not FOLDER_REFRESH_S later."""
     for vault in vaults:
         if vault is not None:
             vault.clean_staging()
-    refreshed, search = time.monotonic(), None
+    refreshed, search = float("-inf") if search_now else time.monotonic(), None
     while not (stop and stop()):
         if search is None and time.monotonic() - refreshed > FOLDER_REFRESH_S:
             search = _FolderSearch(factories)
             search.start()
         elif search is not None and not search.is_alive():
-            found, search, refreshed = search.found, None, time.monotonic()
+            found, errors, search, refreshed = search.found, search.errors, None, time.monotonic()
             for i, fresh in enumerate(found):
-                if fresh is None:
-                    continue                                   # keep the last good instance
+                if fresh is None:                              # keep the last good instance
+                    if vaults[i] is not None and not vaults[i].search_note:
+                        vaults[i].search_note = ("the folder search failed ({}), so a save folder that is new since "
+                                                 "the last one is not watched yet".format(errors[i]))
+                        record_watch(log, WATCH_NOTE + vaults[i].search_note)
+                    continue
                 if vaults[i] is None:
                     try:                                       # recovered: it gets its lock like the others
                         locks.enter_context(exclusive(fresh.root / "status" / "watch.lock", WATCH_LOCK_WAIT_S))
@@ -1226,6 +1254,9 @@ def main(argv=None):
     def make_inis():
         return Vault(ini_root, discover_config(a.project), exts=INI_EXTS)
 
+    def quick_saves():
+        return Vault(save_root, discover(a.project, a.folder + remembered_folders(save_root), marked=False))
+
     make = make_inis if a.config else make_saves
     if a.cmd == "watch":
         try:
@@ -1235,7 +1266,7 @@ def main(argv=None):
             running = None
         if running:                            # the ten-minute retry beside a running watcher: no search, no record
             return 0
-        return watch(make_saves, None, make_inis, log=save_root / "status" / "watch.log")
+        return watch(make_saves, None, make_inis, quick=(quick_saves, make_inis), log=save_root / "status" / "watch.log")
     if a.cmd == "install-task":
         if a.vault and canonical(Path(a.vault)) != canonical(default_root()):
             print("save vault: --vault {} is not SAVE_VAULT_DIR: the guard will not protect it and the session line "

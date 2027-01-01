@@ -5414,6 +5414,29 @@ MUTATIONS_TASK13 = [
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in MUTATIONS_TASK13]
 
 
+# The save vault's watcher keeps saves before its first search of the install is done, and says when a search failed.
+MUTATIONS += [pytest.param("tools/save_vault.py", anchor, replacement, "tests/test_save_vault.py::" + test,
+                           id="save-vault-start-" + name)
+              for anchor, replacement, test, name in [
+    ("        if marked:\n", "        if True:\n",
+     "test_discover_without_marked_search_does_not_walk_the_install", "quick-discovery-walks"),
+    ("quick=(quick_saves, make_inis),", "quick=(),",
+     "test_a_pair_is_kept_while_the_first_folder_search_still_runs", "first-pass-waits-for-the-search"),
+    ("a.folder + remembered_folders(save_root), marked=False", "a.folder, marked=False",
+     "test_the_first_pass_watches_the_folders_of_the_last_heartbeat", "last-folders-forgotten"),
+    ('    if env.get("SAVE_VAULT_FOLDERS"):\n        return []\n', "",
+     "test_folders_the_user_replaced_are_not_remembered", "replaced-folders-come-back"),
+    ('float("-inf") if search_now else time.monotonic()', "time.monotonic()",
+     "test_a_pair_is_kept_while_the_first_folder_search_still_runs", "full-search-comes-late"),
+    ("            for vault in vaults:\n                if vault is not None:\n                    mark_starting(vault)\n", "",
+     "test_watcher_replaces_previous_heartbeat_before_startup_work[10]", "old-heartbeat-stays"),
+    ("                    if vaults[i] is not None and not vaults[i].search_note:\n", "                    if False:\n",
+     "test_a_failed_folder_search_is_reported_and_a_later_one_clears_it", "failed-search-is-silent"),
+    ("                 and not line.partition(\" \")[2].startswith(WATCH_NOTE)), \"\")\n", "), \"\")\n",
+     "test_a_note_in_the_watch_record_is_not_taken_for_the_stop", "note-hides-the-stop"),
+]]
+
+
 # Plan 4 final fix pass.
 _ADP = "tests/test_skyguard_codex_adapter.py::"
 MUTATIONS_FINAL = [

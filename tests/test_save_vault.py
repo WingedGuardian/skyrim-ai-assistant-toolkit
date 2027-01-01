@@ -1270,6 +1270,137 @@ def test_a_folder_found_by_a_later_search_is_watched_and_the_clocks_go_on(bed, t
     assert built[1].state is old.state
 
 
+@pytest.fixture
+def watched_install(tmp_path, monkeypatch):
+    """`save_vault.py watch` for a made-up user, ended after the first pass for which `enough()` is true (or 5 s)."""
+    from functools import partial
+    from skyguard import save_sentinel
+    home, project, root = tmp_path / "home", tmp_path / "project", tmp_path / "vault"
+    documents = home / "Documents" / "My Games" / "Skyrim Special Edition" / "Saves"
+    documents.mkdir(parents=True)
+    project.mkdir()
+    for name in ("SAVE_VAULT_FOLDERS", "SAVE_VAULT_CONFIG_FOLDERS", "SKYRIM_SAVE_DIRS", "SKYRIM_CONFIG_DIR", "OneDrive"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SKYGUARD_NO_KNOWN_FOLDERS", "1")
+    monkeypatch.setattr(save_vault, "Vault", partial(Vault, is_busy=lambda: False, reserve_gb=0))
+
+    class Ended(Exception):
+        pass
+
+    def run(search, enough):
+        until = time.monotonic() + 5
+
+        def after_a_pass(_):
+            if enough() or time.monotonic() > until:
+                raise Ended
+        monkeypatch.setattr(save_sentinel, "marked_folders", search)
+        monkeypatch.setattr(save_vault.time, "sleep", after_a_pass)
+        with pytest.raises(Ended):
+            save_vault.main(["--vault", str(root), "--project", str(project), "watch"])
+
+    def run_while_searching(stem):
+        """Was a version of `stem` kept while the search for marked folders was still going on?"""
+        searching, release, kept = threading.Event(), threading.Event(), []
+
+        def blocked(*_):
+            searching.set()
+            release.wait(3)
+            searching.clear()
+            return []
+
+        def enough():
+            if searching.is_set() and Vault(root, [], reserve_gb=0).versions(stem):
+                kept.append(stem)
+            return bool(kept)
+        try:
+            run(blocked, enough)
+        finally:
+            release.set()
+        return bool(kept)
+
+    return {"documents": documents, "project": project, "root": root, "run": run,
+            "run_while_searching": run_while_searching}
+
+
+def test_a_pair_is_kept_while_the_first_folder_search_still_runs(watched_install):
+    """After a restart the search for marked folders can take minutes. A save must not wait for it."""
+    write_pair(watched_install["documents"], "Early", age=3600)
+    assert watched_install["run_while_searching"]("Early")
+
+
+def test_the_first_pass_watches_the_folders_of_the_last_heartbeat(watched_install):
+    marked = watched_install["project"] / "Kept saves"
+    marked.mkdir()
+    write_pair(marked, "Marked", age=3600)
+    Vault(watched_install["root"], [marked], reserve_gb=0).heartbeat(True, 0)
+    assert watched_install["run_while_searching"]("Marked")
+
+
+def test_folders_the_user_replaced_are_not_remembered(watched_install, tmp_path, monkeypatch):
+    """SAVE_VAULT_FOLDERS names the only folders to watch: one from the last run must not come back."""
+    before, now = tmp_path / "before", tmp_path / "now"
+    before.mkdir()
+    now.mkdir()
+    Vault(watched_install["root"], [before], reserve_gb=0).heartbeat(True, 0)
+    assert save_vault.remembered_folders(watched_install["root"], env={}) == [str(before)]
+    monkeypatch.setenv("SAVE_VAULT_FOLDERS", str(now))
+    watched_install["run"](lambda *_: [], lambda: True)
+    beat = json.loads((watched_install["root"] / "status" / "heartbeat.json").read_text(encoding="utf-8"))
+    assert beat["folders"] == [str(now)]
+
+
+@pytest.mark.parametrize("text", [None, "", "[]", "{}", '{"folders": 3}', '{"folders": [3, null]}'])
+def test_an_unreadable_heartbeat_remembers_no_folder(tmp_path, text):
+    (tmp_path / "status").mkdir()
+    if text is not None:
+        (tmp_path / "status" / "heartbeat.json").write_text(text, encoding="utf-8")
+    assert save_vault.remembered_folders(tmp_path, env={}) == []
+
+
+def test_discover_without_marked_search_does_not_walk_the_install(tmp_path, monkeypatch):
+    from skyguard import save_sentinel
+    monkeypatch.setattr(save_sentinel, "marked_folders", lambda *_: pytest.fail("walked the install"))
+    saves = tmp_path / "Saves"
+    saves.mkdir()
+    env = {"SKYRIM_SAVE_DIRS": str(saves), "SKYGUARD_NO_KNOWN_FOLDERS": "1", "USERPROFILE": str(tmp_path / "x"),
+           "HOME": str(tmp_path / "x")}
+    assert save_vault.discover(tmp_path, env=env, marked=False) == [saves]
+
+
+def test_a_failed_folder_search_is_reported_and_a_later_one_clears_it(watched_install, monkeypatch):
+    """The watcher goes on with the folders it has: without a word, a newly marked folder would just stay unwatched."""
+    root, searches = watched_install["root"], []
+    monkeypatch.setattr(save_vault, "FOLDER_REFRESH_S", -1)                       # search again as soon as one ended
+
+    def notes():
+        return json.loads((root / "status" / "heartbeat.json").read_text(encoding="utf-8"))["notes"]
+
+    def failing(*_):
+        searches.append(1)
+        raise ValueError("drive not ready")
+    watched_install["run"](failing, lambda: len(searches) >= 3 and bool(notes()))
+    assert ["drive not ready" in note for note in notes()] == [True]
+    log = (root / "status" / "watch.log").read_text(encoding="utf-8")
+    assert len(re.findall("^.* note: .*drive not ready", log, re.M)) == 1         # once, not once per search
+    alive, line = save_vault.watcher_status(root)
+    assert alive and "drive not ready" in line
+    del searches[:]
+    watched_install["run"](lambda *_: [] if searches else failing(), lambda: bool(searches) and not notes())
+    assert notes() == []
+
+
+def test_a_note_in_the_watch_record_is_not_taken_for_the_stop(tmp_path):
+    log = tmp_path / "status" / "watch.log"
+    save_vault.record_watch(log, "started (pid 4242)")
+    save_vault.record_watch(log, "note: the folder search failed")
+    line = save_vault.watcher_status(tmp_path)[1]
+    assert "pid 4242" in line and "no stop record" in line and "search" not in line
+    save_vault.record_watch(log, "stopped: OSError: note: disk gone")
+    assert "disk gone" in save_vault.watcher_status(tmp_path)[1]
+
+
 def test_a_vault_that_recovers_on_refresh_takes_its_lock(bed, tmp_path, monkeypatch):
     ini_root = tmp_path / "ini-vault"
     tries = {"n": 0}
