@@ -367,7 +367,10 @@ def read_processes():
                                check=True, timeout=8,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             value = json.loads(r.stdout) if r.stdout.strip() else []
-            return value if isinstance(value, list) else [value]
+            # Windows finds them in any spelling (`skyrimvr.exe`); every check here compares with ours.
+            known = {n.casefold(): n for n in VR_NAMES + STEAM_NAMES}
+            return [dict(row, ProcessName=known.get(row["ProcessName"].casefold(), row["ProcessName"]))
+                    for row in (value if isinstance(value, list) else [value])]
         except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as e:
             last = e
             time.sleep(0.25 * (attempt + 1))
@@ -1396,10 +1399,10 @@ def closed_by_the_user(problems, st=None) -> int:
 
 
 def refuse_while_others_work(why) -> None:
-    """Without the record nobody can tell whose session it was. So it is set aside only while no game and no SteamVR runs and
-    no other run holds the queue's slots: that record could be the one a run is using this moment."""
+    """Without a usable record nobody can tell whose session it was: it could be the one a run prepares or restores this moment,
+    also a run of the same owner. So it is set aside only while no game and no SteamVR runs and both slots are free."""
     try:
-        running = sorted({x["ProcessName"] for x in read_processes() if x["ProcessName"].casefold() in {n.casefold() for n in VR_NAMES}})
+        running = sorted({x["ProcessName"] for x in read_processes() if x["ProcessName"] in VR_NAMES})
     except ProcessReadError as error:
         raise Refused("{}; and whether a game or SteamVR still runs cannot be told ({}), so nothing is given up".format(why, error))
     if running:
@@ -1407,18 +1410,27 @@ def refuse_while_others_work(why) -> None:
     import shared_claims as sc
     try:
         ledger, configured = launch_ledger()
-        book = sc.Ledger(ledger)
-        holders = [] if configured else list(sc.older_claims(except_for=CLAIM_OWNER))
-        for slot in sc.SLOTS:
-            owner, details = book.value.get(slot), book.details(slot) or {}
-            other = other_live_process(details) if owner == CLAIM_OWNER else None
-            if owner is not None and (owner != CLAIM_OWNER or other is not None):
-                holders.append("{} = {!r}".format(slot, owner) + (" (process {})".format(other[0]) if other else ""))
+        if configured and not ledger.exists():
+            raise ValueError("the configured ledger {} does not exist".format(ledger))
+        value = sc.Ledger(ledger).value
+        holders = ["{} = {!r}".format(slot, value.get(slot)) for slot in sc.SLOTS if value.get(slot) is not None]
+        holders += [] if configured else list(sc.older_claims())
     except (Refused, sc.Refused, sc.Unknown, OSError, ValueError) as error:
         raise Refused("{}; and who holds the launch queue's slots cannot be told ({}), so nothing is given up".format(why, error))
     if holders:
-        raise Refused("{}; a run holds the launch queue ({}), and the record could be its own. Wait for it, or name its owner with "
-                      "--owner once it has ended".format(why, ", ".join(holders)))
+        raise Refused("{}; the launch queue is held ({}), and the record could be that run's. When that run has ended, its owner frees "
+                      "the slots first, on the user's word: `python tools/shared_claims.py release SLOT --owner NAME --give-up`".format(
+                          why, ", ".join(holders)))
+
+
+def unusable(st) -> str:
+    """Why this record cannot end a session, or "". Every `on` wrote at least SteamVR's settings into `files`, with the copy."""
+    if not isinstance(st, dict) or st.get("mode") not in ("on", "backed-up") or not isinstance(st.get("since"), str):
+        return "it names no session"
+    files = st.get("files")
+    if not isinstance(files, list) or not files or not all(isinstance(e, dict) and e.get("path") and e.get("backup") for e in files):
+        return "it does not say which files were changed"
+    return ""
 
 
 def cmd_off(skyrimnet_db=None, give_up=False) -> int:
@@ -1429,14 +1441,19 @@ def cmd_off(skyrimnet_db=None, give_up=False) -> int:
         raise Refused("--skyrimnet-db takes restore or keep")
     try:
         st = load_state()
-        if (state_dir() / "state.json").exists() and not (isinstance(st, dict) and st.get("mode") and st.get("since")):
-            raise ValueError("it names no session")
+        if (state_dir() / "state.json").exists() and unusable(st):
+            raise ValueError(unusable(st))
     except (OSError, ValueError) as e:
         why = "the record of this session, {}, cannot be used ({})".format(state_dir() / "state.json", e)
         if not give_up:
             raise Refused(why + ". Only on the user's word, when it stays so: `off --give-up`")
         refuse_while_others_work(why)
-        return closed_by_the_user([why])
+        try:
+            waiting = report_db(decide_pending_db(None), vr_is_back=False)        # a decision about SkyrimNet stays the user's
+        except (Refused, OSError, ValueError) as error:
+            print("SkyrimNet's database: {}".format(error), file=sys.stderr)
+            waiting = 4
+        return closed_by_the_user([why]) or waiting
     if not st:
         decision = decide_pending_db(skyrimnet_db)
         if decision is None:

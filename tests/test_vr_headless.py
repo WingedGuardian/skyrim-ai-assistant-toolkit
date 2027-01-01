@@ -2120,11 +2120,14 @@ def test_give_up_still_refuses_while_another_owner_holds_a_slot(tree, monkeypatc
 
 def claims_held(monkeypatch, tree, owner, pid=None):
     import shared_claims
+    (tree["tmp"] / "test-queue.json").touch()
     monkeypatch.setattr(shared_claims, "Ledger", lambda path: SimpleNamespace(value={slot: owner for slot in shared_claims.SLOTS}, trusted=lambda: True,
                                                                               details=lambda _slot: {"owner": owner, "pid": pid, "pid_start": "x"}))
 
 
-@pytest.mark.parametrize("record", ["{", "{}", "null", "[]", '{"files": []}'])
+@pytest.mark.parametrize("record", ["{", "{}", "null", "[]", '{"files": []}', '{"mode": "on", "since": "20270101"}',
+                                    '{"mode": "bad", "since": "bad", "files": [{"path": "x", "backup": "y"}]}',
+                                    '{"mode": "on", "since": "20270101", "files": [{}]}'])
 def test_give_up_sets_a_record_that_cannot_be_used_aside(tree, monkeypatch, capsys, record):
     """An empty record used to count as no session: `off` said all was well, and the slots could still not be released."""
     mod, state = tree["mod"], tree["tmp"] / "state"
@@ -2138,23 +2141,37 @@ def test_give_up_sets_a_record_that_cannot_be_used_aside(tree, monkeypatch, caps
     assert [p.read_text(encoding="utf-8") for p in state.glob("state-closed-*.json")] == [record]
 
 
-@pytest.mark.parametrize("who", ["a game", "another owner", "its own owner's live run", "unknown"])
+@pytest.mark.parametrize("who", ["a game", "another owner", "its own owner", "unknown", "a queue file that is gone"])
 def test_without_a_usable_record_nothing_is_set_aside_while_somebody_works(tree, monkeypatch, capsys, who):
     """It could be the record of a run that prepares or restores this moment."""
     mod, state = tree["mod"], tree["tmp"] / "state" / "state.json"
     assert mod.main(["on"]) == 0
     state.write_text("{", encoding="utf-8")
     mod.CLAIM_OWNER = "me"
-    claims_held(monkeypatch, tree, {"another owner": "somebody", "its own owner's live run": "me"}.get(who), pid=4711)
     import shared_claims
-    monkeypatch.setattr(shared_claims, "process_alive", lambda pid, start: True)
+    claims_held(monkeypatch, tree, {"another owner": "somebody", "its own owner": "me"}.get(who))
     if who == "a game":
-        monkeypatch.setattr(mod, "read_processes", lambda: [{"Id": 5, "ProcessName": "skyrimvr"}])
+        monkeypatch.setattr(mod, "read_processes", lambda: [{"Id": 5, "ProcessName": "SkyrimVR"}])
     elif who == "unknown":
         monkeypatch.setattr(shared_claims, "Ledger", lambda path: (_ for _ in ()).throw(OSError("unreadable")))
+    elif who == "a queue file that is gone":
+        monkeypatch.setattr(mod, "launch_ledger", lambda *_: (tree["tmp"] / "gone.json", True))
     assert mod.main(["off", "--give-up"]) == 2
     assert state.read_text(encoding="utf-8") == "{"
-    assert {"a game": "skyrimvr", "another owner": "somebody", "its own owner's live run": "4711", "unknown": "unreadable"}[who] in capsys.readouterr().err
+    assert {"a game": "SkyrimVR", "another owner": "somebody", "its own owner": "release SLOT", "unknown": "unreadable",
+            "a queue file that is gone": "gone.json"}[who] in capsys.readouterr().err
+
+
+def test_without_a_usable_record_a_waiting_decision_about_skyrimnet_is_still_told(tree, monkeypatch, capsys):
+    mod, state = tree["mod"], tree["tmp"] / "state" / "state.json"
+    assert mod.main(["on"]) == 0
+    state.write_text("{", encoding="utf-8")
+    claims_held(monkeypatch, tree, None)
+    monkeypatch.setattr(mod, "launch_ledger", lambda *_: (tree["tmp"], True))
+    monkeypatch.setattr(mod, "decide_pending_db", lambda choice: {"held": True, "reason": "your own play may be in it"})
+    assert mod.main(["off", "--give-up"]) == 4
+    said = capsys.readouterr()
+    assert "--skyrimnet-db restore" in said.err and "VR is back to normal" not in said.err + said.out
 
 
 def test_giving_up_leaves_the_decision_about_skyrimnet_to_the_user(tree, monkeypatch, capsys):
@@ -2173,3 +2190,14 @@ def test_a_new_session_can_start_after_giving_up(tree):
     tree["settings"].write_text(json.dumps(SETTINGS, indent=3) + "\n", encoding="utf-8")
     tree["oc_plugin"].write_bytes(b"oc input plugin")
     assert tree["mod"].main(["on"]) == 0
+
+
+def test_a_game_started_under_another_spelling_is_still_the_game(monkeypatch):
+    """Windows runs `skyrimvr.exe` as well, and names the process like that."""
+    mod = load()
+    row = {"Id": 5, "ProcessName": "skyrimvr", "Path": "x", "StartTime": "y"}
+    monkeypatch.setattr(mod, "IS_WINDOWS", True)
+    monkeypatch.setattr(mod.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout=json.dumps(row)))
+    assert mod.read_processes() == [dict(row, ProcessName="SkyrimVR")]
+    with pytest.raises(mod.Refused, match="SkyrimVR is running"):
+        mod.game_idle()

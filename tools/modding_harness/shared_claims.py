@@ -1285,7 +1285,12 @@ def release_stale(slot, by, path=None, now=None, alive=process_alive, games=runn
             raise Refused("{} is {}: {}".format(slot, result["verdict"], result.get("why", "")))
         record = {"prior_owner": result["owner"], "by": by, "at": stamp(now), "why": result["why"],
                   "prior_details": result["details"]}
-        ledger.value[slot] = None
+        earlier = _earlier_claim(ledger.details(slot))
+        if earlier:             # only the turn has died: what its owner held before is judged by its own holder from now on
+            ledger.table(DETAILS)[key(slot)] = earlier
+            record["back_to"] = earlier.get("reason")
+        else:
+            ledger.value[slot] = None
         ledger.table(RELEASES)[key(slot)] = record
         ledger.save(now)
         _log(ledger_file, {"event": "release-stale", "slot": slot, **record})
@@ -1662,8 +1667,10 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None, not_y
                 # Already OWNER's before this turn (a claim for other work): it comes back when the turn is released
                 # (_earlier_claim; review 2026-12-08). Not its marks: OWNER's own run does not wait for the user (review
                 # 2026-12-21, C1), and OWNER acting restores trust.
-                earlier = {name: value for name, value in ledger.details(slot).items() if name not in (
-                    "awaiting_user", "rewritten_by_another_tool", "context", "child_run", "earlier_claim")}
+                row = ledger.details(slot)
+                row = _earlier_claim(row) if _queued_turn(row) else row       # OWNER's own dead turn is no claim for other work
+                earlier = {name: value for name, value in row.items() if name not in (
+                    "awaiting_user", "rewritten_by_another_tool", "context", "child_run")}
             ledger.value[slot] = owner
             ledger.table(DETAILS)[key(slot)] = {
                 "owner": owner, "kind": "process", "pid": ticket["pid"], "pid_start": ticket["pid_start"],
