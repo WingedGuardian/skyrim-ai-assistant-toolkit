@@ -5890,6 +5890,10 @@ MUTATIONS += [pytest.param(*m[:4], id="which-skyrim-" + m[4]) for m in [
      _PATHS_T + "test_runtime_file_still_reads_overwrite_when_the_enabled_mods_are_unknown", "runtime-file-overwrite"),
     ("tools/skyrim_paths.py", '            if line.startswith("+"):', "            if line:",
      _PATHS_T + "test_runtime_file_takes_the_newest_copy_the_game_can_have_written", "runtime-file-enabled-mods"),
+    ("tools/save_vault.py", '"skyrim.exe", "tesv.exe",', '"skyrim.exe",',
+     "tests/test_save_vault.py::test_every_editions_program_counts_as_the_game_running", "vault-legendary-program"),
+    ("tools/skyguard/save_sentinel.py", '"Skyrim.exe", "TESV.exe")', '"Skyrim.exe")',
+     "tests/test_save_sentinel.py::test_every_editions_program_counts_as_the_game_running", "sentinel-legendary-program"),
 ]]
 
 

@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import threading
 import time
@@ -311,6 +312,18 @@ def test_busy_counts_unknown_as_running(monkeypatch):
         raise OSError("no tasklist")
     monkeypatch.setattr(save_vault.subprocess, "run", boom)
     assert save_vault.busy() is True
+
+
+@pytest.mark.parametrize("program", ["SkyrimVR.exe", "SkyrimSE.exe", "TESV.exe"])
+def test_every_editions_program_counts_as_the_game_running(monkeypatch, program):
+    """Legendary Edition's program is TESV.exe."""
+    listed = '"{}","4242"\n'.format(program) if os.name == "nt" else program + "\n"
+    monkeypatch.setattr(save_vault.subprocess, "run",
+                        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=listed))
+    assert save_vault.busy() is True
+    monkeypatch.setattr(save_vault.subprocess, "run",
+                        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout='"notepad.exe","1"\n'))
+    assert save_vault.busy() is False
 
 
 def test_restore_without_apply_writes_nothing(bed):
