@@ -1848,3 +1848,89 @@ def test_registering_the_task_again_keeps_the_options_it_had(tmp_path, monkeypat
     assert save_vault.main(shlex.split(command.replace("FULL PATH", "H:/Typed in"))) in (0, None)
     made = (tmp_path / "vault" / "status" / "task.xml").read_text(encoding="utf-16")
     assert '--folder "H:/Typed in"' in made                              # the printed command runs as printed
+
+
+@pytest.fixture
+def registered_task(tmp_path, monkeypatch):
+    """A faked Task Scheduler: `register(arguments)` is the task that is there; install(...) runs install-task."""
+    import types
+    monkeypatch.setenv("SAVE_VAULT_DIR", str(tmp_path / "vault"))
+    monkeypatch.setattr(save_vault.getpass, "getuser", lambda: "fixture-user")
+    there, asked = [], []
+
+    def task_command(*args, **_):
+        asked.append(args[0])
+        found = args[0] != "/Query" or bool(there)
+        return types.SimpleNamespace(stdout=there[-1] if there and args[0] == "/Query" else "", stderr="",
+                                     returncode=0 if found else 1)
+    monkeypatch.setattr(save_vault, "task_command", task_command)
+
+    def install(*options):
+        for name in ("PYTEST_CURRENT_TEST", "HARNESS_FIXTURE_ROOT"):        # pytest sets its own again for the test body
+            monkeypatch.delenv(name, raising=False)
+        return save_vault.main([*options, "install-task"])
+    return types.SimpleNamespace(
+        asked=asked, install=install,
+        register=lambda arguments: there.append(save_vault.task_xml("pythonw.exe", "save_vault.py", arguments, "me")))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a Windows task")
+def test_install_task_says_which_project_it_replaces(registered_task, tmp_path, capsys):
+    """There is one task per Windows user, so a second game folder takes it over from the first."""
+    old, new = tmp_path / "Old & game", tmp_path / "New game"
+    registered_task.register('--project "{}" '.format(old))
+    assert registered_task.install("--project", str(new)) == 0
+    said = capsys.readouterr().out
+    assert str(old) in said and "Saves in Documents are still watched" in said and "SKYRIM_SAVE_DIRS" in said
+    assert "another vault" not in said
+    assert "/Create" in registered_task.asked
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a Windows task")
+def test_install_task_says_when_new_versions_go_to_another_vault(registered_task, tmp_path, capsys):
+    registered_task.register('--project "{}" --vault "{}" '.format(tmp_path, tmp_path / "first vault"))
+    assert registered_task.install("--project", str(tmp_path)) == 0
+    said = capsys.readouterr().out
+    assert "another vault" in said and str(tmp_path / "first vault") in said and str(tmp_path / "vault") in said
+    assert "replaces the task" not in said
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a Windows task")
+def test_registering_the_same_task_again_names_no_other_project(registered_task, tmp_path, capsys):
+    project = tmp_path / "Game"
+    assert registered_task.install("--project", str(project)) == 0                     # the first one ever
+    for written in (str(project), str(project).upper().replace("\\", "/"),
+                    str(project).replace("Game", "G?me")):                              # a letter schtasks cannot write
+        registered_task.register('--project "{}" --vault "{}" '.format(written, tmp_path / "vault"))
+        assert registered_task.install("--project", str(project)) == 0
+    said = capsys.readouterr().out
+    assert "replaces" not in said and "another vault" not in said
+
+
+def test_a_task_scheduler_that_does_not_answer_is_reported_and_changes_nothing(tmp_path, monkeypatch):
+    """Without a limit, install-task hung. Without the folders it asks for first, it would drop them from the task."""
+    asked = []
+
+    def hangs(argv, **options):
+        asked.append((argv[1], options.get("stdin")))
+        raise save_vault.subprocess.TimeoutExpired(argv, options["timeout"])
+    for name in ("PYTEST_CURRENT_TEST", "HARNESS_FIXTURE_ROOT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SAVE_VAULT_DIR", str(tmp_path / "vault"))
+    monkeypatch.setattr(save_vault.subprocess, "run", hangs)
+    for command, first in (("install-task", "/Query"), ("uninstall-task", "/Delete")):
+        if command == "install-task" and os.name != "nt":
+            continue
+        with pytest.raises(SystemExit) as stopped:
+            save_vault.main([command])
+        assert "did not answer" in str(stopped.value)
+        assert asked.pop() == (first, save_vault.subprocess.DEVNULL) and not asked
+
+
+def test_the_process_list_is_read_without_input(monkeypatch):
+    """The watcher has no console: a child that inherits its input can wait for ever or fail to start."""
+    from types import SimpleNamespace
+    seen = {}
+    monkeypatch.setattr(save_vault.subprocess, "run", lambda *a, **k: seen.update(k) or SimpleNamespace(stdout="x"))
+    save_vault.busy()
+    assert seen["stdin"] == save_vault.subprocess.DEVNULL and seen["timeout"]

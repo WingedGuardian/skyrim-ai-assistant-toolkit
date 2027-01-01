@@ -127,7 +127,7 @@ def busy():
     """True while the game or SteamVR runs, AND when that cannot be told: unknown counts as running."""
     command = ["tasklist", "/NH", "/FO", "CSV"] if os.name == "nt" else ["ps", "-eo", "comm"]
     try:
-        out = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=10,
+        out = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=10, stdin=subprocess.DEVNULL,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.lower()
     except (OSError, subprocess.SubprocessError):
         return True
@@ -961,6 +961,7 @@ TASK = "SkyrimSaveVault"
 WATCH_LOG_MAX = 64 * 1024   # status/watch.log: one line per watcher start or stop, trimmed to its newest half past this
 WATCH_NOTE = "note: "       # after the date, in a line of watch.log that is neither a start nor a stop
 WATCH_LOCK_WAIT_S = 2.0     # a status probe holds watch.lock for a moment; a starting watcher waits it out, not exits
+TASK_WAIT_S = 30            # seconds schtasks may take; it normally answers in well under one
 START_HINT = ("start it: python tools/save_vault.py watch (or, with the Windows logon task installed: "
               "schtasks /Run /TN " + TASK + ")")
 
@@ -1189,16 +1190,38 @@ def task_xml(python, script, args, user, retry=True):
 
 
 def task_command(*args, **options):
-    return subprocess.run(["schtasks", *args], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **options)
+    try:
+        return subprocess.run(["schtasks", *args], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                              stdin=subprocess.DEVNULL, timeout=TASK_WAIT_S, **options)
+    except subprocess.TimeoutExpired:       # ends the command: going on after an unanswered /Query would drop the folders
+        raise SystemExit("save vault: the Windows Task Scheduler did not answer schtasks {} within {} s. Run this command "
+                         "again later.".format(args[0], TASK_WAIT_S)) from None
 
 
-def task_folders() -> list:
-    """The `--folder` options of the task as it is registered now: nothing else holds them."""
+def task_arguments() -> dict:
+    """The options of the task as it is registered now (nothing else holds them): project and vault, "" where it names
+    none or there is no task, and the list of folders."""
     try:
         made = task_command("/Query", "/TN", TASK, "/XML", capture_output=True, text=True, encoding="oem", errors="replace")
+        text = unescape(made.stdout or "") if made.returncode == 0 else ""
     except (OSError, LookupError):
-        return []
-    return re.findall(r'--folder "([^"]+)"', unescape(made.stdout or "")) if made.returncode == 0 else []
+        text = ""
+    return {"project": "".join(re.findall(r'--project "([^"]+)"', text)[:1]),
+            "vault": "".join(re.findall(r'--vault "([^"]+)"', text)[:1]),
+            "folders": re.findall(r'--folder "([^"]+)"', text)}
+
+
+def _unreadable(path):
+    """schtasks writes `?` for a letter the console's code page lacks; no Windows path can hold a real one."""
+    return "?" in path or "\ufffd" in path
+
+
+def _same_folder(registered, folder):
+    """Does the folder in the registered task name this one? A letter that could not be read matches any letter."""
+    if _unreadable(registered):
+        pattern = re.escape(os.path.normcase(registered).replace("\ufffd", "?")).replace("\\?", ".")
+        return re.fullmatch(pattern, os.path.normcase(os.path.abspath(folder))) is not None
+    return canonical(registered) == canonical(folder)
 
 
 def install_task(args_text):
@@ -1271,14 +1294,22 @@ def main(argv=None):
         if a.vault and canonical(Path(a.vault)) != canonical(default_root()):
             print("save vault: --vault {} is not SAVE_VAULT_DIR: the guard will not protect it and the session line "
                   "will not see its watcher. Set SAVE_VAULT_DIR to that folder instead.".format(a.vault), file=sys.stderr)
-        kept = [f for f in task_folders() if f not in a.folder] if os.name == "nt" else []
-        if any("?" in f or "\ufffd" in f for f in kept):
+        had = task_arguments() if os.name == "nt" else {"project": "", "vault": "", "folders": []}
+        kept = [f for f in had["folders"] if f not in a.folder]
+        if any(_unreadable(f) for f in kept):
             raise SystemExit("save vault: the registered task watches a folder whose name cannot be read here. Nothing was "
                              "changed. To register it again, run these two, the second with one --folder for EVERY folder in this "
                              "list: {}\n  python tools/save_vault.py uninstall-task\n  python tools/save_vault.py --folder "
                              "\"FULL PATH\" install-task".format(", ".join(a.folder + kept)))
         if kept:
             print("save vault: the task goes on watching {} (uninstall-task first to drop it)".format(", ".join(kept)))
+        if had["project"] and not _same_folder(had["project"], a.project):
+            print("save vault: this replaces the task that watched project {0}. Saves in Documents are still watched. Folders "
+                  "that only {0} names (SKYRIM_SAVE_DIRS, .protect-saves, its settings folder) are not.".format(had["project"]))
+        old_vault = had["vault"] or str(default_root())
+        if had["project"] and not _same_folder(old_vault, save_root):
+            print("save vault: new versions go to another vault, {}. The versions kept so far stay in {}.".format(
+                save_root, old_vault))
         extra = "".join('--folder "{}" '.format(f) for f in a.folder + kept)
         return install_task('--project "{}" {}{}'.format(a.project, '--vault "{}" '.format(save_root) if a.vault else "", extra))
     if a.cmd == "uninstall-task":

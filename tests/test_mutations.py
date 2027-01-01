@@ -5436,6 +5436,22 @@ MUTATIONS += [pytest.param("tools/save_vault.py", anchor, replacement, "tests/te
      "test_a_note_in_the_watch_record_is_not_taken_for_the_stop", "note-hides-the-stop"),
 ]]
 
+# The save vault's sign-in task: a second game folder never takes it over in silence, and schtasks cannot hang it.
+MUTATIONS += [pytest.param("tools/save_vault.py", anchor, replacement, "tests/test_save_vault.py::" + test,
+                           id="save-vault-task-" + name)
+              for anchor, replacement, test, name in [
+    ('        if had["project"] and not _same_folder(had["project"], a.project):\n', "        if False:\n",
+     "test_install_task_says_which_project_it_replaces", "silent-takeover"),
+    ('        if had["project"] and not _same_folder(old_vault, save_root):\n', "        if False:\n",
+     "test_install_task_says_when_new_versions_go_to_another_vault", "silent-new-vault"),
+    ("    if _unreadable(registered):\n", "    if False:\n",
+     "test_registering_the_same_task_again_names_no_other_project", "unreadable-letter-is-another-project"),
+    ("stdin=subprocess.DEVNULL, timeout=TASK_WAIT_S, **options)", "stdin=subprocess.DEVNULL, **options)",
+     "test_a_task_scheduler_that_does_not_answer_is_reported_and_changes_nothing", "no-time-limit"),
+    (", timeout=10, stdin=subprocess.DEVNULL,\n", ", timeout=10,\n",
+     "test_the_process_list_is_read_without_input", "process-list-inherits-input"),
+]]
+
 
 # Plan 4 final fix pass.
 _ADP = "tests/test_skyguard_codex_adapter.py::"

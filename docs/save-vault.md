@@ -49,7 +49,8 @@ Windows: `bash setup.sh --save-vault-task` (or answering yes at setup) adds a si
 while no agent session is open. It needs no administrator rights; `python tools/save_vault.py uninstall-task` removes
 it. The task also retries every ten minutes, so a watcher that did not start at sign-in, or stopped later, is back
 within ten minutes. While a watcher runs, a retry exits at once without searching for save folders. A task registered
-before this retry existed gets it from `python tools/save_vault.py install-task`. Without `pythonw.exe` the task has no
+before this retry existed gets it from `python tools/save_vault.py install-task`. There is one such task per Windows
+user: registering it from a second game folder replaces the first one's and says what is no longer watched. Without `pythonw.exe` the task has no
 retry, because `python.exe` would open a console window each time. Linux: run `python tools/save_vault.py watch` from a `systemd --user`
 unit, with `Restart=always`.
 
