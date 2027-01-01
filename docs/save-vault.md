@@ -92,33 +92,41 @@ never changes the old copies.
 - **A version that exists for less than about 35 seconds** (20 s settle + 15 s look) may never be captured: two
   quicksaves inside that window keep the second.
 - It protects only while the watcher runs. The session line and the per-call check say when it does not.
-- The local vault normally shares a disk with the saves. Use a separate physical disk or NAS for protection against
-  loss of that disk. A different volume can still be another partition on the same device.
+- The local vault normally shares a disk with the saves. Copy it to a separate physical disk (next section) for
+  protection against loss of that disk. A different volume can still be another partition on the same device.
 - Folders the game does not read are not watched unless they hold a `.protect-saves` file, or you name them with
   `--folder` or `SKYRIM_SAVE_DIRS`. Set `SKYRIM_SAVE_DIRS` in the environment or in
   `skyrim-paths.env`. Use absolute paths separated by semicolons on Windows or colons on Linux.
   Quote the whole list in the file, especially if a folder contains spaces. Confirm the folders with
   `python tools/save_vault.py status --folders`.
 
-## Manual mirror and scratch recovery
+## A copy on another drive
 
-Choose a mirror folder with an existing parent on the separate disk or NAS. Both the save vault and its sibling INI
-vault are included. The `copy` command previews by default. Use `--apply` while Skyrim and SteamVR are idle to
-verify and publish a snapshot. Existing blobs are hashed again. Previous snapshots and retained blobs stay in place.
+`tools/save_vault_mirror.py` copies the vault and the INI vault beside it to another drive, and restores a version from
+that copy alone, even on another PC. You run it yourself; nothing schedules it. Choose a folder on another disk whose
+parent folder exists. It is made for a second local drive; a network share is untested, and a folder kept by a cloud-sync
+program (OneDrive placeholders, for example) is refused.
 
 ```bash
-python tools/save_vault_mirror.py copy --to D:/SkyrimVaultMirror
-python tools/save_vault_mirror.py copy --to D:/SkyrimVaultMirror --apply
-python tools/save_vault_mirror.py status --mirror D:/SkyrimVaultMirror
+python tools/save_vault_mirror.py copy --to D:/SkyrimVaultMirror            # preview: writes nothing
+python tools/save_vault_mirror.py copy --to D:/SkyrimVaultMirror --apply    # with Skyrim and SteamVR closed
+python tools/save_vault_mirror.py status --mirror D:/SkyrimVaultMirror --name Quicksave0     # time, ID, kind, name; newest last
 python tools/save_vault_mirror.py restore --mirror D:/SkyrimVaultMirror --id VERSION_ID --to C:/Temp/Recovered --apply
 ```
 
-Use the version ID from `status`, and pass `--kind config` for an INI. The newest complete snapshot is selected by
-default. Use `--snapshot SNAPSHOT_ID` to select an earlier one. The restore command supports a preview without
-`--apply` and publishes verified files under `restored/` in the new scratch folder. It uses the mirror alone.
-The result is JSON and reports a verified snapshot, a skipped run, or an incomplete operation. Repeat an interrupted
-copy with the same destination to reuse already verified objects. A corrupt object is reported with its path and
-left for review. Scheduling and restoring directly to live folders are outside this manual recovery workflow.
+- Every copy publishes a new snapshot that lists all versions, and hashes again every file the mirror already holds, so
+  it takes longer as the vault grows. Nothing in the mirror is removed or replaced. Repeat an interrupted copy with the
+  same folder; it goes on where it stopped.
+- The result is one line of JSON. `verified`: everything is in the copy. `partial` (exit 1): `skipped_records` names
+  each record in the vault that could not be read; everything else was copied, and a version that an earlier copy
+  already holds stays in the new snapshot. `skipped`: the game runs or the vault is being written; try again later.
+  `incomplete` (exit 1): nothing was published, for the reason given.
+- If the vault's history no longer matches what the mirror holds, for example after you started a new vault, the copy is
+  refused and asks for a new mirror folder. The old one stays restorable.
+- `restore` shows what it would write; with `--apply` it puts the checked files under `restored/` in a new folder, never
+  into a live save folder. Use `--kind config` for an INI and `--snapshot SNAPSHOT_ID` for an earlier snapshot (`status`
+  without `--name` prints the newest one in full).
+- The mirror holds a `RESTORE.txt` with these steps, for the day this PC is gone.
 
 ## What the guard still refuses about saves
 

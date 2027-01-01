@@ -5456,6 +5456,38 @@ MUTATIONS += [pytest.param("tools/save_vault.py", "                    except Va
     "                    except json.JSONDecodeError:\n",
     "tests/test_save_vault.py::test_a_damaged_event_line_hides_no_other_version", id="save-vault-damaged-event-byte")]
 
+# The save vault's copy on another drive: one bad record stops nothing else, and nothing leaves a published snapshot.
+MUTATIONS += [pytest.param("tools/save_vault_mirror.py", anchor, replacement, "tests/test_save_vault_mirror.py::" + test,
+                           id="vault-mirror-" + name)
+              for anchor, replacement, test, name in [
+    ("            verify_file(dest, digest, size)\n", "            pass\n",
+     "test_same_size_corruption_fails_copy_and_restore", "stored-object-not-rehashed"),
+    ("        if device(anchor) == device(root):\n", "        if False:\n",
+     "test_unavailable_overlapping_and_same_volume_destinations_are_refused", "same-drive-accepted"),
+    ("                except (*DAMAGE, AttributeError) as exc:", "                except ZeroDivisionError as exc:",
+     "test_one_unreadable_record_is_reported_and_the_rest_mirrored", "bad-record-stops-all"),
+    ("                if intact(src, digest, size):\n", "                if True:\n",
+     "test_one_unreadable_record_is_reported_and_the_rest_mirrored", "bad-bytes-stop-all"),
+    ("                if intact(src, digest, size):\n", "                if False:\n",
+     "test_interrupted_copy_keeps_previous_recovery_point", "lost-destination-blamed-on-the-vault"),
+    ('    return 1 if result.get("state") == "partial" else 0\n', "    return 0\n",
+     "test_one_unreadable_record_is_reported_and_the_rest_mirrored", "partial-exits-0"),
+    ("        if key in catalog.versions or not catalog.may_hide(*key):\n", "        if False:\n",
+     "test_a_readable_history_that_contradicts_the_mirror_is_refused", "contradicting-history-accepted"),
+    ("        return kind in self.missing or any(", "        return any(",
+     "test_a_vault_that_disappears_keeps_its_mirrored_versions", "lost-vault-stops-the-mirror"),
+    ('                verify_file(store.root / "blobs" / rec["sha256"], rec["sha256"], rec["size"])\n        catalog', "                pass\n        catalog",
+     "test_a_mirrored_version_whose_source_record_rots_stays_in_the_next_snapshot", "kept-version-not-verified"),
+    ("            if path == journals[-1] and (len(data)", "            if (len(data)",
+     "test_an_unfinished_line_in_an_older_journal_does_not_wait_for_ever", "old-cut-line-waits-for-ever"),
+    ('            kept_at = event["legacy_time"] ', "            pass ",
+     "test_imported_backup_keeps_its_original_time", "import-date-shown"),
+    ("    except OSError:                    # a dying disk", "    except ZeroDivisionError:          # a dying disk",
+     "test_restore_works_when_source_drive_errors", "dying-disk-blocks-restore"),
+    ("        leave_restore_note(mirror)\n", "",
+     "test_mirror_carries_restore_instructions", "no-instructions"),
+]]
+
 
 # Plan 4 final fix pass.
 _ADP = "tests/test_skyguard_codex_adapter.py::"
