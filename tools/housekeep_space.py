@@ -87,6 +87,15 @@ def _drive(path) -> str:
     return _key(os.path.splitdrive(os.path.abspath(path))[0] or "/")
 
 
+def identity(path) -> str:
+    """This folder on this drive: another drive with the same letter and the same folders is another one. "" when it does not answer."""
+    try:
+        info = os.stat(path)
+    except OSError:
+        return ""
+    return "{}:{}".format(info.st_dev, info.st_ino)
+
+
 def _volume(path) -> str:
     """The drive itself, not its letter: another one can have that letter tomorrow. "" when it does not answer."""
     path = os.path.abspath(path)

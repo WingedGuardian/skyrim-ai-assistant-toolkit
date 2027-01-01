@@ -23,6 +23,10 @@ def drive(monkeypatch, free, total=1000, windows=0):
     return room
 
 
+def here(root):
+    return {str(root): hd.housekeep_space.identity(root)}
+
+
 def before_the_goal(monkeypatch):
     """The user said yes when housekeep had no goal for free space yet."""
     real = h.consent.may
@@ -47,7 +51,8 @@ def install(tmp_path, monkeypatch):
             path.write_text(text)
             os.utime(path, (NOW - days * DAY,) * 2)
     hd.f(cfg, "BUILDS").parent.mkdir(parents=True)
-    hd.f(cfg, "BUILDS").with_suffix(".json").write_text(json.dumps({"listed": [str(tmp_path / "projects")], "by": hd.code_sha256()}))
+    hd.f(cfg, "BUILDS").with_suffix(".json").write_text(json.dumps(
+        {"listed": [str(tmp_path / "projects")], "is": here(tmp_path / "projects"), "by": hd.code_sha256()}))
 
     def look_now(folder):
         """The last look, as if it had ended this moment: these tests make and move builds after the start."""
@@ -677,3 +682,17 @@ def test_a_version_without_a_look_at_the_folders_does_not_hold_up_its_plan(insta
     cfg, _ = install
     monkeypatch.setattr(hd.housekeep_space, "last_look", lambda folder: None)
     assert not hd.builds_unlisted(new_version(cfg))
+
+
+def test_another_drive_in_the_place_of_the_listed_one_is_listed_anew(install, monkeypatch):
+    """Same letter, same folders: what the user saw and could object to was on the drive before."""
+    cfg, old = install
+    record = hd.f(cfg, "BUILDS").with_suffix(".json")
+    hd.clean_builds(dict(cfg, builds=dict(cfg["builds"], mode="report")))
+    told = json.loads(record.read_text(encoding="utf-8"))
+    assert told["listed"] and told["is"]
+    told["is"] = {root: "another drive" for root in told["is"]}
+    record.write_text(json.dumps(told))
+    assert not hd.builds_due(cfg)
+    assert "next run" in hd.clean_builds(cfg) and old.exists()
+    assert "deleted" in hd.clean_builds(cfg) and not old.exists()

@@ -560,6 +560,47 @@ class Libraries(Base):
             self.assertEqual(self.clear(store, doc)["bytes"], 0)
         self.assertTrue((self.old / "vcpkg_installed/x64/lib/z.lib").exists())
 
+    def test_a_build_made_while_they_are_compared_keeps_them(self):
+        store = self.store()
+        doc, new = hb.plan(self.cfg, now=NOW), self.top / "brand new/build/CMakeCache.txt"
+
+        def act():
+            new.parent.mkdir(parents=True, exist_ok=True)
+            new.write_text("OTHER:PATH=" + (self.old / "vcpkg_installed/x64").as_posix())
+        with self.while_compared(act):
+            done = self.clear(store, doc)
+        self.assertEqual([why[:19] for _, why in done["left"]], ["it is in use again,"])
+        self.assertTrue((self.old / "vcpkg_installed/x64/lib/z.lib").exists())
+
+    def test_a_folder_that_cannot_be_read_could_hold_a_build_that_uses_them(self):
+        store = self.store()
+        doc, real, closed = hb.plan(self.cfg, now=NOW), hb._entries, self.top / "two"
+
+        def entries(folder):
+            if Path(folder) == closed:
+                raise PermissionError("closed")
+            return real(folder)
+        with mock.patch.object(hb, "_entries", entries):
+            done = self.clear(store, doc)
+        self.assertEqual(done["bytes"], 0)
+        self.assertIn(str(closed), done["left"][0][1])
+
+    def test_git_that_begins_to_track_them_while_they_are_compared_keeps_them(self):
+        store = self.store()
+        doc = hb.plan(self.cfg, now=NOW)
+        with self.while_compared(lambda: self.git(self.top, "add", "-f", str(self.old / "vcpkg_installed/x64/lib/z.lib"))):
+            self.assertIn("git tracks", self.clear(store, doc)["left"][0][1])
+        self.assertTrue((self.old / "vcpkg_installed/x64/lib/z.lib").exists(), "under its own name")
+
+    def test_git_that_tracks_them_by_the_next_run_keeps_what_a_cut_off_one_left(self):
+        store = self.store()
+        self.git(self.top, "add", "-f", str(self.old / "vcpkg_installed/x64/lib/z.lib"))
+        records = self.top.parent / "records"
+        hb.housekeep_libraries.set_aside(hb.housekeep_libraries.prove(self.old / "vcpkg_installed", store), records)
+        done = self.clear(store, dict(self.plan(), libraries=[]))
+        self.assertEqual((done["bytes"], len(list(self.old.glob("vcpkg_installed*")))), (0, 1))
+        self.assertIn("git tracks", done["left"][0][1])
+
     def test_the_newest_keep_theirs_when_there_is_room_again_by_the_end_of_the_comparison(self):
         self.store()
         short = [True]
@@ -588,7 +629,7 @@ class Libraries(Base):
 
     def test_what_a_cut_off_run_left_outside_the_configured_folders_stays(self):
         store = self.store()
-        proof = hb.housekeep_libraries.prove(self.old / "vcpkg_installed", store, root=str(self.top))
+        proof = hb.housekeep_libraries.prove(self.old / "vcpkg_installed", store)
         records = self.top.parent / "records"
         record = hb.housekeep_libraries.set_aside(proof, records)
         done = self.clear(store, dict(self.plan(), libraries=[]), roots=[str(self.live)])
@@ -694,6 +735,17 @@ class Deleting(Base):
         with mock.patch.object(hb, "CHECK_EVERY", 2):
             done = hb.apply(self.doc, self.cfg, now=NOW, stop=stop)
         self.assertEqual((done["files"], done["left"]), (2, [(str(self.old), "pinned (.housekeep-keep)")]))
+
+    def test_a_mark_inside_the_build_set_during_the_deletion_counts(self):
+        asked = []
+
+        def stop():
+            asked.append(1)
+            if len(asked) == 2:
+                (self.old / "CMakeFiles/core.dir" / PIN).write_text("")
+            return ""
+        hb.apply(self.doc, self.cfg, now=NOW, stop=stop)
+        self.assertTrue((self.old / "CMakeFiles/core.dir/a.obj").exists() and (self.old / "CMakeFiles/core.dir/pch.pch").exists())
 
     def test_a_mark_set_after_the_last_look_counts_in_a_small_build_too(self):
         def stop(asked=[]):

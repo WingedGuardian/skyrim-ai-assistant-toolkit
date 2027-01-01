@@ -129,9 +129,9 @@ def _nothing_protected(folder, files, folders, protected):
             raise Stays("{} is protected ({})".format(name or "the folder", why))
 
 
-def prove(folder, archives, check=lambda: None, protected=lambda path: "", root="") -> dict:
+def prove(folder, archives, check=lambda: None, protected=lambda path: "") -> dict:
     """What set_aside() needs, once every byte of FOLDER was found in ARCHIVES, vcpkg's store, and PROTECTED() has nothing against any
-    of it; Stays if not. CHECK() is asked at every file and stops it by raising. ROOT: the configured folder it was found in."""
+    of it; Stays if not. CHECK() is asked at every file and stops it by raising."""
     folder = Path(folder)
     try:
         files, folders = _walk(folder, check)
@@ -174,7 +174,7 @@ def prove(folder, archives, check=lambda: None, protected=lambda path: "", root=
         raise Stays("it cannot be read ({})".format(error)) from error
     if not proven:
         raise Stays("no library is installed there")
-    return {"folder": str(folder), "root": str(root), "is": [info.st_dev, info.st_ino], "folders": folders, "files": proven, "lists": lists,
+    return {"folder": str(folder), "is": [info.st_dev, info.st_ino], "folders": folders, "files": proven, "lists": lists,
             "zips": zips}
 
 
@@ -274,15 +274,22 @@ def _still_ours(record, aside, files, folders, protected, roots) -> None:
         raise Stays("another folder has its name")
     if os.path.lexists(record["folder"]):
         raise Stays("there is a new {} beside it".format(Path(record["folder"]).name))
-    if roots is not None and record["root"] not in roots:
-        raise Stays("housekeep no longer works in {}".format(record["root"] or "its folder"))
+    here = os.path.normcase(os.path.realpath(aside))
+    if here != os.path.normcase(str(aside)):
+        raise Stays("it is reached through a link")
+    if roots is not None and not any(here.startswith(os.path.normcase(os.path.realpath(root)) + os.sep) for root in roots):
+        raise Stays("housekeep no longer works there")
     more = sorted((set(files) - set(_planned(record))) | (set(folders) - set(record["folders"])))
     if more:
         raise Stays("{} was put there meanwhile".format(more[0]))
-    for above in aside.parents:
-        if os.path.lexists(above / PIN):
-            raise Stays("pinned ({})".format(PIN))
+    if _pinned(aside):
+        raise Stays("pinned ({})".format(PIN))
     _nothing_protected(aside, files, folders, protected)
+    _nothing_protected(record["folder"], files, folders, protected)         # a rule or a note names it as it was called
+
+
+def _pinned(folder) -> bool:
+    return any(os.path.lexists(here / PIN) for here in (Path(folder), *Path(folder).parents))
 
 
 def remove(path, stop=lambda: "", every=200, protected=lambda path: "", roots=None, check=lambda: None) -> dict:
@@ -300,12 +307,18 @@ def remove(path, stop=lambda: "", every=200, protected=lambda path: "", roots=No
         files, folders = _walk(aside, check)
         _still_ours(record, aside, files, folders, protected, roots)
         with _held_open(record["zips"]) as bundles:
-            _all_there(bundles, record, check)
+            _all_there(bundles, record, check)              # minutes, for 3 GiB: so the rest is asked again after it
+            _still_ours(record, aside, *_walk(aside, check), protected, roots)
+            looked = None
             for number, (name, (file, _)) in enumerate(sorted(files.items())):
                 done["stopped"] = stop() if number % every == 0 else ""
                 if done["stopped"]:
                     done["ended"] = True                    # a reason for the whole run, not one of this folder
                     break
+                if number % every == 0 or os.path.dirname(file) != looked:
+                    looked = os.path.dirname(file)
+                    if _pinned(looked):
+                        raise Stays("pinned ({})".format(PIN))
                 size, written = planned[name]
                 try:
                     housekeep_delete.delete(file, size, written, digest=lists.get(name) or record["files"][name][2])
@@ -340,6 +353,11 @@ def remove(path, stop=lambda: "", every=200, protected=lambda path: "", roots=No
     return done
 
 
+def folder_of(path) -> str:
+    """The name the libraries of the record at PATH had."""
+    return _read(path)["folder"]
+
+
 def unfinished(records) -> list:
     """The records whose folder still waits to be deleted under its other name."""
     out = []
@@ -360,6 +378,7 @@ def restore(path, to=None) -> Path:
         raise OSError("something is there already: {}".format(goal))
     part = goal.with_name(goal.name + ".restoring-" + uuid.uuid4().hex[:8])
     part.mkdir(parents=True)
+    made = []
     try:
         bundles = {}
         try:
@@ -369,29 +388,38 @@ def restore(path, to=None) -> Path:
                 data = bundles[abi].read(member)
                 if hashlib.sha256(data).hexdigest() != digest:
                     raise OSError("{} is not the same any more in {}".format(member, record["zips"][abi]))
-                _put(part, name, data, written)
+                made.append(_put(part, name, data, written))
         finally:
             for bundle in bundles.values():
                 bundle.close()
         for name, (size, written, data) in record["lists"].items():
-            _put(part, name, base64.b64decode(data), written)
+            made.append(_put(part, name, base64.b64decode(data), written))
         for name in record["folders"]:
             (part / name).mkdir(parents=True, exist_ok=True)
         os.rename(part, goal)
     except BaseException as error:
-        for here, _, files in os.walk(part, topdown=False):         # made here a moment ago, by this call
-            for file in files:
-                os.unlink(os.path.join(here, file))
-            os.rmdir(here)
+        for file in made:                                   # only what this call wrote: somebody else's file keeps its folder
+            file.unlink(missing_ok=True)
+        for here, _, _ in os.walk(part, topdown=False):
+            try:
+                os.rmdir(here)
+            except OSError:
+                pass
         if isinstance(error, BAD_ZIP) and not isinstance(error, OSError):
             raise OSError("vcpkg's store cannot be read ({})".format(error)) from error
         raise
     return goal
 
 
-def _put(folder, name, data, written) -> None:
+def _put(folder, name, data, written) -> Path:
     path = folder / name
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "xb") as out:
-        out.write(data)
+        try:
+            out.write(data)
+        except BaseException:                               # a full drive: half a file of ours
+            out.close()
+            path.unlink()
+            raise
     os.utime(path, ns=(written, written))
+    return path

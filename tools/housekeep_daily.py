@@ -823,6 +823,7 @@ def builds_due(cfg) -> bool:
     try:
         age, last = now - record.stat().st_mtime, json.loads(record.read_text(encoding="utf-8"))
         since = last["since"] if last["by"] == code_sha256() and not last.get("nothing") else {}
+        since = {root: at for root, at in since.items() if last["is"].get(root) == housekeep_space.identity(root) != ""}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False                                        # the daily run lists them first
     if 0 <= age < 50 * 60:
@@ -926,7 +927,8 @@ def clean_builds(cfg, dry=False) -> str:
     try:
         last = json.loads(record_file.read_text(encoding="utf-8"))
         last = last if last.get("by") == code_sha256() else {}                          # another version's list is not this one's
-        shown, since = last.get("listed", []), dict(last.get("since", {}))
+        shown = [root for root in last.get("listed", []) if last.get("is", {}).get(root) == housekeep_space.identity(root) != ""]
+        since = {root: at for root, at in last.get("since", {}).items() if root in shown}
     except (OSError, ValueError, AttributeError, TypeError):
         shown, since = [], {}
     allowed = settings["mode"] == "delete" and builds_approved(cfg)
@@ -954,7 +956,7 @@ def clean_builds(cfg, dry=False) -> str:
     atomic_text(f(cfg, "BUILDS"), "\n".join(lines) + "\n")
     # Since when the hourly looks may go by the list: a folder named later gets a day in which somebody can object to it. One
     # that was listed before this code was approved needs none (0): the approval came after the list.
-    facts = {"listed": listed, "by": code_sha256(), "since": {root: since.get(root, now if builds_approved(cfg) else 0) for root in listed}}
+    facts = {"listed": listed, "is": {root: housekeep_space.identity(root) for root in listed}, "by": code_sha256(), "since": {root: since.get(root, now if builds_approved(cfg) else 0) for root in listed}}
     if not dry:
         atomic_text(record_file, json.dumps(dict(doc, **facts)))     # and what a killed run had in hand
     libraries = doc["libraries"] and settings["libraries"] == "delete"

@@ -119,10 +119,11 @@ def _vcpkg_filled(folder) -> bool:
     return os.path.isfile(os.path.join(folder, "vcpkg", "status"))
 
 
-def find(roots, check=lambda: None) -> list:
+def find(roots, check=lambda: None, closed=None) -> list:
     """[(build folder, root)]: every folder below ROOTS that holds a CMakeCache.txt, each once. Not searched inside one, nor
     where vcpkg installs: it builds small CMake projects of its own there, which name the build they serve. CHECK() is
-    asked at every folder, from several threads, and stops the search by raising."""
+    asked at every folder, from several threads, and stops the search by raising. CLOSED, a list, gets the folders that are there and
+    could not be read: a build in one of them is not found."""
     found = {}
 
     def look(item):
@@ -131,6 +132,8 @@ def find(roots, check=lambda: None) -> list:
         try:
             dirs, files = _entries(folder)
         except OSError:                                     # a folder that vanished or is closed to us holds no build
+            if closed is not None and os.path.lexists(folder):
+                closed.append(str(folder))
             return []
         if any(name == "CMakeCache.txt" for name, _ in files):
             found[_key(folder)] = (Path(folder), Path(root))
@@ -288,6 +291,16 @@ def _pinned_above(build) -> bool:
     return any((folder / PIN).exists() for folder in (build, *build.parents))
 
 
+def _marked_within(folder, tops) -> bool:
+    """FOLDER or one above it, up to the folder of TOPS it is in, has a mark."""
+    for here in (Path(folder), *Path(folder).parents):
+        if (here / PIN).exists():
+            return True
+        if any(_key(here) == _key(top) for top in tops):
+            return False
+    return False
+
+
 def _built_with(path, build) -> bool:
     """PATH is in vcpkg's workshop and nothing a debugger shows: not a .pdb, nor a library's sources (blds/<port>/src)."""
     shop = next((shop for shop in build["workshop"] if _inside(path, shop)), None)
@@ -433,7 +446,7 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
         if why:
             done["left"].append((row["path"], why))
             continue
-        expected = {f[0] for f in mine["files"]}
+        expected, looked = {f[0] for f in mine["files"]}, None
         allowed, deleted = {f[0]: f for f in build["files"] if f[0] in expected}, []
 
         def pinned():
@@ -445,6 +458,11 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
                     reason = ended or pinned() or _room_again(mine, settings)
                     if reason:
                         done["left"].append((row["path"], reason))
+                        break
+                if os.path.dirname(path) != looked:         # a mark inside the build, set since it was studied
+                    looked = os.path.dirname(path)
+                    if _marked_within(looked, build["folders"]):
+                        done["left"].append((row["path"], "pinned ({})".format(PIN)))
                         break
                 if allowed.get(path) != [path, size, written]:
                     done["left"].append((path, housekeep_delete.NOT_PLANNED))
@@ -463,10 +481,10 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
 
 
 def clear_libraries(doc, cfg, archives, records, protected=lambda path: "", now=None, stop=lambda: "", record=lambda row, bytes: None,
-                    check=lambda: None, places=None) -> dict:
+                    check=lambda: None) -> dict:
     """Delete the libraries DOC (a plan) names, one build at a time, if ARCHIVES, vcpkg's store, holds every byte and a fresh look at all
     builds after that comparison still agrees -> {builds, bytes, left: [(folder, why)]}. RECORDS: the folder that says what went and can
-    bring it back; what a run that was cut off left there is finished first, under the same rules. PLACES: as for apply()."""
+    bring it back; what a run that was cut off left there is finished first, under the same rules."""
     done, settings = {"builds": 0, "bytes": 0, "left": []}, dict(DEFAULTS, **cfg)
     if settings["mode"] != "delete" or settings["libraries"] != "delete" or not EXPANDED:
         done["left"] = [(row["folder"], "deleting libraries is not switched on" if EXPANDED else "only listed on this system")
@@ -474,7 +492,16 @@ def clear_libraries(doc, cfg, archives, records, protected=lambda path: "", now=
         return done
     roots, ended = [os.path.realpath(root) for root in settings["roots"]], stop()
 
+    def tracked(folder):
+        return bool(_git(os.path.dirname(folder), "ls-files", "-z", "--", folder))
+
     def remove(path, row):
+        try:
+            if tracked(housekeep_libraries.folder_of(path)):
+                raise OSError("git tracks files in it")
+        except OSError as error:
+            done["left"].append((str(path), str(error)))
+            return ""
         gone = housekeep_libraries.remove(path, stop, protected=protected, roots=roots, check=check)
         done["bytes"] += gone["bytes"]
         done["builds"] += bool(gone["files"])
@@ -483,8 +510,6 @@ def clear_libraries(doc, cfg, archives, records, protected=lambda path: "", now=
         return gone["stopped"] if gone["ended"] else ""
     for path in [] if ended else housekeep_libraries.unfinished(records):
         ended = ended or remove(path, {"path": str(path)})
-    if doc["libraries"] and not ended and places is None:
-        places = find(settings["roots"], check)
     for row in doc["libraries"]:
         ended = ended or stop()
         try:
@@ -492,10 +517,11 @@ def clear_libraries(doc, cfg, archives, records, protected=lambda path: "", now=
                 raise housekeep_libraries.Stays(ended)
             if archives is None:
                 raise housekeep_libraries.Stays("vcpkg has no store of packages on this PC")
-            if _git(row["folder"], "ls-files", "-z", "--", "."):
-                raise housekeep_libraries.Stays("git tracks files in it")
-            proof = housekeep_libraries.prove(row["folder"], archives, check, protected, row["root"])
-            # Comparing 3 GiB takes a while. Who uses what, which builds are the newest, marks and writing: all of it as it is now.
+            proof, closed = housekeep_libraries.prove(row["folder"], archives, check, protected), []
+            # Comparing 3 GiB takes a while. Which builds there are, who uses what, which are the newest, marks and writing: as it is now.
+            places = find(settings["roots"], check, closed)
+            if closed:
+                raise housekeep_libraries.Stays("{} cannot be read, and a build in it could use them".format(closed[0]))
             mine = next((new for new in plan(cfg, protected, now, check, places)["libraries"]
                          if (new["folder"], new["path"]) == (row["folder"], row["path"])), None)
             if mine is None or mine.get("spare") and not row.get("spare"):
@@ -503,6 +529,8 @@ def clear_libraries(doc, cfg, archives, records, protected=lambda path: "", now=
             ended = stop()
             if ended:
                 raise housekeep_libraries.Stays(ended)
+            if tracked(row["folder"]):
+                raise housekeep_libraries.Stays("git tracks files in it")
             ended = remove(housekeep_libraries.set_aside(proof, records), row)
         except (housekeep_libraries.Stays, OSError) as error:
             done["left"].append((row["folder"], str(error)))

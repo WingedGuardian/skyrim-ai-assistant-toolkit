@@ -201,13 +201,83 @@ def test_a_later_run_does_not_go_on_when_somebody_was_there(libraries, what):
     assert not done["files"] and done["stopped"] and content(aside) == before and record.exists()
 
 
+def test_a_mark_set_while_the_store_is_read_keeps_what_is_left(libraries, monkeypatch):
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store), records)
+    before = content(cut_off(record))
+    read = hl._all_there
+    monkeypatch.setattr(hl, "_all_there", lambda *args: (read(*args), (folder.parent / ".housekeep-keep").write_text("")))
+    assert not hl.remove(record)["files"]
+    (folder.parent / ".housekeep-keep").unlink()
+    assert content(next(iter(folder.parent.iterdir()))) == before
+
+
+def test_a_mark_set_during_the_deletion_ends_it(libraries):
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store), records)
+    aside, asked = next(iter(folder.parent.iterdir())), []
+
+    def stop():
+        asked.append(1)
+        if len(asked) == 3:
+            (aside / ARCH / "lib/.housekeep-keep").write_text("")
+        return ""
+    done = hl.remove(record, stop=stop, every=1)
+    assert (aside / ARCH / "lib/z.lib").exists() and (aside / ARCH / "lib/fmt.lib").exists() and done["left"]
+
+
+def test_a_rule_about_the_folder_by_its_own_name_holds_under_the_other_one_too(libraries):
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store), records)
+    before = content(cut_off(record))
+    mine = str(folder / ARCH / "lib" / "z.lib")
+    assert "protected" in hl.remove(record, protected=lambda path: "protected_globs" if path == mine else "")["stopped"]
+    assert content(next(iter(folder.parent.iterdir()))) == before
+
+
+def test_a_foreign_file_in_the_way_of_a_restore_stays(libraries, monkeypatch):
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store), records)
+    hl.remove(record)
+    real, mine = hl._put, []
+
+    def put(part, name, data, written):
+        if not mine:
+            mine.append(part / name)
+            mine[0].parent.mkdir(parents=True, exist_ok=True)
+            mine[0].write_text("mine")
+        return real(part, name, data, written)
+    monkeypatch.setattr(hl, "_put", put)
+    with pytest.raises(OSError):
+        hl.restore(record)
+    assert mine[0].read_text() == "mine" and not folder.exists()
+
+
 def test_a_later_run_does_not_go_on_outside_the_folders_it_was_given(libraries, place):
     folder, store, records = libraries
-    record = hl.set_aside(hl.prove(folder, store, root=place), records)
+    record = hl.set_aside(hl.prove(folder, store), records)
     before = content(cut_off(record))
     assert "no longer works" in hl.remove(record, roots=[str(place / "other")])["stopped"]
     assert content(next(p for p in folder.parent.iterdir())) == before
     assert hl.remove(record, roots=[str(place)])["files"] == len(before)
+
+
+def test_a_rule_made_while_the_store_is_read_keeps_what_is_left(libraries, monkeypatch):
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store), records)
+    before, read, rule = content(cut_off(record)), hl._all_there, []
+    monkeypatch.setattr(hl, "_all_there", lambda *args: (read(*args), rule.append("a note links to it")))
+    done = hl.remove(record, protected=lambda path: rule[0] if rule and path.endswith("fmt.dll") else "")
+    assert "a note links to it" in done["stopped"] and content(next(iter(folder.parent.iterdir()))) == before
+
+
+def test_a_rule_about_where_it_is_now_holds(libraries):
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store), records)
+    aside = cut_off(record)
+    before = content(aside)
+    assert "protected" in hl.remove(record, protected=lambda path: "protected_globs" if path.startswith(str(aside)) else "")["stopped"]
+    assert content(aside) == before
 
 
 def test_a_later_run_asks_the_rules_about_every_file_again(libraries):

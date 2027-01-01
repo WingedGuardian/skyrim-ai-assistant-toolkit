@@ -289,7 +289,8 @@ def test_old_builds_come_from_the_look_and_are_searched_for_again_before_anythin
     real = hb.plan
     monkeypatch.setattr(hb, "plan", lambda *a, **k: plans.append(k.get("places")) or
                         ({"clean": [row], "libraries": [], "kept": []} if k.get("places") is not None else real(*a, **k)))
-    hd.f(cfg, "BUILDS").with_suffix(".json").write_text(json.dumps({"listed": [str(tmp_path / "projects")], "by": hd.code_sha256()}))
+    hd.f(cfg, "BUILDS").with_suffix(".json").write_text(json.dumps(
+        {"listed": [str(tmp_path / "projects")], "is": {str(tmp_path / "projects"): hs.identity(tmp_path / "projects")}, "by": hd.code_sha256()}))
     assert "no longer an old build" in hd.clean_builds(cfg)
     assert plans == [[], None] and searched
 

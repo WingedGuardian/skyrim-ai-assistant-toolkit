@@ -423,7 +423,8 @@ def quiet_hour(install, monkeypatch, tmp_path):
 
     def write(**facts):
         """The list as the daily run left it: made by this code, with the folder first listed a day ago."""
-        listed.write_text(json.dumps(dict({"by": hd.code_sha256(), "since": {folder: time.time() - DAY}}, **facts)))
+        listed.write_text(json.dumps(dict({"by": hd.code_sha256(), "is": {folder: hd.housekeep_space.identity(folder)},
+                                               "since": {folder: time.time() - DAY}}, **facts)))
         os.utime(listed, (time.time() - 3600,) * 2)
     write()
     install.write, install.folder = write, folder
@@ -451,7 +452,7 @@ def test_an_hour_in_which_no_build_went_leaves_the_note_alone(quiet_hour):
 
 @pytest.mark.parametrize("why", ["just looked", "not approved", "only listing", "a game", "no session's yes", "a session start",
                                  "no daily run", "a compiler", "a list of other code", "a folder never listed",
-                                 "a folder listed today", "nothing could go last time"])
+                                 "a folder listed today", "nothing could go last time", "another drive in its place"])
 def test_old_builds_wait(quiet_hour, monkeypatch, why):
     if why == "no daily run":
         quiet_hour.cfg["daily_enabled"] = False
@@ -464,6 +465,8 @@ def test_old_builds_wait(quiet_hour, monkeypatch, why):
     if why == "a folder listed today":                                      # and settings written since for another reason
         quiet_hour.write(since={quiet_hour.folder: time.time() - 7200})
         (quiet_hour.cfg["root"] / ".claude/housekeep.json").write_text("{}")
+    if why == "another drive in its place":
+        quiet_hour.write(**{"is": {quiet_hour.folder: "7:7"}})
     if why == "nothing could go last time":
         quiet_hour.write(nothing=True)
     if why == "just looked":

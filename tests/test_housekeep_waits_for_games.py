@@ -567,7 +567,8 @@ def test_a_change_while_builds_are_deleted_stops_at_the_next_build(daily, monkey
     row = {"bytes": 1, "path": "b", "files": []}
     monkeypatch.setattr(hd.housekeep_builds, "plan", lambda *a, **kw: {"clean": [row], "libraries": [], "kept": []})
     hd.f(cfg, "BUILDS").parent.mkdir(parents=True, exist_ok=True)
-    hd.f(cfg, "BUILDS").with_suffix(".json").write_text(json.dumps({"by": hd.code_sha256(), "listed": builds["roots"], "since": {}}))
+    hd.f(cfg, "BUILDS").with_suffix(".json").write_text(json.dumps({"by": hd.code_sha256(), "listed": builds["roots"], "since": {},
+                                                                      "is": {root: hd.housekeep_space.identity(root) for root in builds["roots"]}}))
     asked = []
 
     def apply(doc, settings, protected, now, *, stop, **kw):
