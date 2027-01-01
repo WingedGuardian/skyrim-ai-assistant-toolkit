@@ -6,6 +6,7 @@ RUNS, because a gate that skips the test CI will fail on is the month of CI roun
 import ast
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 
@@ -257,10 +258,10 @@ def test_the_twin_filter_keeps_only_the_named_files():
     assert sorted(shards[0] + shards[1]) == sorted(from_table) and shards[0] and shards[1]
 
 
-# Each of these reads all test files (or all tracked files), so a new file can break one without naming anything it tests.
-SCANNERS = ["tests/test_env_scrub.py", "tests/test_no_bare_return_in_a_test.py", "tests/test_no_conflict_markers.py",
-            "tests/test_no_real_install_path.py", "tests/test_prepush_gate.py", "tests/test_temp_hygiene.py",
-            "tests/test_test_shims_executable.py"]
+# Each of these reads all test files or all documents, so a new file can break one without naming anything it tests.
+SCANNERS = ["tests/test_automod_docs_pinned.py", "tests/test_env_scrub.py", "tests/test_no_bare_return_in_a_test.py",
+            "tests/test_no_conflict_markers.py", "tests/test_no_real_install_path.py", "tests/test_prepush_gate.py",
+            "tests/test_temp_hygiene.py", "tests/test_test_shims_executable.py"]
 
 
 def test_scanners_of_all_test_files_run_on_every_push(tmp_path, monkeypatch):
@@ -288,8 +289,11 @@ def test_scanners_of_all_test_files_run_on_every_push(tmp_path, monkeypatch):
 
 
 def _goes_over_the_test_files(source):
-    """Does this code list the test files: a glob or rglob for Python files, or `git ls-files` that reaches tests/?
-    A glob counts unless the folder it starts from visibly is another one (names another folder, or is a temp dir)."""
+    """Does this code list the test files: a glob or rglob that matches them, or `git ls-files` that reaches tests/?
+    One for Python files counts unless the folder it starts from visibly is another one (names another folder, or is a
+    temp dir). One for every file ("*") counts only when it visibly starts at the repository or its tests/, also when a
+    call hands that folder to a helper: most such searches walk a temp folder. Not recognised: os.walk, iterdir, and a
+    folder that reaches the search in any other way."""
     tree = ast.parse(source)
     assigned = {t.id: node.value for node in tree.body if isinstance(node, ast.Assign)
                 for t in node.targets if isinstance(t, ast.Name)}
@@ -307,6 +311,32 @@ def _goes_over_the_test_files(source):
                     strings += more
                     names |= others
         return strings, names
+
+    def handed_to(function):
+        """{parameter: [what each call in this file gives for it]}"""
+        given = {}
+        for call in ast.walk(tree):
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == function.name:
+                pairs = [*zip([a.arg for a in function.args.args], call.args), *((k.arg, k.value) for k in call.keywords)]
+                for name, value in pairs:
+                    given.setdefault(name, []).append(value)
+        return given
+
+    def in_the_repository(start):
+        strings, names = words(start)
+        return bool(names & {"REPO", "ROOT", "__file__"}) and {part for s in strings for part in s.split("/")} <= {"tests"}
+
+    def searches_everything(call):
+        return (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr in ("glob", "rglob")
+                and bool({s for arg in call.args for s in words(arg)[0]} & {"*", "**/*"}))
+
+    if any(searches_everything(node) and in_the_repository(node.func.value) for node in ast.walk(tree)):
+        return True
+    for function in (node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)):
+        starts = [node.func.value for node in ast.walk(function) if searches_everything(node)]
+        given = handed_to(function) if starts else {}
+        if any(in_the_repository(value) for start in starts for name in words(start)[1] for value in given.get(name, ())):
+            return True
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("glob", "rglob"):
@@ -327,14 +357,15 @@ def _goes_over_the_test_files(source):
 
 
 def test_every_scanner_is_listed():
-    """A test that reads all test files has to run on every push: nothing about a new file selects it."""
+    """A test that reads all test files, or all tracked files, has to run on every push: nothing about a new file selects it."""
     gate = _gate()
-    # These ask git which files ship and drop tests/ from the answer.
-    lists_shipped_files = {"tests/test_root_builder.py", "tests/test_verify_release.py"}
+    # Asks git which files ship and builds a release from them for many minutes. A new file that does not belong in a
+    # release turns it red on CI only.
+    left_to_ci = {"tests/test_verify_release.py"}
     found = {f.relative_to(REPO).as_posix() for f in sorted((REPO / "tests").glob("test_*.py"))
              if _goes_over_the_test_files(f.read_bytes())}
-    assert {"tests/test_env_scrub.py", "tests/test_temp_hygiene.py"} <= found, "the search no longer finds scanners"
-    unlisted = found - set(gate.SENTINELS) - gate.ALWAYS_TESTS - lists_shipped_files - gate.CI_ONLY
+    assert set(SCANNERS) <= found, "the search no longer finds: " + ", ".join(sorted(set(SCANNERS) - found))
+    unlisted = found - set(gate.SENTINELS) - left_to_ci - gate.CI_ONLY
     assert not unlisted, "add to ALWAYS_TESTS in scripts/prepush-gate.py: " + ", ".join(sorted(unlisted))
 
 
@@ -350,6 +381,15 @@ def test_every_scanner_is_listed():
     ('HERE = REPO / "tools"\nHERE.glob("*.py")', False),
     ('tmp_path.glob("*.py")', False),
     ('text = \'REPO.rglob("*.py")\'', False),
+    ('for f in REPO.rglob("*"): pass', True),
+    ('(REPO / "tests").glob("**/*")', True),
+    ('Path(__file__).parent.rglob("*")', True),
+    ('def hits(root):\n    return list(Path(root).rglob("*"))\nhits(REPO / "tests")', True),
+    ('def hits(root):\n    return list(root.rglob("*"))\nhits(root=REPO)', True),
+    ('def hits(root):\n    return list(root.rglob("*"))\nhits(tmp_path)\nhits(REPO / "docs")', False),
+    ('(REPO / "tests" / "fixtures").rglob("*")', False),
+    ('tmp_path.rglob("*")', False),
+    ('root.rglob("*")', False),
 ])
 def test_the_scanner_search_tells_the_test_folder_from_other_folders(code, scans):
     assert _goes_over_the_test_files(code) is scans
@@ -379,6 +419,22 @@ def _repo_with(tmp_path, tests):
 def test_a_changed_module_selects_the_tests_that_import_it(tmp_path, changed, line):
     gate = _repo_with(tmp_path, {"test_a.py": line + "\n", "test_b.py": "import os\nfrom skyguard_other import x\n"})
     assert gate.tests_for([changed]) == ["tests/test_a.py"]
+
+
+@pytest.mark.parametrize("changed,line", [
+    ("tools/modding_harness/shared_claims.py", "import shared_claims"),
+    ("tools/modding_harness/preferences.py", "from skyguard import prefs"),
+])
+def test_a_module_behind_another_name_selects_the_tests_that_import_that_name(tmp_path, changed, line):
+    gate = _repo_with(tmp_path, {"test_a.py": line + "\n", "test_b.py": "import os\n"})
+    assert gate.tests_for([changed]) == ["tests/test_a.py"]
+
+
+def test_every_module_that_hands_out_another_one_is_known():
+    """Such a file puts the other module in its own place, so a test that imports it tests the other one."""
+    replaces_itself = {f.relative_to(REPO).as_posix() for top in ("tools", "scripts") for f in (REPO / top).rglob("*.py")
+                       if re.search(rb"^\s*sys\.modules\[__name__\] = ", f.read_bytes(), re.M)}
+    assert replaces_itself == set(_gate().IMPORTED_AS.values())
 
 
 def test_a_name_in_a_comment_is_no_import(tmp_path):

@@ -24,7 +24,8 @@ Steps, each red on its own:
 
 BASE defaults to the branch's upstream, else the merge-base with origin/master. A dirty working tree is reported
 and disables pass reuse. An exact local pass can reuse the selected tests. Collection, drift, lint and the
-tests that read every test file (ALWAYS_TESTS) run each time. Exit 0 = passed, 1 = a step failed, 2 = could not run.
+tests that read every test file or every document (ALWAYS_TESTS) run each time.
+Exit 0 = passed, 1 = a step failed, 2 = could not run.
 Runs under the resource budget when the hook launches it (rb.py); prints each step's seconds so growth is seen.
 """
 from __future__ import annotations
@@ -47,9 +48,11 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-# These read every test file, or every tracked file. A new file can break one while naming nothing it covers, so no
-# changed-file rule selects them; test_every_scanner_is_listed fails when another such test is left out.
+# These read every test file or every document. A new file can break one while naming nothing it covers, so no
+# changed-file rule selects them. test_every_scanner_is_listed fails when another such test is left out, for the ways of
+# listing files that it recognises (its helper names the others).
 ALWAYS_TESTS = {
+    "tests/test_automod_docs_pinned.py",
     "tests/test_env_scrub.py",
     "tests/test_no_bare_return_in_a_test.py",
     "tests/test_no_conflict_markers.py",
@@ -68,6 +71,7 @@ SENTINELS = [
     "tests/test_gen_agent_trees.py",       # agent/ -> generated files
     "tests/test_ci_leg.py",                # the CI tripwires
     "tests/test_workflows.py",             # the workflow files
+    "tests/test_root_builder.py",          # the list of names at the top of the repository; a new one selects no test
     *sorted(ALWAYS_TESTS),                 # also on a reused pass: an untracked new file can turn these red
     # NOT here: tests/test_release_build.py and test_release_payload.py build a release payload per case and ran the
     # gate past its 20-minute step limit (2026-10-31); CI's release-build job runs them on every push, and the pin
@@ -99,6 +103,11 @@ PATH_TESTS = {
     "tools/check-release-payload.py": ["tests/test_release_payload.py"],
     "tests/guard_corpus/": ["tests/test_skyguard_codes.py"],
     "tests/conftest.py": ["tests/test_ci_leg.py"],
+}
+# changed module -> the file that puts it in its own place when imported: tests reach the module by that file's name
+IMPORTED_AS = {
+    "tools/modding_harness/preferences.py": "tools/skyguard/prefs.py",
+    "tools/modding_harness/shared_claims.py": "tools/shared_claims.py",
 }
 
 
@@ -278,7 +287,8 @@ def importing_tests(changed, test_dir=None):
     test file that does not parse is selected, so that the gate shows the fault.
     """
     test_dir = test_dir or REPO / "tests"
-    wanted = set().union(*map(module_names, changed))
+    reached_as = [IMPORTED_AS[p] for p in changed if p in IMPORTED_AS]
+    wanted = set().union(*map(module_names, [*changed, *reached_as]))
     if not wanted:
         return []
     out = []
