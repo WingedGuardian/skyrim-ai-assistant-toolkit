@@ -171,7 +171,20 @@ def test_a_fresh_copy_with_old_file_dates_stays_by_the_times_of_the_drive(backup
     assert (folder / "SKSE/devbench.dll").exists() and not (folder / "ARCHIVED.md").exists()
 
 
-@pytest.mark.parametrize("how", ["an old file copied over one in it", "an old file moved into a subfolder", "the folder moved"])
+@pytest.mark.skipif(os.name != "nt", reason="only Windows carries the time of the last change along")
+def test_a_copy_made_by_windows_counts_from_when_it_was_made(tmp_path):
+    """PowerShell, robocopy and Python since 3.12 copy with a function that gives the copy the original's times, also the one of
+    its last change. Only the time it was created is new then."""
+    import ctypes
+    old, copy = tmp_path / "old.dll", tmp_path / "copy.dll"
+    old.write_bytes(b"y")
+    before = h._changed(old)
+    time.sleep(0.3)
+    assert ctypes.windll.kernel32.CopyFileExW(str(old), str(copy), None, None, None, 0)
+    assert h._changed(copy) > before + 0.2
+
+
+@pytest.mark.parametrize("how", ["an old file written over one in it", "an old file moved into a subfolder", "the folder moved"])
 def test_a_backup_counts_from_the_last_time_something_was_put_there(tmp_path, how):
     folder, old = tmp_path / "backup", tmp_path / "old.dll"
     (folder / "deep").mkdir(parents=True)
@@ -182,8 +195,9 @@ def test_a_backup_counts_from_the_last_time_something_was_put_there(tmp_path, ho
     first = h.put_here(folder)
     assert abs(time.time() - first) < 5, "the dates of the files say 900 days"
     time.sleep(0.05)
-    if how == "an old file copied over one in it":
-        shutil.copy2(old, folder / "deep/a.dll")
+    if how == "an old file written over one in it":
+        shutil.copyfileobj(old.open("rb"), (folder / "deep/a.dll").open("wb"))
+        shutil.copystat(old, folder / "deep/a.dll")
     elif how == "an old file moved into a subfolder":
         old.rename(folder / "deep/b.dll")
     else:

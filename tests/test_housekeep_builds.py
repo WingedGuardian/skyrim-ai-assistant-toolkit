@@ -712,7 +712,7 @@ class Deleting(Base):
         self.assertNotIn(str(path), [f[0] for t in self.plan()["clean"] for f in t["files"]], "deleting this name frees nothing")
         done = self.apply()
         self.assertEqual((done["files"], len(done["left"])), (3, 1))
-        self.assertTrue(path.exists() and not os.access(other, os.W_OK))
+        self.assertTrue(path.exists() and not os.stat(other).st_mode & 0o200)
         os.chmod(path, 0o666)
 
     def test_each_build_is_recorded_as_it_is_done_also_when_the_run_breaks_off(self):

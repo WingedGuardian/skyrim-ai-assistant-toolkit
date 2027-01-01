@@ -2557,6 +2557,8 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
            "tests/test_housekeep_libraries.py::test_a_lookup_with_something_of_its_own_is_not_replaced"),
           ("lookup-with-a-second-name-replaced", "tools/housekeep_libraries.py", "        if info.st_nlink != 1 or not", "        if not",
            "tests/test_housekeep_libraries.py::test_a_lookup_with_something_of_its_own_is_not_replaced"),
+          ("a-fresh-copy-counts-as-old", "tools/housekeep.py", "    return max(basic[0], basic[3]) /", "    return basic[3] /",
+           "tests/test_housekeep_mod_backups.py::test_a_copy_made_by_windows_counts_from_when_it_was_made"),
           ("lookup-replaced-unseen", "tools/housekeep_libraries.py", "        if not _only_lookup(aside, record):", "        if False:",
            "tests/test_housekeep_libraries.py::test_what_a_new_build_begins_during_a_restore_stays"),
           ("lookup-replaced-at-another-place", "tools/housekeep_libraries.py", '    waiting = goal == Path(record["folder"]) and ', "    waiting = ",

@@ -277,7 +277,8 @@ def _changed(path) -> float:
             raise ctypes.WinError(ctypes.get_last_error())
     finally:
         k32.CloseHandle(handle)
-    return basic[3] / 10 ** 7 - 11644473600                 # 100 ns steps since 1601
+    # Many programs copy with a function that carries the last change of the original along: then only "created" is new.
+    return max(basic[0], basic[3]) / 10 ** 7 - 11644473600  # 100 ns steps since 1601
 
 
 def put_here(folder: Path) -> float:

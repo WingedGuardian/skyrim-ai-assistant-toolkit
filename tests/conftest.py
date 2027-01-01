@@ -545,25 +545,32 @@ def _no_real_machine_launch_pin(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
-def the_user_agreed_to_housekeep(request, monkeypatch):
+def the_user_agreed_to_housekeep(request):
     """Housekeep does nothing before the user said yes (tools/housekeep_consent.py). The tests of what it does start after
     that yes; tests/test_housekeep_consent.py, which is about the question, opts out with REAL_CONSENT = True."""
     if getattr(request.module, "REAL_CONSENT", False):
+        yield
         return
     module, path = sys.modules.get("housekeep_consent"), REPO / "tools" / "housekeep_consent.py"
     if module is None or Path(module.__file__) != path:              # the copy tools/housekeep.py will share once it loads
         spec = importlib.util.spec_from_file_location("housekeep_consent", path)
         module = sys.modules["housekeep_consent"] = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-    monkeypatch.setattr(module, "read", lambda root: {"answer": "clean", "kinds": sorted(module.KINDS)})
+    with pytest.MonkeyPatch.context() as own:               # never the `monkeypatch` fixture: see _backup_sources_record_reads
+        own.setattr(module, "read", lambda root: {"answer": "clean", "kinds": sorted(module.KINDS)})
+        yield
 
 
 @pytest.fixture(autouse=True)
-def an_empty_system_temp_for_housekeep(request, tmp_path_factory, monkeypatch):
+def an_empty_system_temp_for_housekeep(request, tmp_path_factory):
     """A housekeep session measures and sweeps the system temp folder. No test may walk this machine's real one: it takes
     minutes, and what lies there is other people's."""
-    if "housekeep" in request.module.__name__:
-        import tempfile
-        # The variable and not gettempdir(): a test that sets its own folder this way has to get it. With the function
-        # replaced, a check for links left in "the temp folder" looked at an empty one and could not fail (CI 53158901667).
-        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path_factory.mktemp("system-temp")))
+    if "housekeep" not in request.module.__name__:
+        yield
+        return
+    import tempfile
+    # The variable and not gettempdir(): a test that sets its own folder this way has to get it. With the function
+    # replaced, a check for links left in "the temp folder" looked at an empty one and could not fail (CI 53158901667).
+    with pytest.MonkeyPatch.context() as own:
+        own.setattr(tempfile, "tempdir", str(tmp_path_factory.mktemp("system-temp")))
+        yield
