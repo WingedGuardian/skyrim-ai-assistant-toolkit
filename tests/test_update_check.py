@@ -305,6 +305,27 @@ def test_an_mo2_render_config_names_the_profile_the_settings_live_in(tmp_path):
                        "profile_dir": profile.as_posix()}
 
 
+def test_an_mo2_profile_without_its_own_inis_can_still_be_updated(tmp_path):
+    """With profile-specific INIs off, the settings are in Documents. The update named "Skyrim VR" as the profile, and
+    the renderer refused every update of such an install."""
+    from skyguard import upgrade_render
+    instance = tmp_path / "MO2"
+    profile = instance / "profiles" / "Survival"
+    profile.mkdir(parents=True)
+    (profile / "modlist.txt").write_text("+Mod\n", encoding="utf-8")
+    documents = tmp_path / "My Games" / "Skyrim VR"
+    root = install(tmp_path, paths={"SKYRIM_GAME_ROOT": (tmp_path / "Skyrim VR").as_posix(),
+                                    "SKYRIM_CONFIG_DIR": documents.as_posix(),
+                                    "SKYRIM_DOCUMENTS_DIR": documents.as_posix(),
+                                    "SKYRIM_LOADORDER_DIR": profile.as_posix(),
+                                    "SKYRIM_MO2_MODS": (instance / "mods").as_posix(),
+                                    "SKYRIM_MO2_OVERWRITE": (instance / "overwrite").as_posix()})
+    data = update_check.render_config(root)
+    assert (data["mod_manager"]["profile"], data["mod_manager"]["profile_dir"]) == ("Survival", profile.as_posix())
+    assert data["config_dir"] == documents.as_posix()
+    upgrade_render._config(root, data)          # raises on any value it would refuse
+
+
 def test_no_recorded_settings_folder_refuses_rather_than_guessing(tmp_path):
     root = install(tmp_path, paths={"SKYRIM_GAME_ROOT": (tmp_path / "Skyrim VR").as_posix()})
     with pytest.raises(ValueError, match="re-run setup.sh"):

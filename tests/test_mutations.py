@@ -5858,6 +5858,14 @@ MUTATIONS += [pytest.param(*m[:4], id="which-skyrim-" + m[4]) for m in [
      _SETUP_T + "test_legendary_edition_is_refused_but_never_fails_a_toolkit_update", "legendary-update-never-stops"),
     ("setup.sh", '    if [ -f "$GAME_DIR/TESV.exe" ]; then', "    if false; then",
      _SETUP_T + "test_legendary_edition_is_refused_but_never_fails_a_toolkit_update", "legendary-refused"),
+    ("setup.sh", """    if [ "$(ini_get "$MO2_PROFILE_DIR/settings.ini" General LocalSettings | tr 'A-Z' 'a-z')" != false ]""", "    if true",
+     _SETUP_T + "test_profile_inis_switched_off_in_mo2_are_not_used", "mo2-inis-switched-off"),
+    ("tools/skyguard/update_check.py", '    profile = loadorder if (Path(loadorder) / "modlist.txt").is_file() else config_dir', "    profile = config_dir",
+     "tests/test_update_check.py::test_an_mo2_profile_without_its_own_inis_can_still_be_updated", "update-mo2-profile"),
+    ("tools/skyguard/upgrade_render.py", '        in_my_games = Path(data["config_dir"]).name in paths.GAME_FOLDERS', "        in_my_games = False",
+     "tests/test_update_check.py::test_an_mo2_profile_without_its_own_inis_can_still_be_updated", "update-mo2-settings-elsewhere"),
+    ("tools/skyguard/upgrade_render.py", '        in_my_games = Path(data["config_dir"]).name in paths.GAME_FOLDERS', "        in_my_games = True",
+     "tests/test_upgrade_render.py::test_invalid_or_conflicting_configuration_leaves_no_complete_review", "update-mo2-other-profile"),
 ]]
 
 

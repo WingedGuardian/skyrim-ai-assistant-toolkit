@@ -85,8 +85,10 @@ def render_config(root):
     else:
         folder = "Skyrim VR" if vr else "Skyrim Special Edition" if se else "Skyrim VR"   # setup.sh's last fallback
     mods, overwrite = cfg.first("SKYRIM_MO2_MODS"), cfg.first("SKYRIM_MO2_OVERWRITE")
-    manager = ({"kind": "mo2", "instance": Path(mods).parent.as_posix(), "profile": Path(config_dir).name,
-                "mods": mods, "overwrite": overwrite, "profile_dir": config_dir} if mods else {"kind": "stock"})
+    # MO2 always keeps the load order in the profile, and the INIs only when that profile has its own.
+    profile = loadorder if (Path(loadorder) / "modlist.txt").is_file() else config_dir
+    manager = ({"kind": "mo2", "instance": Path(mods).parent.as_posix(), "profile": Path(profile).name,
+                "mods": mods, "overwrite": overwrite, "profile_dir": profile} if mods else {"kind": "stock"})
     shell = _bash()
     data = {"v": 1, "config_dir": config_dir, "loadorder_dir": loadorder, "skyrim_folder": folder,
             "python": _python(root), "bash": shell, "mod_manager": manager, "game_root": game_root}

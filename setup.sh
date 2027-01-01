@@ -772,11 +772,13 @@ if MO2_INI="$(find_mo2_instance)"; then
     MO2_PROFILE_DIR="$MO2_PROFILES/$MO2_PROFILE"
     # MO2 keeps loadorder.txt/plugins.txt in the profile, and the INIs too when that profile has
     # "profile-specific INI files" enabled (the default, but it IS a per-profile toggle). Only move
-    # the paths when the files are genuinely there -- don't assume.
+    # the paths when the files are genuinely there -- don't assume. Switching the option off can leave the INI files
+    # behind (MO2's profile.cpp, enableLocalSettings), so the option itself is asked too.
     if [ -f "$MO2_PROFILE_DIR/loadorder.txt" ]; then
         LOADORDER_DIR="$MO2_PROFILE_DIR"
     fi
-    if [ -f "$MO2_PROFILE_DIR/SkyrimPrefs.ini" ] || [ -f "$MO2_PROFILE_DIR/skyrimprefs.ini" ]; then
+    if [ "$(ini_get "$MO2_PROFILE_DIR/settings.ini" General LocalSettings | tr 'A-Z' 'a-z')" != false ] \
+       && { [ -f "$MO2_PROFILE_DIR/SkyrimPrefs.ini" ] || [ -f "$MO2_PROFILE_DIR/skyrimprefs.ini" ]; }; then
         CONFIG_DIR="$MO2_PROFILE_DIR"
     fi
     # Profile-local saves (#23): with LocalSaves=true in a profile's settings.ini, MO2 keeps that profile's saves in
@@ -1329,7 +1331,7 @@ elif grep -q "$DOC_PLACEHOLDERS" "$GAME_DIR/$DOC"; then
 - **Mod manager**: **Mod Organizer 2** — instance \`$MO2_INSTANCE/\`, profile \`$MO2_PROFILE\`
 - **MO2 mods**: \`$MO2_MODS/<mod-name>/\` — the REAL location of every installed mod's files
 - **MO2 overwrite**: \`$MO2_OVERWRITE/\` — catches files written to Data/ during a session
-- **MO2 profile**: \`$MO2_PROFILE_DIR/\` — this profile's INIs, \`loadorder.txt\`, \`plugins.txt\`
+- **MO2 profile**: \`$MO2_PROFILE_DIR/\` — this profile's \`loadorder.txt\` and \`plugins.txt\`
 
 > **⚠ MO2 has no real \`Data/\` folder.** It builds a *virtual* one at launch by merging the stock
 > game folder, each enabled mod's folder, and \`overwrite/\` (highest priority). The \`Data/\` path

@@ -157,6 +157,22 @@ def test_profile_local_inis_win_over_documents(portable_mo2):
     assert "My Games" not in cfg, f"still pointing at Documents: {cfg}"
 
 
+@pytest.mark.parametrize("value,used", [("false", False), ("False", False), ("true", True)])
+def test_profile_inis_switched_off_in_mo2_are_not_used(portable_mo2, tmp_path, value, used):
+    """MO2 can leave a profile's INI files behind when "profile-specific INI files" is switched off. The game then reads
+    the ones in Documents, so an edit to the leftover files changes nothing."""
+    game, _, mods = portable_mo2
+    profile = mods / "profiles" / "Nolvus Awakening"
+    (profile / "settings.ini").write_text("[General]\nLocalSettings={}\n".format(value), encoding="utf-8")
+    r = run_setup(game, env_overrides=_windows_folders(tmp_path, "Skyrim Special Edition"))
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    assert _recorded(game, "SKYRIM_LOADORDER_DIR").endswith("/profiles/Nolvus Awakening")
+    want = "/profiles/Nolvus Awakening" if used else "/Documents/My Games/Skyrim Special Edition"
+    assert _recorded(game, "SKYRIM_CONFIG_DIR").endswith(want)
+    assert want + "/" in key_path(game, "User INI configs")
+    assert "INIs" not in key_path(game, "MO2 profile")
+
+
 def test_byte_array_wrapping_is_unwrapped(portable_mo2):
     """Regression, v3.5.4: MO2 writes gamePath and selected_profile as
     `@ByteArray(...)`. Not unwrapping it meant the comparison could never match
