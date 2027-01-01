@@ -5846,6 +5846,18 @@ MUTATIONS += [pytest.param(*m[:4], id="which-skyrim-" + m[4]) for m in [
     ("scripts/generate-baseline.sh", '"\n                "Skyrim Special Edition MS")', '")',
      "tests/test_review_v4_sonnet_tools.py::test_baseline_reads_the_folders_of_the_runtime_in_the_game_folder",
      "baseline-game-pass"),
+    ("setup.sh", '    SKYRIM_FOLDER="$(edition_folder "${SKYRIM_EDITION:-}")"; EDITION', '    SKYRIM_FOLDER=""; EDITION',
+     _SETUP_T + "test_the_edition_switch_beats_what_was_recorded", "edition-switch"),
+    ("setup.sh", 'if [ "$recorded" = "$known" ]; then', "if false; then",
+     _SETUP_T + "test_both_exes_keep_the_edition_setup_chose_before", "edition-recorded"),
+    ("setup.sh", 'then SKYRIM_FOLDER="Skyrim VR"; else SKYRIM_FOLDER=""; fi', 'then SKYRIM_FOLDER="Skyrim VR"; fi',
+     _SETUP_T + "test_both_exes_without_a_terminal_stops_and_names_the_switch", "edition-two-settings-folders"),
+    ("setup.sh", '    if [ -z "$SKYRIM_FOLDER" ] && [ -n "$GUARDED_UPDATE_PYTHON" ]; then', "    if false; then",
+     _SETUP_T + "test_both_exes_without_a_terminal_stops_and_names_the_switch", "edition-update-never-stops"),
+    ("setup.sh", '        [ -n "$GUARDED_UPDATE_PYTHON" ] || exit 1      #', "        exit 1      #",
+     _SETUP_T + "test_legendary_edition_is_refused_but_never_fails_a_toolkit_update", "legendary-update-never-stops"),
+    ("setup.sh", '    if [ -f "$GAME_DIR/TESV.exe" ]; then', "    if false; then",
+     _SETUP_T + "test_legendary_edition_is_refused_but_never_fails_a_toolkit_update", "legendary-refused"),
 ]]
 
 

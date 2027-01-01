@@ -787,3 +787,75 @@ def test_game_pass_gets_its_own_folder(tmp_path, my_games, settings):
     assert _recorded(game, "SKYRIM_LOADORDER_DIR").endswith("/Skyrim Special Edition MS")
     for key in ("SKYRIM_DOCUMENTS_DIR", "SKYRIM_CONFIG_DIR"):
         assert _recorded(game, key).endswith("/Documents/My Games/" + settings), key
+
+
+# ---------------------------------------------------------------- which edition, when the game folder does not show it
+
+GUARDED = ("--agent", "claude", "--guarded-update-python", sys.executable)
+
+
+def _both_exes(tmp_path, recorded=None):
+    """A game folder holding both programs; RECORDED is the My Games folder an earlier setup wrote down."""
+    from conftest import make_game
+    game = make_game(tmp_path, exe="SkyrimVR.exe")
+    (game / "SkyrimSE.exe").write_bytes(b"")
+    if recorded:
+        documents = (tmp_path / "Documents" / "My Games" / recorded).as_posix()
+        (game / "skyrim-paths.env").write_text(
+            "SKYRIM_DOCUMENTS_DIR='{0}'\n# detected SKYRIM_DOCUMENTS_DIR='{0}'\n".format(documents), encoding="utf-8")
+    return game
+
+
+def test_both_exes_without_a_terminal_stops_and_names_the_switch(tmp_path):
+    """Setup took such a folder for Skyrim VR, and every tool then read the other game's logs and load order."""
+    game = _both_exes(tmp_path)
+    env = _windows_folders(tmp_path, "Skyrim VR", "Skyrim Special Edition")
+    r = run_setup(game, env_overrides=env)
+    assert r.returncode == 1, r.stdout[-1500:]
+    assert "SKYRIM_EDITION=se bash setup.sh (or SKYRIM_EDITION=vr)" in r.stderr
+    assert not (game / "skyrim-paths.env").exists()
+    # The same folder when a toolkit update runs setup: stopping would mark the install broken.
+    r = run_setup(game, env_overrides=env, args=GUARDED)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    assert _recorded(game, "SKYRIM_DOCUMENTS_DIR").endswith("/Skyrim VR")
+
+
+@pytest.mark.parametrize("edition,folder", [("se", "Skyrim Special Edition"), ("VR", "Skyrim VR")])
+def test_the_edition_switch_beats_what_was_recorded(tmp_path, edition, folder):
+    other = "Skyrim VR" if edition == "se" else "Skyrim Special Edition"
+    game = _both_exes(tmp_path, recorded=other)
+    env = _windows_folders(tmp_path, "Skyrim VR", "Skyrim Special Edition")
+    r = run_setup(game, env_overrides={**env, "SKYRIM_EDITION": edition})
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    assert _recorded(game, "SKYRIM_DOCUMENTS_DIR").endswith("/" + folder)
+    assert _recorded(game, "SKYRIM_LOADORDER_DIR").endswith("/Local/" + folder)
+
+
+@pytest.mark.parametrize("args", [(), GUARDED], ids=["setup", "toolkit-update"])
+@pytest.mark.parametrize("recorded", ["Skyrim Special Edition", "Skyrim Special Edition GOG", "Skyrim VR"])
+def test_both_exes_keep_the_edition_setup_chose_before(tmp_path, recorded, args):
+    game = _both_exes(tmp_path, recorded=recorded)
+    env = _windows_folders(tmp_path, "Skyrim VR", "Skyrim Special Edition", "Skyrim Special Edition GOG")
+    r = run_setup(game, env_overrides=env, args=args)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    assert _recorded(game, "SKYRIM_DOCUMENTS_DIR").endswith("/My Games/" + recorded)
+    assert _recorded(game, "SKYRIM_LOADORDER_DIR").endswith("/Local/" + recorded)
+
+
+@pytest.mark.parametrize("existing", ["Skyrim Special Edition", "Skyrim Special Edition GOG", "Skyrim VR"])
+def test_both_exes_follow_the_only_settings_folder_there_is(tmp_path, existing):
+    game = _both_exes(tmp_path)
+    r = run_setup(game, env_overrides=_windows_folders(tmp_path, existing))
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    assert _recorded(game, "SKYRIM_DOCUMENTS_DIR").endswith("/My Games/" + existing)
+
+
+def test_legendary_edition_is_refused_but_never_fails_a_toolkit_update(tmp_path):
+    from conftest import make_game
+    game = make_game(tmp_path, exe="TESV.exe")
+    env = _windows_folders(tmp_path)
+    r = run_setup(game, env_overrides=env)
+    assert r.returncode == 1 and "Legendary Edition" in r.stderr, r.stdout[-1500:] + r.stderr
+    assert not (game / "skyrim-paths.env").exists()
+    r = run_setup(game, env_overrides=env, args=GUARDED)
+    assert r.returncode == 0 and "Legendary Edition" in r.stderr, r.stdout[-1500:] + r.stderr
