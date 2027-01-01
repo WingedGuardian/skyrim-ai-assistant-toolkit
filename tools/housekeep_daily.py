@@ -217,7 +217,7 @@ def atomic_text(path, text):
     try:
         with part.open("x", encoding="utf-8", newline="\n") as stream:
             stream.write(text)
-        os.replace(part, path)
+        housekeep_space._replace(part, path)
     finally:
         part.unlink(missing_ok=True)
 
