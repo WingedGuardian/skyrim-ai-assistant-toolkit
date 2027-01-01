@@ -2548,6 +2548,8 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
            "tests/test_housekeep_libraries.py::test_what_vcpkg_looked_up_stays_so_that_the_next_build_needs_no_network"),
           ("lookup-of-a-new-build-replaced", "tools/housekeep_libraries.py", "        return set(files) == {LOOKED_UP} and set(folders)", "        return set(folders)",
            "tests/test_housekeep_libraries.py::test_restoring_over_the_lookup_replaces_nothing_else"),
+          ("libraries-restore-gives-up-at-once", "tools/housekeep_libraries.py", "            if wait is None or os.path.lexists(goal):", "            if True:",
+           "tests/test_housekeep_libraries.py::test_a_restore_waits_for_a_virus_scanner_that_looks_at_the_new_files"),
           ("lookup-replaced-unseen", "tools/housekeep_libraries.py", "        if not _only_lookup(aside, record):", "        if False:",
            "tests/test_housekeep_libraries.py::test_what_a_new_build_begins_during_a_restore_stays"),
           ("lookup-replaced-at-another-place", "tools/housekeep_libraries.py", '    waiting = goal == Path(record["folder"]) and ', "    waiting = ",

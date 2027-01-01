@@ -383,6 +383,18 @@ def remove(path, stop=lambda: "", every=200, protected=lambda path: "", roots=No
     return done
 
 
+def _give_name(part, goal) -> None:
+    """Rename PART, which was written a moment ago, to GOAL. A virus scanner or the search index opens new files, and as long as it has one
+    open Windows refuses (seen with 4,456 of them): so again for about half a minute, unless something is at GOAL by then."""
+    for wait in (0.1, 0.3, 1, 2, 4, 8, 15, None):
+        try:
+            return os.rename(part, goal)
+        except PermissionError:
+            if wait is None or os.path.lexists(goal):
+                raise
+            time.sleep(wait)
+
+
 def _leave_lookup(record) -> None:
     """LOOKED_UP is there again, alone, unless a new build has begun in the meantime."""
     folder = Path(record["folder"])
@@ -394,7 +406,7 @@ def _leave_lookup(record) -> None:
         os.mkdir(part / "vcpkg")
         _, written, data = record["lists"][LOOKED_UP]
         _put(part, LOOKED_UP, base64.b64decode(data), written)
-        os.rename(part, folder)
+        _give_name(part, folder)
     except OSError:
         _drop_lookup(part, record)
         raise
@@ -435,7 +447,7 @@ def _take_the_place(part, goal, record) -> None:
     try:
         if not _only_lookup(aside, record):
             raise OSError("something is there already: {}".format(goal))
-        os.rename(part, goal)
+        _give_name(part, goal)
     except BaseException as error:
         try:
             if os.path.lexists(goal):
@@ -495,7 +507,7 @@ def restore(path, to=None) -> Path:
         if waiting:
             _take_the_place(part, goal, record)
         else:
-            os.rename(part, goal)
+            _give_name(part, goal)
     except BaseException as error:
         for file, size, written, digest in made:            # only what this call wrote: somebody else's file keeps its folder
             try:

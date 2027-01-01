@@ -571,9 +571,29 @@ def test_a_restore_that_fails_at_the_last_step_puts_the_lookup_back(with_lookup,
             raise PermissionError("a program looks at it")
         return real(source, goal)
     monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(hl.time, "sleep", lambda seconds: None)
     with pytest.raises(PermissionError):
         hl.restore(record)
     assert content(folder) == left and [p.name for p in folder.parent.iterdir()] == [folder.name]
+
+
+@pytest.mark.parametrize("fixture", ["libraries", "with_lookup"])
+def test_a_restore_waits_for_a_virus_scanner_that_looks_at_the_new_files(request, fixture, monkeypatch):
+    folder, store, records = request.getfixturevalue(fixture)
+    before = content(folder)
+    record = hl.set_aside(hl.prove(folder, store), records)
+    hl.remove(record)
+    real, refused, slept = os.rename, [], []
+
+    def rename(source, goal):
+        if ".restoring-" in str(source) and len(refused) < 3:
+            refused.append(source)
+            raise PermissionError(5, "Access is denied")
+        return real(source, goal)
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(hl.time, "sleep", slept.append)
+    hl.restore(record)
+    assert content(folder) == before and len(refused) == len(slept) == 3 and [p.name for p in folder.parent.iterdir()] == [folder.name]
 
 
 def while_unpacking(monkeypatch, happens):
