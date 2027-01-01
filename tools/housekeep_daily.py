@@ -954,7 +954,10 @@ def clean_builds(cfg, dry=False) -> str:
     lines += ["", "## Kept whole ({})".format(size(doc["kept"])), ""]
     lines += ["- {}  {}: {}".format(size([row]), row["path"], row["why"]) for row in sorted(doc["kept"], key=lambda r: -r["bytes"])]
     lines += ["", "What was deleted, file by file: {}".format(f(cfg, "LOG").name) if act else "Nothing was deleted." + ask]
-    atomic_text(f(cfg, "BUILDS"), "\n".join(lines) + "\n")
+
+    def write_list(blocked):
+        atomic_text(f(cfg, "BUILDS"), "\n".join([*lines[:4], *(["", "Nothing can go now: " + blocked] if blocked else []), *lines[4:]]) + "\n")
+    write_list(doc.get("blocked"))
     # Since when the hourly looks may go by the list: a folder named later gets a day in which somebody can object to it. One
     # that was listed before this code was approved needs none (0): the approval came after the list.
     facts = {"listed": listed, "is": {root: housekeep_space.identity(root) for root in listed}, "by": code_sha256(), "since": {root: since.get(root, now if builds_approved(cfg) else 0) for root in listed}}
@@ -980,14 +983,14 @@ def clean_builds(cfg, dry=False) -> str:
             housekeep_space.freed(_diag(cfg), row["path"], freed)
         except OSError:
             pass
-    done = {"files": 0, "bytes": 0, "left": [], "gave way": ""}
+    done = {"files": 0, "bytes": 0, "left": [], "gave way": "", "blocked": ""}
     for number, part in enumerate(housekeep_builds.stages(doc)):
-        if done["gave way"] or limit.get("ended") or number and not part["clean"] and not part["libraries"]:
+        if done["gave way"] or done["blocked"] or limit.get("ended") or number and not part["clean"] and not part["libraries"]:
             break
         try:
             more = housekeep_builds.apply(part, settings, protected, now, stop=busy, record=record, check=check, gives_way=DailyDeferred)
             _add(done, more, more["files"])
-            if not done["gave way"] and not limit.get("ended"):
+            if not done["gave way"] and not done["blocked"] and not limit.get("ended"):
                 more = housekeep_builds.clear_libraries(part, settings, housekeep_libraries.store(), _libraries(cfg), protected, now, busy, noted, check)
                 _add(done, more, more["builds"])
         except DailyDeferred as reason:                     # a game began during a look; what went before it is still told
@@ -995,18 +998,24 @@ def clean_builds(cfg, dry=False) -> str:
     gave_way = limit.get("gave way") or done.get("gave way")
     if not done["files"] and gave_way:
         raise DailyDeferred(gave_way)                       # nothing was done, so it does not count as done
+    if done["blocked"]:                                     # the look right before deleting saw what the plan, made from the last walk, could not
+        write_list(done["blocked"])
     if not done["files"]:                                   # the hourly looks need not try the same again: see builds_due
         atomic_text(record_file, json.dumps(dict(doc, nothing=True, **facts)))
+        if done["blocked"]:
+            raise OSError("nothing can be cleaned: " + done["blocked"])
         return "no old build could be cleaned; first: {}: {}".format(*done["left"][0]) if done["left"] else ""
     note = "deleted {:.1f} GiB that compilers make again, from builds not in use (list: {})".format(done["bytes"] / GIB, f(cfg, "LOG"))
-    return note + ("; {} left, first: {}: {}".format(len(done["left"]), *done["left"][0]) if done["left"] else "")
+    return note + ("; nothing more can go: " + done["blocked"] if done["blocked"] else
+                   "; {} left, first: {}: {}".format(len(done["left"]), *done["left"][0]) if done["left"] else "")
 
 
 def _add(done, more, files) -> None:
     done["files"] += files
     done["bytes"] += more["bytes"]
     done["left"] += more["left"]
-    done["gave way"] = done["gave way"] or more.get("gave way", "")
+    for why in ("gave way", "blocked"):
+        done[why] = done[why] or more.get(why, "")
 
 
 def _libraries(cfg) -> Path:

@@ -373,8 +373,9 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
                         other["files"] = [f for f in other["files"] if not _inside(f[0], other["packages"])]
                         other["shared"] = True
         except OSError as error:                            # whom it uses is not known: then nobody loses anything
-            return {"clean": [], "libraries": [], "kept": [{"path": str(b["path"]), "bytes": sum(f[1] for f in b["files"]),
-                                           "why": "{} could not be read ({})".format(build["path"], error)} for b in builds]}
+            why = unknown or "{} could not be read ({})".format(build["path"], error)
+            return {"clean": [], "libraries": [], "blocked": why,
+                    "kept": [{"path": str(b["path"]), "bytes": sum(f[1] for f in b["files"]), "why": why} for b in builds]}
     rank, out = {}, {"clean": [], "libraries": [], "kept": []}
     for build in sorted(builds, key=lambda b: -b["newest"]):
         whole = 0
@@ -439,8 +440,9 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
     """Delete what DOC (a plan) names, if a fresh look at each build still agrees -> {files, bytes, left: [(path, why)], "gave way"}.
     STOP is asked before each build and every CHECK_EVERY files; a reason ends the run there, also when it is gone a moment later. RECORD(row, [deleted paths])
     is called as each build is done; DOC says what a run that was killed in the middle of one had in hand.
-    A GIVES_WAY error of CHECK or PROTECTED while it looks at one ends the run like STOP does. PLACES: the builds, when a search a moment ago found them."""
-    done = {"files": 0, "bytes": 0, "left": [], "gave way": ""}
+    A GIVES_WAY error of CHECK or PROTECTED while it looks at one ends the run like STOP does. PLACES: the builds, when a search a moment ago found them.
+    "blocked": why the fresh look lets nothing at all go, or ""."""
+    done = {"files": 0, "bytes": 0, "left": [], "gave way": "", "blocked": ""}
     if dict(DEFAULTS, **cfg)["mode"] != "delete":
         done["left"] = [(row["path"], "deleting is not switched on") for row in doc["clean"]]
         return done
@@ -449,7 +451,7 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
     live = _installed(settings["installed"], closed)
     old = {row["path"]: row for row in again["clean"]}
     kept = {row["path"]: row["why"] for row in again["kept"]}
-    ended = _could_hold_builds(closed, settings)            # the first reason to stop holds for the rest of the run
+    ended = done["blocked"] = again["blocked"] or _could_hold_builds(closed, settings)      # the first reason to stop holds for the rest of the run
     for row in doc["clean"]:
         ended = ended or stop()
         why = ended or kept.get(row["path"], "" if row["path"] in old else "no longer an old build")
@@ -503,8 +505,8 @@ def clear_libraries(doc, cfg, archives, records, protected=lambda path: "", now=
                     check=lambda: None) -> dict:
     """Delete the libraries DOC (a plan) names, one build at a time, if ARCHIVES, vcpkg's store, holds every byte and a fresh look at all
     builds after that comparison still agrees -> {builds, bytes, left: [(folder, why)]}. RECORDS: the folder that says what went and can
-    bring it back; what a run that was cut off left there is finished first, under the same rules."""
-    done, settings = {"builds": 0, "bytes": 0, "left": []}, dict(DEFAULTS, **cfg)
+    bring it back; what a run that was cut off left there is finished first, under the same rules. "blocked": as in apply()."""
+    done, settings = {"builds": 0, "bytes": 0, "left": [], "blocked": ""}, dict(DEFAULTS, **cfg)
     if settings["mode"] != "delete" or settings["libraries"] != "delete" or not EXPANDED:
         done["left"] = [(row["folder"], "deleting libraries is not switched on" if EXPANDED else "only listed on this system")
                         for row in doc["libraries"]]
@@ -540,9 +542,9 @@ def clear_libraries(doc, cfg, archives, records, protected=lambda path: "", now=
             # Comparing 3 GiB takes a while. Which builds there are, who uses what, which are the newest, marks and writing: as it is now.
             fresh = plan(cfg, protected, now, check)
             mine = next((new for new in fresh["libraries"] if (new["folder"], new["path"]) == (row["folder"], row["path"])), None)
-            unread = next((new["why"] for new in fresh["kept"] if new["path"] == row["path"] and "cannot be read" in new["why"]), "")
-            if unread:
-                raise housekeep_libraries.Stays(unread)
+            ended = done["blocked"] = fresh["blocked"]
+            if ended:
+                raise housekeep_libraries.Stays(ended)
             if mine is None or mine.get("spare") and not row.get("spare"):
                 raise housekeep_libraries.Stays("it is in use again, one of the newest, or marked to be kept")
             ended = stop()

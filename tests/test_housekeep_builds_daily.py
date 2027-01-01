@@ -747,6 +747,39 @@ def test_a_project_folder_that_cannot_be_read_by_the_time_of_the_fresh_search_st
     assert old.exists()
 
 
+def test_what_went_before_a_folder_was_closed_is_told_with_the_reason(libraries, monkeypatch):
+    cfg, folder = libraries
+    cfg["builds"] = dict(cfg["builds"], libraries="delete")
+    extra = folder.parent / "CMakeFiles/b.obj"
+    extra.write_text("b" * 500)
+    os.utime(extra, (NOW - 9 * DAY,) * 2)
+    shut, real = cfg["root"] / "projects/shut", hd.housekeep_builds._entries
+    shut.mkdir()
+
+    def entries(path):
+        if os.path.normcase(str(path)) == os.path.normcase(str(shut)) and not extra.exists():
+            raise PermissionError("closed")
+        return real(path)
+    monkeypatch.setattr(hd.housekeep_builds, "_entries", entries)
+    note = hd.clean_builds(cfg)
+    assert note.startswith("deleted ") and "nothing more can go" in note and str(shut) in note
+    assert not extra.exists() and (folder / "x64/lib/z.lib").exists() and str(shut) in hd.f(cfg, "BUILDS").read_text(encoding="utf-8")
+
+
+def test_a_build_whose_own_files_cannot_be_read_is_a_reason_that_is_told(install, monkeypatch):
+    cfg, old = install
+    real = hd.housekeep_builds._config_texts
+
+    def texts(build):
+        if "two" in str(build):
+            raise PermissionError("closed")
+        return real(build)
+    monkeypatch.setattr(hd.housekeep_builds, "_config_texts", texts)
+    with pytest.raises(OSError, match="nothing can be cleaned.*two"):
+        hd.clean_builds(cfg)
+    assert old.exists() and "Nothing can go now" in hd.f(cfg, "BUILDS").read_text(encoding="utf-8")
+
+
 def test_a_folder_that_stops_all_cleaning_is_told_to_the_user(install, monkeypatch, tmp_path):
     cfg, old = install
     shut, real = cfg["root"] / "projects/shut", hd.housekeep_builds._entries
@@ -757,12 +790,14 @@ def test_a_folder_that_stops_all_cleaning_is_told_to_the_user(install, monkeypat
             raise PermissionError("closed")
         return real(folder)
     monkeypatch.setattr(hd.housekeep_builds, "_entries", entries)
-    monkeypatch.setattr(hd.housekeep_space, "last_look", lambda folder, look=hd.housekeep_space.last_look: look(folder))
-    monkeypatch.setattr(hd.housekeep_builds, "among", lambda cmake, vcpkg, roots: None)           # the first plan searches itself
-    with pytest.raises(OSError, match="no_builds_in") as told:
-        hd.clean_builds(cfg)
-    assert str(shut) in str(told.value) and old.exists()
-    assert "nothing can be cleaned" in (hd.failed(cfg, "build cleanup", told.value) or hd.failed(cfg, "build cleanup", told.value))
+    said = []
+    for _day in range(2):                                   # the first plan goes by the last look; only the look right before deleting meets it
+        with pytest.raises(OSError, match="no_builds_in") as told:
+            hd.clean_builds(cfg)
+        assert str(shut) in str(told.value) and old.exists()
+        assert str(shut) in hd.f(cfg, "BUILDS").read_text(encoding="utf-8")
+        said.append(hd.failed(cfg, "build cleanup", told.value))
+    assert not said[0] and "nothing can be cleaned" in said[1]
     cfg["builds"] = dict(cfg["builds"], no_builds_in=[str(shut)])
     assert "deleted" in hd.clean_builds(cfg) and not old.exists()
 
