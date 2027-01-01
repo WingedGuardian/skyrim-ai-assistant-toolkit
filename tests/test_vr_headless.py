@@ -2067,3 +2067,78 @@ def test_run_without_a_turn_refuses_before_changing_anything_under_a_pin(tmp_pat
     with pytest.raises(mod.Refused, match="--queue --owner"):
         mod.cmd_run("background")
 
+
+
+# --------------------------------------------------------------------------- a way out when `off` can never finish
+
+def damaged_backup(tree):
+    """`off` fails every time from here on: the original it would put back is no longer what was saved."""
+    assert tree["mod"].main(["on"]) == 0
+    st = json.loads((tree["tmp"] / "state" / "state.json").read_text(encoding="utf-8"))
+    Path(next(e["backup"] for e in st["files"] if e["path"] == str(tree["dll"]))).write_bytes(b"tampered")
+
+
+def test_give_up_closes_a_session_whose_restore_keeps_failing_and_says_what_is_left(tree, capsys):
+    mod, state = tree["mod"], tree["tmp"] / "state"
+    damaged_backup(tree)
+    assert mod.main(["off"]) == 3
+    assert "--give-up" in capsys.readouterr().err
+    assert mod.main(["off", "--give-up"]) == 0
+    said = capsys.readouterr().out
+    assert str(tree["dll"]) in said and "test-context-runs" in said and "parked OpenComposite plugins" in said
+    assert not (state / "state.json").exists() and tree["dll"].read_bytes() == VALVE_BYTES, "nothing more was changed"
+    closed, = state.glob("state-closed-*.json")
+    assert json.loads(closed.read_text(encoding="utf-8"))["given_up"]["problems"]
+
+
+def test_give_up_changes_nothing_when_the_restore_works(tree, capsys):
+    before = snapshot(tree)
+    assert tree["mod"].main(["on"]) == 0
+    assert tree["mod"].main(["off", "--give-up"]) == 0
+    assert snapshot(tree) == before and "GIVEN UP" not in capsys.readouterr().out
+
+
+def test_give_up_still_refuses_while_the_game_runs(tree, monkeypatch, capsys):
+    mod = tree["mod"]
+    damaged_backup(tree)
+    monkeypatch.setattr(mod, "owned_running", lambda st: [{"Id": 5, "ProcessName": "SkyrimVR", "Path": "x", "StartTime": "y"}])
+    assert mod.main(["off", "--give-up"]) == 2
+    assert (tree["tmp"] / "state" / "state.json").exists()
+
+
+def test_give_up_still_refuses_while_another_owner_holds_a_slot(tree, monkeypatch, capsys):
+    mod = tree["mod"]
+    damaged_backup(tree)
+    monkeypatch.setattr(mod, "require_context_turn", lambda owner, cold=False: (_ for _ in ()).throw(mod.Refused("lost")))
+    import shared_claims
+    monkeypatch.setattr(shared_claims, "Ledger", lambda path: SimpleNamespace(
+        value={slot: "another-session" for slot in shared_claims.SLOTS}, details=lambda _s: {}, trusted=lambda: True))
+    assert mod.main(["off", "--give-up"]) == 2
+    assert "another owner" in capsys.readouterr().err and (tree["tmp"] / "state" / "state.json").exists()
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_give_up_sets_a_damaged_record_aside_only_while_no_game_runs(tree, monkeypatch, capsys, running):
+    """Without the record nobody can tell whose game runs, nor what was changed."""
+    mod, state = tree["mod"], tree["tmp"] / "state"
+    assert mod.main(["on"]) == 0
+    (state / "state.json").write_text("{", encoding="utf-8")
+    assert mod.main(["off"]) == 2 and "--give-up" in capsys.readouterr().err
+    monkeypatch.setattr(mod, "read_processes", lambda: [{"Id": 5, "ProcessName": "SkyrimVR"}] if running else [])
+    assert mod.main(["off", "--give-up"]) == (2 if running else 0)
+    said = capsys.readouterr()
+    assert (state / "state.json").exists() is running
+    if running:
+        assert "SkyrimVR" in said.err
+    else:
+        assert "SkyrimNet's database was NOT put back" in said.out and "test-context-runs" in said.out
+        assert [p.read_text(encoding="utf-8") for p in state.glob("state-closed-*.json")] == ["{"]
+
+
+def test_a_new_session_can_start_after_giving_up(tree):
+    damaged_backup(tree)
+    assert tree["mod"].main(["off", "--give-up"]) == 0
+    tree["dll"].write_bytes(OC_BYTES)
+    tree["settings"].write_text(json.dumps(SETTINGS, indent=3) + "\n", encoding="utf-8")
+    tree["oc_plugin"].write_bytes(b"oc input plugin")
+    assert tree["mod"].main(["on"]) == 0

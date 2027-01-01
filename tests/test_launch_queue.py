@@ -196,10 +196,10 @@ def _vrh():
 def test_a_busy_lock_during_a_poll_only_delays_the_turn(L, monkeypatch):
     """Review 2026-12-08: a busy ledger lock threw the waiter out of the queue with a traceback."""
     vrh = _vrh()
-    monkeypatch.setattr(sc, "enqueue", lambda *a, **k: {"owner": "a"})
+    monkeypatch.setattr(sc, "enqueue", lambda *a, **k: {"owner": "a", "ticket": "t"})
     answers = [sc.Refused("the ledger lock is busy: x"), sc.Unknown("process list"), {"turn": True}]
 
-    def take(owner):
+    def take(owner, **_):
         r = answers.pop(0)
         if isinstance(r, Exception):
             raise r
@@ -211,9 +211,9 @@ def test_a_busy_lock_during_a_poll_only_delays_the_turn(L, monkeypatch):
 def test_a_queue_refusal_is_a_clean_refusal_and_removes_the_ticket(L, monkeypatch):
     vrh = _vrh()
     removed = []
-    monkeypatch.setattr(sc, "enqueue", lambda *a, **k: {"owner": "a"})
-    monkeypatch.setattr(sc, "take_turn", lambda owner: (_ for _ in ()).throw(sc.Refused("a has no live ticket")))
-    monkeypatch.setattr(sc, "dequeue", lambda owner, **kw: removed.append(owner))
+    monkeypatch.setattr(sc, "enqueue", lambda *a, **k: {"owner": "a", "ticket": "t"})
+    monkeypatch.setattr(sc, "take_turn", lambda owner, **_: (_ for _ in ()).throw(sc.Refused("a has no live ticket")))
+    monkeypatch.setattr(sc, "dequeue", lambda owner, **kw: removed.append(owner) or {"removed": 1})
     with pytest.raises(vrh.Refused, match="no live ticket"):
         vrh.wait_for_turn("a", "background", "t", None, 5, sleep=lambda s: None)
     assert removed == ["a"]
@@ -222,7 +222,7 @@ def test_a_queue_refusal_is_a_clean_refusal_and_removes_the_ticket(L, monkeypatc
 def test_a_refused_enqueue_is_a_clean_refusal(L, monkeypatch):
     vrh = _vrh()
     monkeypatch.setattr(sc, "enqueue", lambda *a, **k: (_ for _ in ()).throw(sc.Refused("pinned elsewhere")))
-    with pytest.raises(vrh.Refused, match="could not join the launch queue: pinned elsewhere"):
+    with pytest.raises(vrh.Refused, match="the launch queue refused: pinned elsewhere"):
         vrh.wait_for_turn("a", "background", "t", None, 5)
 
 
@@ -274,7 +274,7 @@ def test_a_waiter_cleaning_up_removes_only_its_own_ticket(L):
 def test_wait_for_turn_dequeues_by_its_own_pid(L, monkeypatch):
     vrh = _vrh()
     seen = {}
-    monkeypatch.setattr(sc, "take_turn", lambda owner: (_ for _ in ()).throw(KeyboardInterrupt()))
+    monkeypatch.setattr(sc, "take_turn", lambda owner, **_: (_ for _ in ()).throw(KeyboardInterrupt()))
     real = sc.dequeue
     monkeypatch.setattr(sc, "dequeue", lambda owner, **kw: seen.update(kw) or real(owner, **kw))
     with pytest.raises(KeyboardInterrupt):

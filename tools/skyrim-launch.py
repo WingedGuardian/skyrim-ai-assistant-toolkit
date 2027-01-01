@@ -3,14 +3,16 @@
 queue. The SE/AE counterpart of tools/vr-headless.py (Skyrim VR), with the same queue contract.
 
     python tools/skyrim-launch.py run --owner NAME --queue [--test-file PATH]... [--game-file PATH]...
-                                       [--approved-at WHEN] [--reason TEXT] [--queue-timeout MIN] [--hold] [--vanilla]
+                                       [--approved-at WHEN] [--reason TEXT] [--queue-timeout MIN] [--undisturbed] [--hold]
+                                       [--vanilla]
     python tools/skyrim-launch.py run --owner NAME [--vanilla]     # after --hold, once the user has reconfirmed
 
 `run` owns the session:
- 1. It refuses on a Skyrim VR install (use vr-headless), without SkyrimSE.exe, or while any Skyrim, SKSE loader or
-    SteamVR process already runs.
+ 1. It refuses on a Skyrim VR install (use vr-headless) and without SkyrimSE.exe. While any Skyrim, SKSE loader or SteamVR
+    process runs, a queued run waits; a run without --queue refuses.
  2. It waits for its turn in the shared launch queue (tools/shared_claims.py), which claims both shared slots for
-    NAME. The files listed with --test-file (other files the test changed) and --game-file (files the game itself
+    NAME. At most 480 minutes: an approval does not last longer (--queue-timeout asks for less). `--undisturbed` is for a run
+    that measures frame rates: others then keep heavy work away. The files listed with --test-file (other files the test changed) and --game-file (files the game itself
     rewrites during the run that must go back, e.g. SkyrimNet's settings; never saves) are backed up when the turn
     starts. `--hold` stops at the turn (exit 10) for a launch the user reconfirms; the reconfirmed run then goes
     WITHOUT --queue and takes over the held turn (a second turn would back the files up again).
@@ -279,7 +281,7 @@ def holds_queued_turn(owner) -> bool:
 
 def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanilla, vr=None,
         popen=subprocess.Popen, sleep=time.sleep, clock=time.monotonic, now=time.time, queue=True,
-        parent_turn=False, without_mo2_mods=False) -> int:
+        parent_turn=False, without_mo2_mods=False, undisturbed=False) -> int:
     import skyrim_paths
     root = game_dir()
     refuse_wrong_game(root)
@@ -289,13 +291,14 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
     program = pick_program(root, vanilla)
     if skyrim_paths.mo2_gone():
         print(skyrim_paths.mo2_gone(), file=sys.stderr, flush=True)
-    refuse_running_game()
-    refuse_without_steam(root)
+    if not queue:                           # a queued run waits for a running game to close: that is what the queue is for
+        refuse_running_game()
+    refuse_without_steam(root)              # told now, not after hours
     vr = vr or _vr()
     vr.PARENT_TURN = bool(parent_turn)      # `--parent-turn`: claim_live_test joins the parent's turn (issue #95)
     if queue:
-        vr.refuse_foreign_claims(owner)
-        vr.wait_for_turn(owner, "current", reason, approved_at, timeout_min, files=files, game_files=game_files)
+        vr.wait_for_turn(owner, "current", reason, approved_at, timeout_min, files=files, game_files=game_files,
+                         undisturbed=undisturbed)
     elif not holds_queued_turn(owner):
         # Without --queue only a turn this owner already holds (a reconfirmed --hold) may launch. Taking a second
         # turn would back the listed files up again after the test changed them and orphan the first backup
@@ -312,7 +315,16 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
                                           "release each slot: python tools/shared_claims.py release SLOT --owner {0}")
                                          .format(owner)}))
         return 10
-    claimed = vr.claim_live_test(owner)
+    if queue:                               # the wait can be long: what was true before it is looked at again
+        try:
+            refuse_running_game()
+            refuse_without_steam(root)
+            claimed = vr.claim_live_test(owner)
+        except BaseException:
+            give_turn_back(vr, owner, sleep)
+            raise
+    else:
+        claimed = vr.claim_live_test(owner)
 
     def touch():
         vr.touch_claim(owner)
@@ -379,6 +391,23 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
     return 0 if appeared else 4
 
 
+def give_turn_back(vr, owner, sleep=time.sleep) -> None:
+    """A queued run that got its turn and then may not start: put its listed files back and free the slots, as after a run.
+    Files are never put back under a running game, so with listed files this waits for one to close."""
+    said = False
+    while turn_lists_files(owner) and game_still_running():
+        if not said:
+            print("this run does not start, and a game runs: its listed files are put back and its turn is given back when that "
+                  "game has closed", file=sys.stderr, flush=True)
+            said = True
+        sleep(5)
+    vr.restore_test_files(owner)
+    if test_files_restored(owner):
+        vr.release_queued_claims(owner)
+    else:
+        say_restoration_unfinished(owner, "once the game has closed")
+
+
 def say_restoration_unfinished(owner, when) -> None:
     """The kept turn as a line a parent process can read. vr-headless.py prints the same key, where the exit code
     cannot carry it, so a runner that starts either launcher looks for one thing. It names the restore only for a
@@ -416,12 +445,12 @@ def main(argv) -> int:
         return 2
     args = args[1:]
     opts = {"owner": None, "files": [], "game_files": [], "approved_at": None, "reason": "skyrim-launch run",
-            "timeout": 240, "hold": False, "vanilla": False, "queue": False}
+            "timeout": 480, "hold": False, "vanilla": False, "queue": False, "undisturbed": False}
     i = 0
     try:
         while i < len(args):
             a = args[i]
-            if a in ("--queue", "--hold", "--vanilla", "--parent-turn", "--without-mo2-mods"):
+            if a in ("--queue", "--hold", "--vanilla", "--parent-turn", "--without-mo2-mods", "--undisturbed"):
                 opts[a[2:].replace("-", "_")] = True
                 i += 1
                 continue
@@ -451,14 +480,15 @@ def main(argv) -> int:
         print("skyrim-launch: --parent-turn is for a run under a turn its parent process already holds; it does not go "
               "with --queue\n" + USAGE, file=sys.stderr)
         return 2
-    if not opts["queue"] and (opts["hold"] or opts["files"] or opts["game_files"] or opts["approved_at"]):
-        print("skyrim-launch: --hold, --test-file, --game-file and --approved-at go with --queue; a reconfirmed "
+    if not opts["queue"] and (opts["hold"] or opts["files"] or opts["game_files"] or opts["approved_at"] or opts["undisturbed"]):
+        print("skyrim-launch: --hold, --test-file, --game-file, --approved-at and --undisturbed go with --queue; a reconfirmed "
               "run after --hold uses only --owner (and --vanilla)\n" + USAGE, file=sys.stderr)
         return 2
     try:
         return run(opts["owner"], opts["files"], opts["game_files"], opts["approved_at"], opts["reason"],
                    opts["timeout"], opts["hold"], opts["vanilla"], queue=opts["queue"],
-                   parent_turn=opts.get("parent_turn", False), without_mo2_mods=opts.get("without_mo2_mods", False))
+                   parent_turn=opts.get("parent_turn", False), without_mo2_mods=opts.get("without_mo2_mods", False),
+                   undisturbed=opts["undisturbed"])
     except Refused as e:
         print("REFUSED: {}".format(e), file=sys.stderr)
         return 2

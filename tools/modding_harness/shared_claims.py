@@ -18,8 +18,9 @@ for the USER to play. That session changes nothing that has to be restored, so i
 once the bound game process has exited (same PID and start time) and no game, VR or loader runs, the claim is
 quiet-releasable at once.
 A claim kept for a run whose restoration failed (`mark_restore_pending`, user ruling 2026-12-08) is
-`restore-unfinished` while the run's state file exists: never released by age; it follows the rules above again once
-`off` has removed that file.
+`restore-unfinished` while the run's state file exists: never released by age, nor by its own owner (user ruling
+2027-01-01); it follows the rules above again once `off` has removed that file. `release --give-up` is the way out on the
+user's word.
 A claim marked `await-user` (user ruling 2026-12-20) only waits for the user, which is unbounded: a queued
 TEST on a private background desktop may take its slot (see await_user), and its holder claims again for its restore.
 A claim with no details (written by an older tool: a name only) is `legacy-ask-owner` and is never released by age.
@@ -35,11 +36,14 @@ A holder keeps its claim alive with `touch` (or a repeated `claim`); `check` onl
     python tools/shared_claims.py [--ledger FILE] claim SLOT --owner NAME --reason TEXT (--pid N | --session-claim)
     python tools/shared_claims.py [--ledger FILE] touch --owner NAME
     python tools/shared_claims.py [--ledger FILE] check SLOT --owner NAME
-    python tools/shared_claims.py [--ledger FILE] release SLOT --owner NAME
+    python tools/shared_claims.py [--ledger FILE] release SLOT --owner NAME [--give-up]
     python tools/shared_claims.py [--ledger FILE] release-stale SLOT --by NAME
     python tools/shared_claims.py [--ledger FILE] bind-play --owner NAME --pid GAME_PID   (a user's play session)
     python tools/shared_claims.py [--ledger FILE] await-user --owner NAME [--staged] [--note TEXT]
     python tools/shared_claims.py [--ledger FILE] queue | dequeue --owner NAME   (launch queue; see take_turn)
+    python tools/shared_claims.py run --owner NAME --reason TEXT --desktop background|current [--approved-at WHEN]
+        [--test-file P]... [--game-file P]... [--undisturbed] [--queue-timeout MIN] [--no-launch-holds] -- COMMAND...
+        (a whole test run: waits for its turn, holds it while COMMAND runs, puts the files back, releases; run_command)
     python tools/shared_claims.py [--ledger FILE] seal --owner NAME      (a test's files, just before launch)
     python tools/shared_claims.py [--ledger FILE] restore --owner NAME   (after the game closed; see TEST FILES)
 
@@ -80,6 +84,13 @@ QUIET_MINUTES = 30
 HOLDS_SUFFIX = ".launch-holds.json"     # beside the ledger: the install's declared launch holds (launch_holds)
 HOLD_GRACE = datetime.timedelta(minutes=5)   # how long a queued launcher stays under a hold no slot claim covers
 LOCK_TIMEOUT = 15.0
+# User rulings 2027-01-01: an approval does not wait for ever, and no run demands an amount of free memory of its own.
+APPROVAL_LIMIT = datetime.timedelta(hours=8)   # from when a test began to wait
+MEMORY_FLOOR_GIB = 4.0                   # "nearly gone" on a PC with 32 GiB or more; an eighth of the memory on a smaller one
+RESTART_GRACE_S = 300                    # the user's game may come back after a crash or a changed setting
+PLAYED = ("x4.exe", "skyrimse.exe", "skyrimvr.exe")      # the games among GAME_IMAGES
+TURN_OWNER = "SHARED_CLAIMS_TURN_OWNER"  # set by `run` for its command: whose turn it runs under
+RUN_POLL_S = 1.0
 # Shared launches wait for X4, Skyrim (SE/AE and VR) with their SKSE loaders, and the SteamVR runtime.
 GAME_IMAGES = ("x4.exe", "skyrimse.exe", "skse64_loader.exe", "skyrimvr.exe", "sksevr_loader.exe", "vrserver.exe", "vrmonitor.exe", "vrcompositor.exe",
                "vrstartup.exe", "vrwebhelper.exe", "vrdashboard.exe", "steamvr_room_setup.exe")
@@ -284,10 +295,10 @@ def turn_parent(owner, path=None, alive=process_alive, pid=None, ancestors=ances
     ledger = Ledger(Path(path) if path else _queue_ledger(owner))
     holders = set()
     for slot in SLOTS:
-        details = ledger.details(slot) or {}
-        held = details.get("pid")
-        if (ledger.value.get(slot) == owner and _queued_turn(details) and held is not None and int(held) != pid
-                and alive(int(held), str(details.get("pid_start") or ""))):
+        turn = _turn_holder(ledger.details(slot))
+        held = turn.get("pid")
+        if (ledger.value.get(slot) == owner and held is not None and int(held) != pid
+                and alive(int(held), str(turn.get("pid_start") or ""))):
             holders.add(int(held))
     if not holders:
         return None
@@ -307,12 +318,21 @@ def _refuse_second_run(ledger, owner, pid, alive) -> None:
     are this owner's already, so PID would get a turn at once and could start a second game."""
     for slot in SLOTS:
         details = ledger.details(slot) if ledger.value.get(slot) == owner else None
-        for row in (details, _child_run(details)) if _queued_turn(details) else ():
+        for row in (_turn_holder(details), _child_run(details)) if _turn_holder(details) else ():
             holder = row.get("pid")
             if holder is not None and int(holder) != int(pid) and alive(int(holder), str(row.get("pid_start") or "")):
                 raise Refused("{!r} already has a turn that still runs in process {}; give this run its own owner name, or, "
                               "when that process started this run, start it with --parent-turn instead of --queue".format(
                                   owner, holder))
+
+
+def _turn_holder(details) -> dict:
+    """{"pid", "pid_start"} of the process a queue turn was given to, as this row records it, or {}. On a slot its owner held
+    before, the older claim stays and the turn is a field of its own."""
+    if _queued_turn(details):
+        return details
+    turn = (details or {}).get("turn")
+    return turn if isinstance(turn, dict) and isinstance(turn.get("pid"), int) else {}
 
 
 def _queued_turn(details) -> bool:
@@ -334,7 +354,7 @@ def join_parent_turn(owner, pid, parent, path=None, now=None, alive=process_aliv
     with _Lock(lock_path(ledger_file)):
         ledger = Ledger(ledger_file)
         rows = [(slot, ledger.details(slot)) for slot in SLOTS if ledger.value.get(slot) == owner]
-        rows = [(slot, d) for slot, d in rows if _queued_turn(d) and int(d.get("pid") or 0) == int(parent)]
+        rows = [(slot, d) for slot, d in rows if int(_turn_holder(d).get("pid") or 0) == int(parent)]
         if not rows:
             raise Refused("{!r}'s turn is not held by process {}".format(owner, parent))
         for slot, details in rows:
@@ -384,6 +404,53 @@ def running_games() -> list:
     if not names:
         raise Unknown("the process list came back empty")
     return sorted({name for name in names if name in GAME_IMAGES})
+
+
+def free_memory():
+    """(available, total) physical memory in GiB, or None when it cannot be read: then it decides nothing."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    class Status(ctypes.Structure):                     # MEMORYSTATUSEX
+        _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong)] + [(name, ctypes.c_ulonglong) for name in (
+            "ullTotalPhys", "ullAvailPhys", "ullTotalPageFile", "ullAvailPageFile", "ullTotalVirtual", "ullAvailVirtual",
+            "ullAvailExtendedVirtual")]
+    status = Status(dwLength=ctypes.sizeof(Status))
+    if not ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(ctypes.byref(status)) or not status.ullTotalPhys:
+        return None
+    return status.ullAvailPhys / 2**30, status.ullTotalPhys / 2**30
+
+
+def memory_floor(total) -> float:
+    return min(MEMORY_FLOOR_GIB, total / 8)
+
+
+def memory_holders(top=3) -> list:
+    """What holds most of the memory, in words. What an agent program started counts for that program. [] when unreadable."""
+    try:
+        result = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, check=True, timeout=20,
+                                stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    import csv
+    import io
+    names, sizes, parents = {}, {}, _parent_pids()
+    for row in csv.reader(io.StringIO(result.stdout)):
+        digits = "".join(c for c in row[4] if c.isdigit()) if len(row) >= 5 else ""     # "12,345 K" in any language
+        if digits and row[1].strip().isdigit():
+            names[int(row[1])], sizes[int(row[1])] = row[0].casefold(), int(digits) / 2**20
+    held = {}
+    for pid, name in names.items():
+        above, seen = pid, set()
+        while above in names and above not in seen and names[above] not in ("claude.exe", "codex.exe", "opencode.exe"):
+            seen.add(above)
+            above = parents.get(above)
+        agent = names.get(above) if above not in seen else None
+        size, count = held.get(agent or name, (0.0, 0))
+        held[agent or name] = size + sizes[pid], count + 1
+    rows = sorted(held.items(), key=lambda item: -item[1][0])[:top]
+    return ["{}{} about {:.1f} GiB".format(name, " ({} processes)".format(count) if count > 1 else "", size) for name, (size, count) in rows]
 
 
 # --------------------------------------------------------------------------- ledger file
@@ -722,11 +789,11 @@ def _verdict(ledger: Ledger, slot: str, now=None, alive=process_alive, games=run
                     why="another tool rewrote the ledger since this claim was recorded; ask its owner or the user")
     row.update(details=details)
     unrestored = _unrestored(details)
-    pending = details.get("restore_pending")
-    if not unrestored and pending and Path(str(pending)).exists():
+    pending = _pending(details)
+    if not unrestored and pending:
         # A run whose restoration failed keeps its claim until that state is cleared (`off` succeeded), even after
         # its process has exited and the quiet period has passed (user ruling 2026-12-08).
-        unrestored = "the run's restoration has not finished ({} exists); finish it with `off`".format(pending)
+        unrestored = _not_finished(pending)
     # The holder first: a RUNNING test has not restored yet by design, and must never read as "restore-unfinished"
     # (that invites another session to restore it mid-test; 4.5.0 review A-H1). A run that joined a parent's turn is
     # that test too, whether or not the parent still lives.
@@ -781,6 +848,14 @@ def _ascii(text) -> str:
     return str(text).encode("ascii", "backslashreplace").decode("ascii")
 
 
+def _is_missing(path: Path, error) -> bool:
+    """Whether ERROR, from looking at PATH, proves that no such file is there: a missing file (Windows error 2) or a missing
+    folder on a drive that is there (3). A share that does not answer and a drive letter this logon does not have are "not
+    found" too, and prove nothing."""
+    code = getattr(error, "winerror", None)
+    return isinstance(error, FileNotFoundError) and (code in (None, 2) or (code == 3 and Path(path.anchor).exists()))
+
+
 def _hold_markers(ledger_file: Path, now=None) -> list:
     """The declared hold files that are set, as read from disk. No ledger and no lock: callers read these BEFORE
     taking the ledger lock, because a path on a share that does not answer must not stall every other session."""
@@ -809,11 +884,7 @@ def _hold_markers(ledger_file: Path, now=None) -> list:
         try:
             changed = datetime.datetime.fromtimestamp(marker.stat().st_mtime, datetime.timezone.utc)
         except (OSError, ValueError) as error:
-            # Only a missing file (Windows error 2) or a missing folder on a drive that is there (3) means "not
-            # set". A share that does not answer and a drive letter this logon does not have are "not found" too.
-            code = getattr(error, "winerror", None)
-            if isinstance(error, FileNotFoundError) and (code in (None, 2) or (
-                    code == 3 and Path(marker.anchor).exists())):
+            if _is_missing(marker, error):
                 continue
             rows.append(dict(row, verdict="unreadable",
                              why=_ascii("the hold file {} cannot be checked ({})".format(marker, error))))
@@ -934,7 +1005,7 @@ def claim(slot, owner, reason, pid=None, session=None, path=None, also_free=(), 
         if same:
             # A re-claim keeps the turn's obligations: its backed-up files and a pending restoration stay recorded, so
             # release still refuses until they are restored, and a queued turn stays the queue's (4.5.0 review F2).
-            for field in ("context", "restore_pending", "child_run"):
+            for field in ("context", "restore_pending", "restore_pending_all", "child_run", "launch", "turn"):
                 if previous.get(field):
                     row[field] = previous[field]
             if str(previous.get("reason") or "").startswith("queued launch: "):
@@ -1042,8 +1113,12 @@ def _taken_message(ledger, slot, owner) -> str:
     return "{} does not hold {}{}".format(owner, slot or "any slot", "; held by {!r}".format(held) if held else "")
 
 
-def release(slot, owner, path=None, now=None) -> dict:
-    """The owner's own release. A free slot is a no-op; a foreign holder refuses."""
+def release(slot, owner, path=None, now=None, give_up=False) -> dict:
+    """The owner's own release. A free slot is a no-op; a foreign holder refuses, and so does a clean-up that is not
+    finished (user ruling 2027-01-01): listed files that were not put back, or a file named by mark_restore_pending that
+    still exists. A runner therefore removes or renames its own file BEFORE it releases. GIVE_UP, only on the user's word:
+    release although that file will never go away; it stays where it is. Listed files have a way out of their own
+    (`restore --give-up`), which writes down what was not put back."""
     ledger_file = Path(path) if path else _queue_ledger(owner, slot)     # the queue's own ledger (re-review N6)
     now = now or now_utc()
     with _Lock(lock_path(ledger_file)):
@@ -1056,10 +1131,31 @@ def release(slot, owner, path=None, now=None) -> dict:
         unrestored = _unrestored(ledger.details(slot))
         if unrestored:
             raise Refused(unrestored)
+        _refuse_under_a_run(ledger.details(slot), slot)
+        pending = _pending(ledger.details(slot))
+        if pending and not give_up:
+            raise Refused("{} (or with the runner that wrote that file). Only on the user's word, when it can never finish: "
+                          "shared_claims.py release {} --owner {} --give-up".format(_not_finished(pending), slot, owner))
         ledger.value[slot] = None
         ledger.save(now)
-        _log(ledger_file, {"at": stamp(now), "event": "release", "slot": slot, "owner": owner})
-    return {"slot": slot, "released": True}
+        _log(ledger_file, {"at": stamp(now), "event": "release", "slot": slot, "owner": owner} if not pending else
+             {"at": stamp(now), "event": "release-given-up", "slot": slot, "owner": owner, "state_file": pending})
+    return {"slot": slot, "released": True, **({"given_up": pending} if pending else {})}
+
+
+class StillRunning(Refused):
+    """A run that joined the turn still works; the slot is released after it has ended."""
+
+
+def _refuse_under_a_run(details, slot) -> None:
+    run = _child_run(details)
+    if run and int(run["pid"]) != os.getpid():
+        try:
+            alive = process_alive(int(run["pid"]), str(run.get("pid_start") or ""))
+        except Unknown as error:
+            raise Refused("whether process {} still runs under {} cannot be told ({})".format(run["pid"], slot, error))
+        if alive:
+            raise StillRunning("process {} still runs under this turn, so {} is not released".format(run["pid"], slot))
 
 
 def rebind_turn(owner, pid, path=None, now=None, alive=process_alive) -> list:
@@ -1098,8 +1194,10 @@ def rebind_turn(owner, pid, path=None, now=None, alive=process_alive) -> list:
 
 
 def mark_restore_pending(owner, state_file, path=None, now=None) -> list:
-    """Record on every slot OWNER holds that its run's restoration is unfinished until STATE_FILE is gone: no
-    release-stale until then. OWNER's own release still works."""
+    """Record on every slot OWNER holds that its run's restoration is unfinished until STATE_FILE is gone: until then
+    nobody releases them, OWNER included (see release). The run removes or renames STATE_FILE first, then releases.
+    Several may be named, as by a runner and the launcher it starts: each has to be gone."""
+    state_file = os.path.abspath(str(state_file))
     ledger_file = Path(path) if path else _queue_ledger(owner)
     now = now or now_utc()
     with _Lock(lock_path(ledger_file)):
@@ -1108,7 +1206,10 @@ def mark_restore_pending(owner, state_file, path=None, now=None) -> list:
         for slot in held:
             # Keeps any rewritten_by_another_tool mark on purpose: this only adds an obligation, and a row another
             # tool may have outdated stays ask-the-owner until the owner touches or claims.
-            ledger.details(slot)["restore_pending"] = str(state_file)
+            row = ledger.details(slot)
+            earlier = [one for one in _obligations(row) if one != state_file]
+            row["restore_pending"] = state_file                       # the newest, which older versions read
+            row["restore_pending_all"] = [*earlier, state_file]
             ledger.details(slot)["last_activity"] = stamp(now)
         if held:
             ledger.save(now)
@@ -1227,12 +1328,15 @@ def _save_queue(ledger: Ledger, tickets: list) -> None:
 
 
 def enqueue(owner, reason, pid, desktop, approved_at=None, session=None, path=None, now=None,
-            alive=process_alive, files=None, kind="test", game_files=None, honors_holds=False) -> dict:
+            alive=process_alive, files=None, kind="test", game_files=None, honors_holds=False, undisturbed=False) -> dict:
     """Add a ticket for OWNER bound to process PID (re-entrant for the same process: its live ticket is returned).
     HONORS_HOLDS: this launch starts the game the install's declared launch holds are about, so take_turn gives it
     no turn under a hold that no slot claim covers and refuses it after HOLD_GRACE. Every launcher of that game sets
     it, a test's own runner included: without it a runner gets its turn under someone else's hold. Other games'
     launchers and a user's play session share this queue and leave it off.
+    UNDISTURBED: this run measures something (frame rates), so nothing heavy should run beside it. Beside any other test on
+    a hidden desktop builds may run. Others read it from the slot's details (take_turn).
+    A repeated call of the same process changes nothing on its ticket: name every file in the first one.
     A live ticket of OWNER held by ANOTHER process refuses: sharing it would hand that process's turn, bound to its
     pid, to this one, and either one's exit would remove the other's place (review 2026-12-08)."""
     owner = _owner_name(owner)
@@ -1245,6 +1349,10 @@ def enqueue(owner, reason, pid, desktop, approved_at=None, session=None, path=No
     start = process_start(pid)
     if start is None:
         raise Refused("the waiting process {} is not running".format(pid))
+    outer = os.environ.get(TURN_OWNER)
+    if outer and turn_parent(outer, path=ledger_file, pid=pid) is not None:
+        raise Refused("this process already runs under {!r}'s turn and would wait for itself; start the game with --owner {} "
+                      "--parent-turn instead of queueing again".format(outer, outer))
     if _blocks_beside(ledger_file) and _default_ledger(owner) == OWN_LEDGER:
         raise Refused("{!r} still has something in this toolkit's older ledger. End it first: {}".format(
             owner, _older_way_out(owner, [slot for slot in SLOTS if Ledger(OWN_LEDGER).value.get(slot) == owner])))
@@ -1265,6 +1373,8 @@ def enqueue(owner, reason, pid, desktop, approved_at=None, session=None, path=No
                   "approved_at": approved_at, "enqueued_at": stamp(now), "kind": kind}
         if honors_holds:
             ticket["honors_holds"] = True
+        if undisturbed:
+            ticket["undisturbed"] = True
         if kind == "test":
             ticket["files"] = declared
             if game:
@@ -1300,16 +1410,103 @@ def queue_status(path=None, alive=process_alive) -> list:
     return [dict(t, position=i + 1) for i, t in enumerate(tickets + _queue(ledger, alive))]
 
 
-def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> dict:
+def waiting_runs(path=None, alive=process_alive, games=None) -> list:
+    """queue_status, and for each run what it waits for right now and when its approval ends. Reads only: nothing of it is
+    in the ledger, because a run that waits looks every few seconds for hours and must not rewrite the file each time."""
+    rows = queue_status(path, alive)
+    if not rows:
+        return []
+    try:
+        running = (games or running_games)()
+    except Unknown as error:
+        running = None
+        unread = "the process list cannot be read: {}".format(error)
+    ledger = Ledger(Path(path) if path else _queue_ledger())
+    memory = free_memory()
+    out = []
+    for row in rows:
+        if out:
+            why = "ticket {} ({}) is ahead".format(rows[0]["ticket"], rows[0]["owner"])
+        elif running is None:
+            why = unread
+        else:
+            why = _why_not_first(ledger, row, running)[0]
+            if not why and row.get("kind", "test") == "test" and _memory_is_low(memory):
+                why = _memory_text(memory)
+        if row.get("honors_holds"):
+            holds = [hold for hold in _hold_verdicts(_hold_markers(ledger.path), ledger, asker=row["owner"])
+                     if hold["verdict"] in ("orphaned", "unreadable")]
+            why = "; ".join(([why] if why else []) + [_hold_text(hold) for hold in holds])
+        end = _approval_ends(row)
+        out.append(dict(row, waiting_for=why or "nothing that shows from here: it looks every few seconds, and may still give the user's "
+                                                "game time to come back", expires_at=stamp(end) if end else None))
+    return out
+
+
+def _memory_is_low(memory) -> bool:
+    return memory is not None and memory[0] < memory_floor(memory[1])
+
+
+def _memory_text(memory) -> str:
+    """No changing numbers in it: a waiter prints every new reason."""
+    return "memory: less than {:.1f} GiB is free".format(memory_floor(memory[1]))
+
+
+def _approval_ends(ticket):
+    """When a test that still waits loses its approval; None for the user's own session and for a time nobody can read."""
+    began = _readable_time(ticket.get("enqueued_at")) if ticket.get("kind", "test") == "test" else None
+    return began + APPROVAL_LIMIT if began else None
+
+
+def _expired(ticket, now) -> bool:
+    end = _approval_ends(ticket)
+    return end is not None and now >= end
+
+
+def _why_not_first(ledger, ticket, running):
+    """(why the first TICKET gets no turn now, or None; the slots it would take from a holder that only awaits the user)."""
+    owner = ticket["owner"]
+    held = [s for s in SLOTS if ledger.value.get(s) not in (None, owner)]
+    # Only a TEST on a private background desktop takes a slot whose holder awaits the user: a play ticket is
+    # the user's own session, and a window on the user's desktop would disturb the user it waits for.
+    test = ticket.get("kind", "test") == "test" and ticket.get("desktop") == "background"
+    not_background = ("awaits the user, but only a queued test on a private background desktop may take it"
+                      if ticket.get("kind", "test") == "test" else None)
+    blocking = [(s, _not_overtakable(ledger, s) if test else (
+        not_background if isinstance((ledger.details(s) or {}).get("awaiting_user"), dict) else None))
+        for s in held]
+    blocking = [(s, reason) for s, reason in blocking if reason is not None or not test]
+    overtake = [s for s in held if s not in {b for b, _ in blocking}]
+    why = None
+    if blocking:
+        why = "slot held: " + "; ".join("%s = %r" % (s, ledger.value.get(s)) + (" (%s)" % reason if reason else "")
+                                        for s, reason in blocking)
+    elif running:
+        why = "game or VR running: " + ", ".join(running)
+    elif _blocks_beside(ledger.path):
+        why = "; ".join(older_claims()) or None
+        why = why and "slot held: " + why             # the words by which a launcher sees a claim to look at
+    return why, overtake
+
+
+def take_turn(owner, path=None, now=None, alive=process_alive, games=None, not_yet=None, ticket=None) -> dict:
     """If OWNER's ticket is at the head and the install is free, claim both slots for it and drop the ticket.
-    Returns {"turn": True, ...} or {"turn": False, "position": N, "waiting_for": why}."""
+    Returns {"turn": True, ...} or {"turn": False, "position": N, "waiting_for": why}. A test also gets no turn while memory
+    is nearly gone (then "memory" says what holds it), and loses its ticket APPROVAL_LIMIT after it began to wait.
+    NOT_YET: the caller's own reason to let a free game pass for now (wait_for_turn). Whenever a test does not use a free
+    game, for lack of memory or by NOT_YET, the user's own session passes it. TICKET: the id enqueue returned. With it the
+    turn can only be that ticket's, not one that another run queued under the same name after this one was cancelled."""
     ledger_file = write_ledger_path(path)
-    now = now or now_utc()
+    given, now = now, now or now_utc()
     games = games or running_games        # looked up at call time (tests and callers may swap it)
     try:                                  # the slow process list is read before the lock, which others wait on
         running = games()
     except Unknown as error:
         return {"turn": False, "waiting_for": "the process list cannot be read: {}".format(error)}
+    memory = free_memory()                # so are the memory and, only when it is low, what holds it
+    low = None
+    if _memory_is_low(memory):
+        low = {"free_gib": round(memory[0], 1), "total_gib": round(memory[1], 1), "held_by": memory_holders()}
     # Hold files are read before the lock too (one may sit on a slow share), and only for a launch they apply to:
     # another game's launcher polling this queue never pays for them.
     # A look that fails, or that does not show this owner's ticket (the ledger is being replaced this instant),
@@ -1324,37 +1521,31 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
         pass
     with _Lock(lock_path(ledger_file)):
         ledger = Ledger(ledger_file)
-        tickets = _queue(ledger, alive)
-        mine = [i for i, t in enumerate(tickets) if t["owner"] == owner]
+        now = given or now_utc()          # the looks above and the wait for the lock took time, and an approval ends on time
+        waiting = _queue(ledger, alive)
+        tickets = [t for t in waiting if not _expired(t, now)]
+        for old in waiting:                   # also one that no longer asks: it would hold up everybody behind it
+            if _expired(old, now):
+                _log(ledger_file, {"at": stamp(now), "event": "expired", "owner": old["owner"], "ticket": old["ticket"],
+                                   "enqueued_at": old["enqueued_at"]})
+        mine = [i for i, t in enumerate(tickets) if t["owner"] == owner and ticket in (None, t["ticket"])]
         if not mine:
             _save_queue(ledger, tickets)
             ledger.save(now)
-            raise Refused("{} has no live ticket in the launch queue".format(owner))
+            hours = "{:g}".format(APPROVAL_LIMIT.total_seconds() / 3600)
+            over = next((t for t in waiting if t not in tickets and t["owner"] == owner and ticket in (None, t["ticket"])), None)
+            if over:
+                raise Refused("the approval for this run has expired: it began to wait at {}, more than {} hours ago. Ask the user "
+                              "again; ticket removed".format(over["enqueued_at"], hours))
+            raise Refused("{} has no live ticket in the launch queue (a test that waits longer than {} hours loses it)".format(owner, hours))
         position = mine[0]
-        why = None
-        overtake = []
+        overtake, held_back = [], None
         if position:
             why = "ticket {} ({}) is ahead".format(tickets[0]["ticket"], tickets[0]["owner"])
         else:
-            held = [s for s in SLOTS if ledger.value.get(s) not in (None, owner)]
-            # Only a TEST on a private background desktop takes a slot whose holder awaits the user: a play ticket is
-            # the user's own session, and a window on the user's desktop would disturb the user it waits for.
-            test = tickets[0].get("kind", "test") == "test" and tickets[0].get("desktop") == "background"
-            not_background = ("awaits the user, but only a queued test on a private background desktop may take it"
-                              if tickets[0].get("kind", "test") == "test" else None)
-            blocking = [(s, _not_overtakable(ledger, s) if test else (
-                not_background if isinstance((ledger.details(s) or {}).get("awaiting_user"), dict) else None))
-                for s in held]
-            blocking = [(s, reason) for s, reason in blocking if reason is not None or not test]
-            overtake = [s for s in held if s not in {b for b, _ in blocking}]
-            if blocking:
-                why = "slot held: " + "; ".join("%s = %r" % (s, ledger.value.get(s)) + (" (%s)" % reason if reason else "")
-                                                for s, reason in blocking)
-            elif running:
-                why = "game or VR running: " + ", ".join(running)
-            elif _blocks_beside(ledger_file):
-                why = "; ".join(older_claims()) or None
-                why = why and "slot held: " + why             # the words by which a launcher sees a claim to look at
+            why, overtake = _why_not_first(ledger, tickets[0], running)
+            if not why and tickets[0].get("kind", "test") == "test":
+                held_back = _memory_text(memory) if low else not_yet
         changed = len(tickets) != len(ledger.value.get(QUEUE) or [])
         undecided = under_own = []
         if tickets[position].get("honors_holds"):
@@ -1395,12 +1586,22 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
             why = ("{}; {}".format(why, holds) if why else holds) + ". This is not a queue wait"
         elif tickets[position].pop("undecided_since", None):
             changed = True
+        if held_back and not why:
+            why = held_back
+            play = next((i for i, t in enumerate(tickets) if t.get("kind") == "play"), None)
+            if play is not None:
+                tickets.insert(0, tickets.pop(play))
+                position, changed = 1, True
         if why:
             if changed:                           # write only on a change: a waiter polls every 10 s for hours, and
                 _save_queue(ledger, tickets)      # each rewrite can collide with a reader (review 12-08)
                 ledger.save(now)
-            waiting = {"turn": False, "position": position + 1, "of": len(tickets), "waiting_for": why}
-            return dict(waiting, needs_decision=True) if undecided else waiting
+            answer = {"turn": False, "position": position + 1, "of": len(tickets), "waiting_for": why}
+            if why.startswith("game or VR running: "):
+                answer["games"] = running
+            if low and why == held_back:
+                answer["memory"] = low
+            return dict(answer, needs_decision=True) if undecided else answer
         ticket = tickets[0]
         _refuse_second_run(ledger, owner, ticket["pid"], alive)      # one may have taken the first turn over since
         context = None
@@ -1450,6 +1651,7 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
                               "prior_owner": note["prior_owner"], "ticket": ticket["ticket"], "staged": staged,
                               "context": context, "why": note["why"]})
         tickets.pop(0)
+        launch = {"desktop": ticket.get("desktop"), "undisturbed": bool(ticket.get("undisturbed"))}     # for who shares the PC
         for slot in SLOTS:
             if slot in ended_play:                        # kept, the row would let anyone release this run
                 ledger.table(DETAILS).pop(key(slot))
@@ -1463,6 +1665,8 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
                     # mark would let another test in mid-run (review 2026-12-21, C1).
                     ledger.details(slot).pop("awaiting_user", None)
                     ledger.details(slot).pop("rewritten_by_another_tool", None)     # the owner acting
+                    ledger.details(slot)["launch"] = launch
+                    ledger.details(slot)["turn"] = {name: ticket[name] for name in ("ticket", "pid", "pid_start")}
                     if context:
                         ledger.details(slot)["context"] = context
                 continue
@@ -1470,7 +1674,7 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
             ledger.table(DETAILS)[key(slot)] = {
                 "owner": owner, "kind": "process", "pid": ticket["pid"], "pid_start": ticket["pid_start"],
                 "session": ticket.get("session"), "reason": "queued launch: " + str(ticket.get("reason")),
-                "claimed_at": stamp(now), "last_activity": stamp(now)}
+                "claimed_at": stamp(now), "last_activity": stamp(now), "launch": launch}
             if context:
                 ledger.details(slot)["context"] = context
             ledger.table(RELEASES).pop(key(slot), None)
@@ -1483,6 +1687,156 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None) -> di
     turn = dict(ticket, turn=True, context=context)
     # Said, not assumed: the hold was written while OWNER held its slot, which does not prove OWNER wrote it.
     return dict(turn, under_own_holds=under_own) if under_own else turn
+
+
+def _say(**row) -> None:
+    """One line of progress. Nobody reading it any more must not cost a run its ticket, its turn or its clean-up."""
+    try:
+        print(json.dumps(row, ensure_ascii=False), flush=True)
+    except (OSError, ValueError):   # silent-ok: the output is gone, and there is nowhere else to say it
+        pass
+
+
+def wait_for_turn(owner, reason, desktop, approved_at=None, timeout_min=480, files=(), game_files=(), undisturbed=False,
+                  honors_holds=False, path=None, poll=10.0, sleep=time.sleep, clock=time.monotonic) -> dict:
+    """Queue this process and wait until it is first and the install is free; the turn claims both slots for OWNER, bound to
+    this process. Prints {"queued"}, {"waiting"} whenever the reason changes, {"turn"}; returns the turn. Raises Refused, with
+    the ticket removed, when the time is up or the queue refuses. A busy lock or a look that fails only delays. The queue
+    decides WHEN a launch runs, never WHETHER: consent stays per launch.
+
+    When this waiter itself saw a game while the slots were free, that was the user's: it lets RESTART_GRACE_S pass after it
+    closed, in case it is being restarted. Otherwise a free install is used at once."""
+    most = int(APPROVAL_LIMIT.total_seconds() // 60)
+    if not 1 <= timeout_min <= max(most, 1):
+        raise Refused("a run may wait 1 to {} minutes; an approval does not last longer".format(most))
+    ticket = enqueue(owner, reason, os.getpid(), desktop, approved_at=approved_at, path=path, honors_holds=honors_holds, undisturbed=undisturbed,
+                     files=[str(Path(f).resolve()) for f in files], game_files=[str(Path(f).resolve()) for f in game_files])
+    private = private_ledger_note()
+    if private and path is None:
+        print("note: " + private, file=sys.stderr, flush=True)
+    _say(queued=ticket)
+    deadline, last, played = clock() + timeout_min * 60.0, None, None
+    try:
+        while True:
+            if last is not None and clock() >= deadline:
+                raise Refused("queue wait timed out after {} min ({}); ticket removed".format(timeout_min, last))
+            not_yet = None
+            if played is not None and clock() - played < RESTART_GRACE_S:
+                not_yet = "a game just closed; waiting {} minutes in case it is being restarted".format(RESTART_GRACE_S // 60)
+            try:
+                state = take_turn(owner, path=path, not_yet=not_yet, ticket=ticket["ticket"])
+            except Refused as error:
+                if not str(error).startswith("the ledger lock is busy"):
+                    raise
+                state = {"turn": False, "waiting_for": "the ledger lock (busy)"}
+            except (Unknown, OSError, ValueError) as error:
+                state = {"turn": False, "waiting_for": "a check that could not run this time ({})".format(error)}
+            if state.get("turn"):
+                _say(turn=state)
+                return state
+            if any(game in PLAYED for game in state.get("games", ())):
+                played = clock()
+            if state.get("waiting_for") != last:
+                last = state.get("waiting_for")
+                _say(waiting=state)
+            sleep(poll)
+    except BaseException:
+        try:
+            if not dequeue(owner, path=path, pid=os.getpid())["removed"]:
+                _finish_run(owner, path, wait=False)            # interrupted right after the turn came: nothing was changed yet
+        except (Refused, Unknown, OSError, ValueError) as error:
+            print("WARNING: the queue ticket was not removed ({}); `python tools/shared_claims.py dequeue --owner {}`".format(error, owner),
+                  file=sys.stderr)
+        raise
+
+
+def run_command(command, owner, path=None, **queue) -> int:
+    """A whole test run: wait for the turn (QUEUE: wait_for_turn's arguments), run COMMAND while this process holds it, put the
+    listed files back and release. Returns COMMAND's exit code, or 3 when the turn had to be kept.
+
+    COMMAND stages, starts and cleans up as it likes. It starts the game with the launcher's `--owner OWNER --parent-turn`:
+    the launcher then finds this process as the holder. A COMMAND with a journal of its own names it with
+    mark_restore_pending before its first change and removes it at the end; while it exists the turn is kept.
+    Limit: if this process alone is killed, COMMAND goes on. The slots then stay taken while a game runs, and QUIET_MINUTES
+    after that."""
+    import shutil
+    program = shutil.which(command[0])
+    if program is None:
+        raise Refused("the command {!r} was not found".format(command[0]))
+    wait_for_turn(owner, path=path, **queue)
+    code, interrupted = None, False
+    env = dict(os.environ, **{TURN_OWNER: owner})
+    if path:
+        env["SHARED_CLAIMS_LEDGER"] = os.path.abspath(str(path))      # a launcher under this turn must look into the same file
+    try:
+        # Both streams are passed on by name: a hidden child gets none of its own, and its output would be lost.
+        child = subprocess.Popen([program, *command[1:]], stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=sys.stderr,
+                                 creationflags=CREATE_NO_WINDOW if sys.platform == "win32" else 0, env=env)
+    except OSError as error:
+        print("the command could not be started: {}".format(error), file=sys.stderr)
+        code = 127
+    touched = time.monotonic()
+    while code is None:
+        try:
+            code = child.poll()
+            if code is None:
+                time.sleep(RUN_POLL_S)
+                if time.monotonic() - touched >= 60:
+                    touched = time.monotonic()
+                    touch(owner, path=path)
+        except KeyboardInterrupt:
+            if interrupted:
+                _say(finished={"exit": None, "turn": "kept"}, command_still_runs=child.pid)
+                return 3
+            interrupted = True
+            _say(note="the command still runs and cleans up; the turn is kept until it ends. Interrupt again to leave it alone")
+        except (Refused, OSError, ValueError) as error:
+            print("note: the claim was not refreshed this time ({})".format(error), file=sys.stderr)
+    unfinished, not_restored = _finish_run(owner, path)
+    if unfinished:
+        _say(restoration_unfinished={"owner": owner, "why": unfinished})
+    _say(finished={"exit": code, "turn": "kept" if unfinished else "released", **({"not_restored": not_restored} if not_restored else {})})
+    return code or (3 if unfinished or not_restored else 0)
+
+
+def _finish_run(owner, path, wait=True) -> tuple:
+    """Put OWNER's listed files back and release what its queue turn claimed -> (why the turn is kept, or ""; the files that
+    somebody else changed too, so that they stay as they are and their originals in the journal). WAIT: for a game that still
+    runs and for a launcher that the command started under this turn and left behind."""
+    said, not_restored = None, []
+
+    def again(why):
+        nonlocal said
+        if why != said:
+            said = why
+            _say(waiting={"waiting_for": why})
+        time.sleep(RUN_POLL_S)
+
+    def mine():
+        """The slots whose turn was given to this process: another run may have the same owner name."""
+        ledger = Ledger(Path(path) if path else _queue_ledger(owner))
+        return [slot for slot in SLOTS if ledger.value.get(slot) == owner and _turn_holder(ledger.details(slot)).get("pid") == os.getpid()]
+    while True:
+        try:
+            files = test_files(owner, path) if mine() else None
+            if files and not files["restored"]:
+                running = running_games()
+                if running and wait:
+                    again("{} still runs; the listed files are put back when it has closed".format(", ".join(running)))
+                    continue
+                report = restore(owner, path)
+                not_restored = sorted(report.get("kept") or ())
+                _say(restored=report)
+            for slot in mine():
+                if _queued_turn(Ledger(Path(path) if path else _queue_ledger(owner)).details(slot)):    # not one it held before
+                    release(slot, owner, path=path)
+            return "", not_restored
+        except StillRunning as error:
+            if not wait:
+                return str(error), not_restored
+            again(str(error))
+        except (Refused, Unknown, OSError, ValueError) as error:
+            return str(error), not_restored
 
 
 # --------------------------------------------------------------------------- test files (user ruling 2026-12-08)
@@ -1574,10 +1928,33 @@ def _obligation(details):
     unrestored = _unrestored(details)
     if unrestored:
         return unrestored
-    pending = (details or {}).get("restore_pending")
-    if pending and Path(str(pending)).exists():
-        return "the run's restoration has not finished ({} exists); finish it with `off`".format(pending)
+    pending = _pending(details)
+    return _not_finished(pending) if pending else None
+
+
+def _obligations(details) -> list:
+    """The state files of the clean-ups recorded on this row, finished or not, the newest last."""
+    named = (details or {}).get("restore_pending_all")
+    newest = (details or {}).get("restore_pending")
+    named = [str(one) for one in named] if isinstance(named, list) else []
+    return named + [str(newest)] if newest and str(newest) not in named else named
+
+
+def _pending(details):
+    """The state file of a clean-up that is not finished, or None. Only a file that is surely gone ends it: on a drive that
+    is not there it cannot be seen, and that proves nothing."""
+    for pending in _obligations(details):
+        try:
+            Path(pending).stat()
+        except (OSError, ValueError) as error:
+            if _is_missing(Path(pending), error):
+                continue
+        return pending
     return None
+
+
+def _not_finished(pending) -> str:
+    return "the run's restoration has not finished ({} exists or cannot be checked); finish it with `off`".format(pending)
 
 
 def _owned_context(owner, path=None):
@@ -1718,6 +2095,8 @@ def main(argv=None) -> int:
         p = sub.add_parser(name)
         p.add_argument("slot", choices=SLOTS)
         p.add_argument("--owner", required=True)
+    p.add_argument("--give-up", action="store_true",
+                   help="ONLY on the user's word: free the slot although the clean-up never finished; the state file stays")
     p = sub.add_parser("release-stale")
     p.add_argument("slot", choices=SLOTS)
     p.add_argument("--by", required=True)
@@ -1731,6 +2110,18 @@ def main(argv=None) -> int:
     sub.add_parser("queue", help="list the launch queue (dead tickets are not shown)")
     p = sub.add_parser("dequeue")
     p.add_argument("--owner", required=True)
+    p = sub.add_parser("run", help="a whole test run: wait for the turn, hold it while COMMAND runs, put files back, release")
+    p.add_argument("--owner", required=True)
+    p.add_argument("--reason", required=True, help="shown to the user and to other sessions")
+    p.add_argument("--desktop", choices=("background", "current"), required=True,
+                   help="where the game's windows are; only a background test may take the place of a claim that awaits the user")
+    p.add_argument("--approved-at", help="when the user approved this launch")
+    p.add_argument("--test-file", action="append", default=[], help="a file COMMAND changes; other sessions' edits are kept")
+    p.add_argument("--game-file", action="append", default=[], help="a file the game rewrites; reset to what it was")
+    p.add_argument("--undisturbed", action="store_true", help="it measures frame rates: nothing heavy should run beside it")
+    p.add_argument("--queue-timeout", type=int, default=480, metavar="MIN", help="1 to 480 (default)")
+    p.add_argument("--no-launch-holds", action="store_true", help="the install's launch holds are about another game")
+    p.add_argument("run", nargs=argparse.REMAINDER, metavar="-- COMMAND")
     for name in ("seal", "restore"):
         p = sub.add_parser(name, help="a queued test's declared files: " + (
             "record what the test wrote, just before launch" if name == "seal" else "undo the test's changes after exit"))
@@ -1742,14 +2133,21 @@ def main(argv=None) -> int:
     try:
         if args.command == "status":
             result = status(args.ledger)
-            tickets = queue_status(args.ledger)
+            tickets = waiting_runs(args.ledger)
             if tickets:
                 result = result + [{"launch_queue": tickets}]
             holds = launch_holds(args.ledger)
             if holds:
                 result = result + [{"launch_holds": holds}]
         elif args.command == "queue":
-            result = queue_status(args.ledger)
+            result = waiting_runs(args.ledger)
+        elif args.command == "run":
+            command = args.run[1:] if args.run[:1] == ["--"] else args.run
+            if not command:
+                parser.error("run needs a command after --")
+            return run_command(command, args.owner, path=args.ledger, reason=args.reason, desktop=args.desktop, approved_at=args.approved_at,
+                               timeout_min=args.queue_timeout, files=args.test_file, game_files=args.game_file, undisturbed=args.undisturbed,
+                               honors_holds=not args.no_launch_holds)
         elif args.command == "dequeue":
             result = dequeue(args.owner, args.ledger)
         elif args.command == "seal":
@@ -1763,7 +2161,7 @@ def main(argv=None) -> int:
         elif args.command == "check":
             result = check(args.slot, args.owner, args.ledger)
         elif args.command == "release":
-            result = release(args.slot, args.owner, args.ledger)
+            result = release(args.slot, args.owner, args.ledger, give_up=args.give_up)
         elif args.command == "await-user":
             result = await_user(args.owner, staged=args.staged, note=args.note, path=args.ledger)
         elif args.command == "bind-play":

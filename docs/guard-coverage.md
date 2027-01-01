@@ -148,7 +148,7 @@ game when run (`python runner.py`), a path held in a variable, `python -c` with 
 background start (`sleep 1 & ./sksevr_loader.exe`), the text inside `cmd /c "..."`, a bash heredoc or PowerShell here-string body (none of its text is judged, not even a `$(...)` in it), a process substitution `<(...)`, a program named by a substitution (`& $(Join-Path $g SkyrimVR.exe)`), `explorer.exe ...SkyrimVR.exe` and `rundll32 url.dll,FileProtocolHandler
 steam://...`. A `$(...)` substitution (and a bash backtick pair), also inside double quotes, IS judged as a command of its own; in PowerShell a backtick is an escape. The launchers' own held-turn checks cover their routes, and the instructions name the queue as the only way.
 The refusal names a route that works per runtime: Skyrim VR through `vr-headless.py run ... --queue`, SE/AE through
-`skyrim-launch.py run ... --queue`; a user's own play session is started by the user (`shared_claims.py bind-play`). Fail open with an audit line (`tools/skyguard/queue_launch.py`), like
+`skyrim-launch.py run ... --queue`, or either one with `--parent-turn` under `shared_claims.py run`; a user's own play session is started by the user (`shared_claims.py bind-play`). Fail open with an audit line (`tools/skyguard/queue_launch.py`), like
 the rule below. OpenCode reaches both 2026-12-09 rules through the same portable engine (no OpenCode-specific test
 yet); Antigravity's adapter runs the same engine (`run.py neutral pre-tool`), so it reaches them too, with no
 Antigravity-specific test yet.

@@ -40,8 +40,9 @@ class FakeQueue:
     def refuse_foreign_claims(self, owner):
         self.calls.append("foreign")
 
-    def wait_for_turn(self, owner, desktop, reason, approved_at, timeout_min, files=(), game_files=()):
+    def wait_for_turn(self, owner, desktop, reason, approved_at, timeout_min, files=(), game_files=(), undisturbed=False):
         self.calls.append(("turn", desktop, tuple(files), tuple(game_files)))
+        self.undisturbed = undisturbed
         return {"turn": True}
 
     def claim_live_test(self, owner):
@@ -112,13 +113,49 @@ def test_no_skyrimse_exe_refuses_before_queueing(sl, tmp_path, monkeypatch):
     assert queue.calls == []
 
 
-def test_a_running_game_refuses_before_queueing(sl, tmp_path, monkeypatch):
+def test_a_queued_run_waits_for_a_running_game_and_looks_again_after_its_turn(sl, tmp_path, monkeypatch):
+    """The queue is what waits for the game to close; refusing before it meant that --queue never waited on SE and AE."""
+    queue, order = FakeQueue(), []
+    _, popen = wire(sl, monkeypatch, game(tmp_path, "SkyrimSE.exe", "skse64_loader.exe"), queue, [(77, "s")])
+    for name in ("refuse_running_game", "refuse_without_steam"):
+        monkeypatch.setattr(sl, name, lambda *args, name=name: order.append((name, len(queue.calls))))
+    assert call(sl, queue, popen) == 0
+    assert order == [("refuse_without_steam", 0), ("refuse_running_game", 1), ("refuse_without_steam", 1)]
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["with listed files", "without"])
+@pytest.mark.parametrize("who", ["refuse_running_game", "claim_live_test"])
+def test_a_refusal_after_the_turn_gives_the_turn_back(sl, tmp_path, monkeypatch, capsys, who, listed):
     queue = FakeQueue()
-    root = game(tmp_path, "SkyrimSE.exe", "skse64_loader.exe")
-    _, popen = wire(sl, monkeypatch, root, queue, [], running=True)
-    with pytest.raises(sl.Refused, match="already running"):
+    started, popen = wire(sl, monkeypatch, game(tmp_path, "SkyrimSE.exe", "skse64_loader.exe"), queue, [], listed=listed)
+    still = [True, True, False]
+    monkeypatch.setattr(sl, "game_still_running", lambda: still.pop(0) if still else False)
+
+    def refuse(*args):
+        raise sl.Refused("not now")
+    monkeypatch.setattr(queue if who == "claim_live_test" else sl, who, refuse)
+    with pytest.raises(sl.Refused, match="not now"):
         call(sl, queue, popen)
+    assert queue.calls[1:] == ["restore", "release"] and not started
+    assert (still == []) is listed, "listed files are never put back under a running game"
+
+
+def test_a_refused_run_under_a_parents_turn_leaves_that_turn_alone(sl, tmp_path, monkeypatch):
+    queue = FakeQueue(parent=4711)
+    _, popen = wire(sl, monkeypatch, game(tmp_path, "SkyrimSE.exe", "skse64_loader.exe"), queue, [], running=True)
+    monkeypatch.setattr(sl, "holds_queued_turn", lambda owner: True)
+    with pytest.raises(sl.Refused, match="already running"):
+        call(sl, queue, popen, queued=False, parent_turn=True)
     assert queue.calls == []
+
+
+def test_a_run_that_measures_says_so_to_the_queue(sl, tmp_path, monkeypatch):
+    queue, asked = FakeQueue(), []
+    monkeypatch.setattr(sl, "run", lambda *args, **options: asked.append((args[5], options["undisturbed"])) or 0)
+    assert sl.main(["run", "--owner", "me", "--queue", "--undisturbed"]) == 0
+    assert sl.main(["run", "--owner", "me", "--queue"]) == 0
+    assert asked == [(480, True), (480, False)]
+    assert sl.main(["run", "--owner", "me", "--undisturbed"]) == 2
 
 
 @pytest.mark.parametrize("names,vanilla,want", [
@@ -149,7 +186,7 @@ def test_order_turn_seal_start_exit_restore_release(sl, tmp_path, monkeypatch):
     root = game(tmp_path, "SkyrimSE.exe", "skse64_loader.exe")
     _, popen = wire(sl, monkeypatch, root, queue, [(77, "s")])
     assert call(sl, queue, popen, files=["C:/x/a.ini"], game_files=["C:/x/b.yaml"]) == 0
-    assert queue.calls == ["foreign", ("turn", "current", ("C:/x/a.ini",), ("C:/x/b.yaml",)), "claim", "seal",
+    assert queue.calls == [("turn", "current", ("C:/x/a.ini",), ("C:/x/b.yaml",)), "claim", "seal",
                            ("start", "skse64_loader.exe"), ("exit", 77), "restore", "release", "release-live"]
 
 

@@ -72,13 +72,25 @@ VR, until `shared_claims.py restore --owner NAME` on SE/AE; the run then exits 3
 To reconfirm a delayed launch, add `--hold`: it stops at the turn with exit 10 and prints the exact next command.
 After the user confirms, run the printed command (VR: `run --desktop <same> --owner <same>` plus `--park`/`--emu` if
 used; SE/AE: `run --owner <same>`) within 30 minutes,
-leaving out `--queue`, `--hold`, `--approved-at`, `--reason`, `--queue-timeout`, `--test-file` and `--game-file`: the
+leaving out `--queue`, `--hold`, `--approved-at`, `--reason`, `--queue-timeout`, `--undisturbed`, `--test-file` and `--game-file`: the
 held turn already carries them. If the user declines, run the `if_declined` commands it printed (restore, then
 release). A slot held by another owner is a live claim:
 never clear it; `python tools/shared_claims.py status` shows who holds it, and `release-stale` frees one only when it
 reports `quiet-releasable`. With a machine pin (one ledger for the whole machine), `run` and `launch` refuse without a
 held turn. A user's own play session hands its turn to the game with `shared_claims.py bind-play --owner NAME --pid
 GAME_PID`, which frees as soon as that game closes.
+**Never wait for a launch with a script of your own.** A test that stages files, starts the game and cleans up is one command:
+`python tools/shared_claims.py run --owner NAME --reason TEXT --approved-at WHEN --desktop background|current [--test-file P]...
+[--game-file P]... -- COMMAND`. It takes its visible place at once, holds the turn while COMMAND works, puts the listed files back
+and releases. COMMAND starts the game with `vr-headless.sh run ... --owner NAME --parent-turn` (or `skyrim-launch.py run --owner NAME
+--parent-turn`), never with `--queue`. List every file in that first call. `shared_claims.py queue` says what each run waits for.
+- **An approval ends 8 hours after the run began to wait.** Then ask the user again.
+- **Ask for no amount of free memory.** The queue holds a test back only while memory is nearly gone, and says what holds it: tell
+  the user if that lasts.
+- `--undisturbed` is for a run that measures frame rates. Start nothing heavy while a slot in `status` says so. Beside any other
+  test on a hidden desktop, builds and test suites may run.
+- A slot is not released while a clean-up is unfinished. Finish it with `off`, with `restore`, or with the runner that wrote the
+  named file. `off --give-up`, `restore --give-up` and `release --give-up` are for the user's word only.
 **Hold a slot only while you write shared files or run your own launch and its restoration, then release it at
 once** (user ruling 2026-12-20). The queue and slots serve agent-run launches, usually headless; the user's own
 headset session is not a queued run. Waiting for the user to start or finish playing is unbounded and never a reason

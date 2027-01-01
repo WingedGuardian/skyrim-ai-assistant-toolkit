@@ -1367,12 +1367,53 @@ def cmd_on(force=False, park=False) -> int:
     return 0
 
 
-def cmd_off(skyrimnet_db=None) -> int:
-    """skyrimnet_db: None (restore SkyrimNet's database; held for the user when it may hold their own play), or the
+def closed_by_the_user(problems, st=None) -> int:
+    """`off --give-up`: end a headless session whose restoration can never finish, on the user's word. Nothing more is
+    changed; what stays wrong is named, with where the originals are. Returns 0, as shared_claims.restore --give-up does."""
+    state = state_dir() / "state.json"
+    if st is None:                          # not readable: kept under another name, so that `on` works again
+        aside = state.with_name("state-closed-{}.json".format(time.strftime("%Y%m%d-%H%M%S")))
+        os.replace(str(state), str(aside))
+        print("The record of this session could not be read and is kept as {}.".format(aside))
+        runs = sorted((p for p in (state_dir() / "test-context-runs").glob("*/manifest.json")), key=lambda p: p.stat().st_mtime)
+        if runs:
+            print("The newest test's list of changed files, and their originals, are in {}".format(runs[-1].parent))
+        print("SkyrimNet's database was NOT put back: what the test made there stays in the playthrough. The copies from before each test "
+              "are in {}".format(state_dir() / "skyrimnet-db-store"))
+    else:
+        st["given_up"] = {"at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "problems": problems}
+        save_state(st)
+        clear_state()
+        kept = [str(state_dir() / "test-context-runs" / st[key]["run"]) for key in ("test_context", "emu_context") if st.get(key)]
+        print("The originals stay where they are{}.".format(": " + ", ".join(kept) if kept else ""))
+    print("HEADLESS GIVEN UP on the user's word. These were not put back:")
+    for problem in problems or ["unknown: see above"]:
+        print("  " + problem)
+    print("Before you play: SteamVR may still use the test driver (SteamVR settings, or its steamvr.vrsettings), openvr_api.dll in the game "
+          "folder may be SteamVR's instead of OpenComposite's, and parked OpenComposite plugins may be missing from Data/SKSE/Plugins. "
+          "Put the copies named above back by hand.")
+    return 0
+
+
+def cmd_off(skyrimnet_db=None, give_up=False) -> int:
+    """GIVE_UP, only on the user's word: after an ordinary `off` that cannot finish, close the session all the same and say
+    what was not put back. skyrimnet_db: None (restore SkyrimNet's database; held for the user when it may hold their own play), or the
     user's answer to a hold: "restore" (put the pre-run copy back) or "keep" (keep it as it is)."""
     if skyrimnet_db not in (None, "restore", "keep"):
         raise Refused("--skyrimnet-db takes restore or keep")
-    st = load_state()
+    try:
+        st = load_state()
+    except (OSError, ValueError) as e:
+        if not give_up:
+            raise Refused("the record of this session, {}, cannot be read ({}). Only on the user's word, when it stays so: `off "
+                          "--give-up`".format(state_dir() / "state.json", e))
+        try:
+            running = sorted({x["ProcessName"] for x in read_processes() if x["ProcessName"] in VR_NAMES})
+        except ProcessReadError as error:
+            raise Refused("{}; cannot tell whether a game or SteamVR still runs, so nothing is given up".format(error))
+        if running:
+            raise Refused("{} still run(s), and whose cannot be told without that record; close them first".format(", ".join(running)))
+        return closed_by_the_user(["{} ({})".format(state_dir() / "state.json", e)])
     if not st:
         decision = decide_pending_db(skyrimnet_db)
         if decision is None:
@@ -1413,6 +1454,10 @@ def cmd_off(skyrimnet_db=None) -> int:
         print("ERROR: restore did not verify; the state file and backups are kept:", file=sys.stderr)
         for pr in problems:
             print("  " + pr, file=sys.stderr)
+        if give_up:
+            report_db(db_result)
+            return closed_by_the_user(problems, st)
+        print("  If it can never finish: `off --give-up`, only on the user's word", file=sys.stderr)
         return 3
     clear_state()
     kept = st.get("steamvr_kept") or []
@@ -1751,56 +1796,21 @@ def touch_claim(owner) -> None:
 
 
 def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, sleep=time.sleep, clock=time.monotonic,
-                  files=(), game_files=()):
-    """Queue this process (shared_claims launch queue) and wait until it is first and the install is free; the turn
-    claims both slots for `owner`, bound to this process. Returns the turn record; raises Refused on timeout (the
-    ticket is removed). The queue decides WHEN a launch runs, never WHETHER: consent stays per launch.
-    A busy ledger lock, an unreadable file or a process that cannot be checked during one poll only delays the
-    turn (review 2026-12-08: they used to throw the waiter out of the queue with a traceback); any other refusal
-    from the queue ends the wait as a clean refusal.
+                  files=(), game_files=(), undisturbed=False):
+    """Wait for this process's turn in the shared launch queue (shared_claims.wait_for_turn); the turn claims both slots for
+    `owner`. Returns the turn record; raises Refused, with the ticket removed, when the time is up or the queue refuses.
     FILES: other files the caller's test changes (user ruling 2026-12-08). This launcher's own rollback journal
     covers what it stages; the queue backs FILES up at the turn, `run` seals them just before the game starts and
     restores them (keeping other sessions' edits) after it exits, before the turn is released. GAME_FILES: files the
     game itself rewrites during the run that must go back (SkyrimNet settings, not saves): reset to the original
-    after exit, the live copy kept in the queue's journal."""
+    after exit, the live copy kept in the queue's journal. UNDISTURBED: the run measures frame rates."""
     import shared_claims
     try:
-        ticket = shared_claims.enqueue(owner, reason, os.getpid(), desktop, approved_at=approved_at,
-                                       files=[str(Path(f).resolve()) for f in files],
-                                       game_files=[str(Path(f).resolve()) for f in game_files],
-                                       honors_holds=True)     # this install's declared launch holds are about Skyrim
-        say_private_ledger()
+        return shared_claims.wait_for_turn(owner, reason, desktop, approved_at=approved_at, timeout_min=timeout_min, files=files,
+                                           game_files=game_files, undisturbed=undisturbed, poll=poll, sleep=sleep, clock=clock,
+                                           honors_holds=True)     # this install's declared launch holds are about Skyrim
     except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
-        raise Refused("could not join the launch queue: {}".format(e))
-    print(json.dumps({"queued": ticket}), flush=True)
-    deadline = clock() + timeout_min * 60.0
-    last = None
-    try:
-        while True:
-            try:
-                state = shared_claims.take_turn(owner)
-            except shared_claims.Refused as e:
-                if not str(e).startswith("the ledger lock is busy"):
-                    raise Refused("the launch queue refused: {}".format(e))
-                state = {"turn": False, "waiting_for": "the ledger lock (busy)"}
-            except (shared_claims.Unknown, OSError, ValueError) as e:
-                state = {"turn": False, "waiting_for": "a check that could not run this time ({})".format(e)}
-            if state.get("turn"):
-                print(json.dumps({"turn": state}), flush=True)
-                return state
-            if state.get("waiting_for") != last:
-                last = state.get("waiting_for")
-                print(json.dumps({"waiting": state}), flush=True)
-            if clock() >= deadline:
-                raise Refused("queue wait timed out after {} min ({}); ticket removed".format(timeout_min, last))
-            sleep(poll)
-    except BaseException:
-        try:
-            shared_claims.dequeue(owner, pid=os.getpid())
-        except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
-            print("WARNING: the queue ticket was not removed ({}); `python tools/shared_claims.py dequeue --owner {}`"
-                  .format(e, owner), file=sys.stderr)
-        raise
+        raise Refused("the launch queue refused: {}".format(e))
 
 
 def seal_test_files(owner) -> None:
@@ -2462,8 +2472,8 @@ def cmd_status() -> int:
 
 
 USAGE = ("usage: vr-headless {status | run --desktop background|current [--park] [--emu] [--owner NAME [--parent-turn]] "
-         "[--queue [--hold] [--approved-at T] [--reason R] [--queue-timeout MIN] [--test-file PATH ...] [--game-file PATH ...]] [--without-mo2-mods] | on [--park] | "
-         "launch --desktop background|current [--owner NAME] [--without-mo2-mods] | stop [--force-hung] | off [--skyrimnet-db restore|keep] | emu on|off}")
+         "[--queue [--hold] [--approved-at T] [--reason R] [--queue-timeout MIN] [--undisturbed] [--test-file PATH ...] [--game-file PATH ...]] [--without-mo2-mods] | on [--park] | "
+         "launch --desktop background|current [--owner NAME] [--without-mo2-mods] | stop [--force-hung] | off [--skyrimnet-db restore|keep] [--give-up] | emu on|off}")
 
 
 def main(argv) -> int:
@@ -2489,10 +2499,13 @@ def main(argv) -> int:
             return cmd_status()
         if args[0] == "on" and set(args[1:]) <= {"--force", "--park"} and len(set(args[1:])) == len(args[1:]):
             return cmd_on(force="--force" in args, park="--park" in args)
-        if args == ["off"]:
-            return cmd_off()
-        if len(args) == 3 and args[:2] == ["off", "--skyrimnet-db"] and args[2] in ("restore", "keep"):
-            return cmd_off(args[2])
+        if args[0] == "off":
+            give_up = "--give-up" in args
+            rest = [a for a in args[1:] if a != "--give-up"]
+            if not rest and len(args) <= 2:
+                return cmd_off(give_up=give_up)
+            if len(rest) == 2 and rest[0] == "--skyrimnet-db" and rest[1] in ("restore", "keep"):
+                return cmd_off(rest[1], give_up=give_up)
         if args in (["stop"], ["stop", "--force-hung"]):
             return cmd_stop(force_hung=len(args) == 2)
         if args[0] == "emu" and len(args) == 2:
@@ -2507,8 +2520,8 @@ def main(argv) -> int:
             startup_wait()
         queue = None
         if args[0] == "run" and ("--queue" in args or "--hold" in args):
-            queue = {"hold": "--hold" in args, "approved_at": None, "reason": "headless run", "timeout": 240,
-                     "files": [], "game_files": []}
+            queue = {"hold": "--hold" in args, "approved_at": None, "reason": "headless run", "timeout": 480,
+                     "files": [], "game_files": [], "undisturbed": "--undisturbed" in args}
             if "--queue" not in args:
                 raise Refused("--hold needs --queue")
             for flag, key in (("--test-file", "files"), ("--game-file", "game_files")):
@@ -2518,7 +2531,7 @@ def main(argv) -> int:
                         raise Refused("{} needs a path".format(flag))
                     queue[key].append(args[i + 1])
                     args = args[:i] + args[i + 2:]
-            args = [a for a in args if a not in ("--queue", "--hold")]
+            args = [a for a in args if a not in ("--queue", "--hold", "--undisturbed")]
             for flag, key, cast in (("--approved-at", "approved_at", str), ("--reason", "reason", str),
                                     ("--queue-timeout", "timeout", int)):
                 if flag in args:
@@ -2543,7 +2556,7 @@ def main(argv) -> int:
                     return 0
                 if queue:
                     wait_for_turn(CLAIM_OWNER, desktop, queue["reason"], queue["approved_at"], queue["timeout"],
-                                  files=queue["files"], game_files=queue["game_files"])
+                                  files=queue["files"], game_files=queue["game_files"], undisturbed=queue["undisturbed"])
                     if queue["hold"]:
                         again = " ".join(["run", "--desktop", desktop] + list(flags) + ["--owner", CLAIM_OWNER]) + without
                         if "--emu" in flags and desktop == "background" and not (load_state() or {}).get("emu"):

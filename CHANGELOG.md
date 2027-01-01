@@ -7,6 +7,16 @@
   mod under test was never loaded. `--without-mo2-mods` runs a test that does not need them.
 - **A test on SE/AE no longer starts the plain game when SKSE is missing.** Without `skse64_loader.exe`, `skyrim-launch` started
   `SkyrimSE.exe` and said nothing, so no SKSE plugin was loaded. Now it stops; `--vanilla` starts the game without SKSE.
+- **A whole test run is one command, and everybody sees what it waits for.** `shared_claims.py run ... -- COMMAND` takes its place
+  in the launch queue, holds the turn while the command works, puts the listed files back and frees the game. `status` and `queue`
+  say what each run waits for and until when.
+- **An approval for a test ends after eight hours of waiting.** Then the agent has to ask you again. Your own play session never
+  expires.
+- **A test does not start while the PC's memory is nearly gone,** and says what holds it. Your own session goes first then.
+- **The game is not freed for the next test while a clean-up is unfinished.** `off --give-up` and `release --give-up` are the way
+  out when it can never finish.
+- **SE/AE: `skyrim-launch --queue` waits while a game runs.** It refused at once, although the queue is there for that. A test
+  that may not start after its turn came gives the turn back.
 
 ## v4.7.0 — 2026-12-30
 

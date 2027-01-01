@@ -46,6 +46,14 @@ GAME_ROOT = (REPO / "tests" / "guard_corpus" / "game-root.txt").read_text(encodi
 GAME_PARENT = GAME_ROOT.rsplit("/", 1)[0]
 
 
+@pytest.fixture(autouse=True)
+def memory_enough_for_a_turn(monkeypatch):
+    """A queued test gets no turn while the PC's memory is nearly gone. How busy this PC is must not decide a test here."""
+    claims = sys.modules.get("shared_claims")
+    if claims is not None and hasattr(claims, "free_memory"):
+        monkeypatch.setattr(claims, "free_memory", lambda: (16.0, 32.0))
+
+
 def short_name(component: str) -> str:
     """The first 8.3 short name Windows would give a long folder name (`Synthetic Games` -> `SYNTHE~1`)."""
     return "".join(c for c in component if c.isalnum())[:6].upper() + "~1"
