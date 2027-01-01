@@ -16,7 +16,7 @@ import housekeep as h  # noqa: E402
 import housekeep_daily as hd  # noqa: E402
 
 reads = h.housekeep_reads
-windows_only = pytest.mark.skipif(os.name != "nt", reason="planning tells searches apart on Windows only")
+windows_only = pytest.mark.skipif(os.name != "nt", reason="asks the real Windows")
 NAMES = "abcdefgh"
 
 
@@ -157,6 +157,7 @@ def work(tmp_path, monkeypatch):
     nas = tmp_path / "nas"
     nas.mkdir()
     (nas / ".housekeep-archive").write_text("")
+    monkeypatch.setattr(h, "FOLDER_FACTS", True)            # so that every system tests it
     cfg = dict(h.DEFAULTS, root=tmp_path / "game", live_roots=[], agent_output=["out"], archive_root=str(nas), archive_named=True,
                approved_sha256="", limit_gib=0)
     now, old = time.time(), time.time() - 40 * 86400
@@ -191,12 +192,14 @@ def archived(cfg):
     return {Path(a["path"]).name: a for a in doc["actions"] if a["class"] == "archive"}
 
 
-@windows_only
+def test_folder_facts_are_used_on_windows_only():
+    assert h.FOLDER_FACTS is (os.name == "nt")
+
+
 def test_folders_that_only_a_search_read_are_archived(work):
     assert sorted(archived(work[0])) == list(NAMES)
 
 
-@windows_only
 @pytest.mark.parametrize("hours", [3, 7], ids=["after the search", "before the search"])
 def test_a_folder_that_was_also_read_by_itself_stays(work, hours):
     path = work[0]["root"] / "out/c/tool.py"
@@ -204,20 +207,17 @@ def test_a_folder_that_was_also_read_by_itself_stays(work, hours):
     assert sorted(archived(work[0])) == list(NAMES.replace("c", ""))
 
 
-@windows_only
 def test_a_folder_a_build_elsewhere_names_stays_while_reads_are_recent(work, tmp_path):
     looked(work[0], [build(tmp_path, "project/build", work[0]["root"] / "out/c/lib.lib")])
     assert sorted(archived(work[0])) == list(NAMES.replace("c", ""))
 
 
-@windows_only
 @pytest.mark.parametrize("who", ["schtasks", "powershell"])
 def test_a_folder_a_scheduled_task_or_a_program_names_stays(work, who):
     work[1][who] = "python " + str(work[0]["root"] / "out/c/tool.py")
     assert sorted(archived(work[0])) == list(NAMES.replace("c", ""))
 
 
-@windows_only
 def test_a_folder_with_a_build_of_its_own_is_not_kept_by_housekeeps_own_look_into_it(work):
     inside = build(work[0]["root"], "out/c/build", "somewhere")
     old = time.time() - 40 * 86400
@@ -227,7 +227,6 @@ def test_a_folder_with_a_build_of_its_own_is_not_kept_by_housekeeps_own_look_int
     assert sorted(archived(work[0])) == list(NAMES)
 
 
-@windows_only
 @pytest.mark.parametrize("age, goes", [(0, False), (3, True)], ids=["read lately", "not read for long"])
 def test_what_a_build_elsewhere_names_goes_once_nobody_has_read_it_for_long(work, tmp_path, age, goes):
     looked(work[0], [build(tmp_path, "project/build", work[0]["root"] / "out/c/lib.lib")])
@@ -237,7 +236,6 @@ def test_what_a_build_elsewhere_names_goes_once_nobody_has_read_it_for_long(work
     assert ("c" in archived(work[0])) is goes
 
 
-@windows_only
 @pytest.mark.parametrize("look", [dict(days_ago=4), dict(roots=[])], ids=["old", "of other folders"])
 def test_an_old_search_for_builds_or_one_of_other_folders_does_not_count(work, look):
     looked(work[0], [], **look)
@@ -245,7 +243,6 @@ def test_an_old_search_for_builds_or_one_of_other_folders_does_not_count(work, l
     assert "every recent read keeps its folder" in hd.f(work[0], "LOG").read_text(encoding="utf-8"), "and the log says why"
 
 
-@windows_only
 def test_a_read_between_the_first_look_and_the_plan_keeps_the_folder(work, monkeypatch):
     real, path = h.archive_facts, work[0]["root"] / "out/c/tool.py"
 
@@ -257,7 +254,6 @@ def test_a_read_between_the_first_look_and_the_plan_keeps_the_folder(work, monke
     assert sorted(archived(work[0])) == list(NAMES.replace("c", ""))
 
 
-@windows_only
 @pytest.mark.parametrize("missing", ["look", "answer"])
 def test_without_a_finished_search_for_builds_or_an_answer_from_windows_every_read_counts(work, monkeypatch, missing):
     if missing == "look":
@@ -269,13 +265,11 @@ def test_without_a_finished_search_for_builds_or_an_answer_from_windows_every_re
     assert archived(work[0]) == {}
 
 
-@windows_only
 def test_a_veto_longer_than_reads_are_remembered_counts_every_read(work):
     work[0]["read_veto_hours"] = 100
     assert archived(work[0]) == {}
 
 
-@windows_only
 @pytest.mark.parametrize("change, answer", [("nothing", ""), ("read again", "something read here"), ("a task", "a scheduled task names it")])
 def test_archiving_lets_only_the_search_pass_that_the_plan_knew(work, change, answer):
     cfg, said = work
@@ -289,7 +283,6 @@ def test_archiving_lets_only_the_search_pass_that_the_plan_knew(work, change, an
     assert answer in why if answer else why == ""
 
 
-@windows_only
 @pytest.mark.parametrize("value", [9e99, "yes", None, -1])
 def test_a_plan_with_an_impossible_last_read_is_refused(work, value):
     cfg, _ = work
@@ -297,7 +290,6 @@ def test_a_plan_with_an_impossible_last_read_is_refused(work, value):
     assert "makes no sense" in h.check(action, cfg, h.Guard(cfg), time.time())
 
 
-@windows_only
 @pytest.mark.parametrize("name, stays", [("OpenRouter.yaml", True), (".env", True), (".env.local", True), (".nexus_api_key", True),
                                          ("server.pem", True), ("environment.yaml", False), ("keyboard.txt", False)])
 def test_a_folder_with_a_file_of_keys_is_not_archived(work, name, stays):
@@ -322,7 +314,6 @@ def test_the_archive_helper_can_be_loaded_from_several_threads_at_once(monkeypat
         assert all(pool.map(ask, range(8)))
 
 
-@windows_only
 def test_rules_that_delete_single_files_still_count_a_search_as_use(work):
     cfg, _ = work
     cfg.update(archive_enabled=False, min_bytes=1000)

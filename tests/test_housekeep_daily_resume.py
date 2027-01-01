@@ -650,8 +650,7 @@ def test_a_game_probe_cut_short_by_the_budget_counts_as_a_cut_off(daily, monkeyp
 @pytest.fixture
 def folders(tmp_path, monkeypatch):
     """Four finished work folders, a place to archive them, and a count of how often each one is walked while planning."""
-    if os.name != "nt":
-        pytest.skip("planning reads folder facts from directory entries on Windows only")
+    monkeypatch.setattr(h, "FOLDER_FACTS", True)            # so that every system tests it
     nas = tmp_path / "nas"
     nas.mkdir()
     (nas / ".housekeep-archive").write_text("")

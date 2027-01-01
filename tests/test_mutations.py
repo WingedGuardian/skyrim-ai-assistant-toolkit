@@ -2563,6 +2563,8 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
            "tests/test_housekeep_builds_daily.py::test_below_the_goal_the_newest_builds_stay_as_long_as_the_next_one_has_room[50-16-0-True]"),
           ("newest-go-against-the-users-goal", "tools/housekeep_daily.py", "return free < min(aim, max(need,", "return free < max(0, max(need,",
            "tests/test_housekeep_builds_daily.py::test_below_the_goal_the_newest_builds_stay_as_long_as_the_next_one_has_room[50-90-30-True]"),
+          ("folder-facts-switched-off", "tools/housekeep.py", "hinted = FOLDER_FACTS and", "hinted = False and",
+           "tests/test_housekeep_reads.py::test_folders_that_only_a_search_read_are_archived"),
           ("newest-used-again-go-after-six-hours", "tools/housekeep_builds.py", 'live, mine["newest"], mine.get("spare"))', 'live, mine["newest"])',
            "tests/test_housekeep_builds.py::NewestBuilds::test_one_used_again_right_before_it_would_go_for_lack_of_room_stays"),
           ("workshop-of-the-newest-goes-sooner", "tools/housekeep_builds.py", 'if "hours" in cfg and not newest else', 'if "hours" in cfg else',

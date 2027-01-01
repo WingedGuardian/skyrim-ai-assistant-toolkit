@@ -103,6 +103,7 @@ CLASSES = ("derived", "recreatable", "build", "link", "gzip", "launch", "snapsho
 # console), so each PowerShell recycle call opened its own visible window -- one per archived folder, hundreds of
 # them flashing on the user's desktop.
 NO_WINDOW = {"creationflags": 0x08000000} if os.name == "nt" else {}      # CREATE_NO_WINDOW
+FOLDER_FACTS = os.name == "nt"      # one walk of a folder answers all planning questions about it; qualified on Windows only
 RECYCLE_BATCH = 500                                                        # paths per recycle call
 DEFAULTS = {
     "obsolete_items": {},            # exact bytes + explicit reason/evidence; never age alone
@@ -363,7 +364,7 @@ def activity(folder: Path) -> tuple:
 
 def newest_activity(folder: Path) -> float:
     """Newest write or read of any file (activity), or newest directory write (newest_mtime; uncertain = active)."""
-    if os.name == "nt" and daily_planning.get() is not None:
+    if FOLDER_FACTS and daily_planning.get() is not None:
         return _daily_task_activity(folder)
     return max(*activity(folder), newest_mtime(folder))
 
@@ -964,7 +965,7 @@ def archive_selection(cfg, guard, tasks, now, held=None, inventory=None) -> tupl
         if from_root:
             rows[row] = rows.get(row, 0) + n
 
-    hinted = os.name == "nt" and daily_planning.get() is not None
+    hinted = FOLDER_FACTS and daily_planning.get() is not None
     recent = now - cfg["read_veto_hours"] * 3600
     users, searched = None, set()
     if hinted and cfg["read_veto_hours"] * 3600 <= housekeep_reads.KEPT_S:      # else a read could be older than is remembered
@@ -1617,7 +1618,7 @@ def plan(cfg, guard: Guard | None = None, now: float | None = None, only=None) -
     for task, state in tasks:
         planning_rest()
         named = named_in_live_state(task, tokens)
-        if state == "active" and not cfg["staging_roots"] and os.name == "nt" and daily_planning.get() is not None:
+        if state == "active" and not cfg["staging_roots"] and FOLDER_FACTS and daily_planning.get() is not None:
             # Nothing in it is a candidate, and the walk that found it active also added up its size.
             count("kept: task folder active (written within active_hours)", _daily_task_facts(task)["bytes"])
             continue

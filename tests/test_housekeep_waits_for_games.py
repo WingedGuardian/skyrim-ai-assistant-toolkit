@@ -262,12 +262,12 @@ def test_a_protection_that_cannot_be_read_is_never_put_down_to_a_game(daily, mon
         hd.run(cfg)
 
 
-@pytest.mark.skipif(os.name != "nt", reason="the folder facts are read this way on Windows")
 def test_a_work_folder_is_looked_at_again_when_a_game_cuts_the_look_off(daily, monkeypatch):
     cfg, clock = daily
     folder = cfg["root"] / "out/task"
     folder.mkdir(parents=True)
     (folder / "a.txt").write_text("a")
+    monkeypatch.setattr(h, "FOLDER_FACTS", True)            # so that every system tests it
     scans, real = [], os.scandir
 
     def scandir(path):
