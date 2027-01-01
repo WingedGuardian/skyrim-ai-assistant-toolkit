@@ -168,6 +168,21 @@ def _older_than_a_master(saves):
     write_cosave(saves / "Save.skse", plgn(ACTIVE), days=-1)
 
 
+def _flat_save_older_than_a_master(saves):
+    write_cosave(saves / "Flat.skse", plgn(ACTIVE), runtime=SE, days=-1)
+
+
+def _flat_save_newer_than_the_masters_and_a_vr_save_older(saves):
+    write_cosave(saves / "Flat.skse", plgn(ACTIVE), runtime=SE, days=1)
+    _older_than_a_master(saves)
+
+
+def _a_vr_save_behind_more_flat_saves_than_are_opened(saves):
+    write_cosave(saves / "Vr.skse", plgn(ACTIVE), days=1)
+    for i in range(cosave_order.MOST_TRIED):
+        write_cosave(saves / f"Flat{i}.skse", plgn(ACTIVE), runtime=SE, days=2)
+
+
 def _missing_a_dlc(saves):
     write_cosave(saves / "Save.skse", plgn([n for n in ACTIVE if n != "Dragonborn.esm"]))
 
@@ -189,7 +204,13 @@ def _unreadable(saves):
 
 
 UNUSABLE = [(lambda _saves: None, "no Skyrim VR co-save"), (_se_runtime, "no Skyrim VR co-save"),
-            (_older_than_a_master, "older than"), (_missing_a_dlc, "first load slots"),
+            (_older_than_a_master, "no Skyrim VR co-save newer than the official master files"),
+            (_flat_save_older_than_a_master, "no Skyrim VR co-save newer than the official master files"),
+            (_flat_save_newer_than_the_masters_and_a_vr_save_older,
+             "no Skyrim VR co-save newer than the official master files"),
+            (_a_vr_save_behind_more_flat_saves_than_are_opened,
+             "none of the newest 50 co-saves was made by Skyrim VR"),
+            (_missing_a_dlc, "first load slots"),
             (_dlc_after_another_plugin, "first load slots"), (_vr_master_before_a_dlc, "first load slots"),
             (_a_dlc_listed_twice, "first load slots"), (_unreadable, "cannot be read")]
 
@@ -244,6 +265,37 @@ def test_an_older_cosave_with_the_active_plugins_does_not_open_writes(vr, saves,
     write_cosave(saves / "Later.skse", plgn(ACTIVE[:-1]), days=2)
     with pytest.raises(Refusal, match=r"Later\.skse"):
         reach_writer(vr, monkeypatch)
+
+
+def _cut_short(path):
+    write_cosave(path, plgn(ACTIVE))
+    path.write_bytes(path.read_bytes()[:-3])
+    stamp = MASTERS_DATE + 2 * DAY
+    os.utime(path, (stamp, stamp))
+
+
+def _without_a_dlc(path):
+    write_cosave(path, plgn([n for n in ACTIVE if n != "Dragonborn.esm"]), days=2)
+
+
+def _with_a_dlc_before_update(path):
+    write_cosave(path, plgn(["Skyrim.esm", "HearthFires.esm", "Update.esm"] + ACTIVE[3:]), days=2)
+
+
+@pytest.mark.parametrize("newer", [_cut_short, _without_a_dlc, _with_a_dlc_before_update])
+def test_a_write_is_refused_when_the_newest_vr_cosave_does_not_confirm_the_order(vr, saves, monkeypatch, newer):
+    write_cosave(saves / "Old.skse", plgn(ACTIVE), days=1)
+    newer(saves / "New.skse")
+    with pytest.raises(Refusal, match=r"New\.skse.*save once, or set SKYRIM_RUNTIME_ORDER"):
+        reach_writer(vr, monkeypatch)
+    snap = order.capture(vr)
+    assert (snap.names, snap.dlc_order["save"]) == (ACTIVE, "Old.skse")          # reads still use the older one
+
+
+def test_a_newer_save_of_flat_skyrim_does_not_hold_up_a_write(vr, saves, monkeypatch):
+    write_cosave(saves / "Vr.skse", plgn(ACTIVE), days=1)
+    write_cosave(saves / "Flat.skse", plgn(OFFICIAL[:5]), runtime=SE, days=2)
+    assert reach_writer(vr, monkeypatch)
 
 
 def test_a_write_is_refused_on_the_cosave_of_plain_sksevr(vr, saves, monkeypatch):

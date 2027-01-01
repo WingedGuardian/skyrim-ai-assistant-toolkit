@@ -5960,7 +5960,7 @@ _CSO, _CST = "tools/housecarl_integration/cosave_order.py", "tests/test_cosave_o
 _CSU = _CST + "test_without_a_usable_cosave_the_dlc_order_stays_unknown_and_the_reason_is_given"
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
     (_CSO, "        if stamp < not_before:", "        if False:",
-     _CSU + "[_older_than_a_master-older than]", "cosave-order-older-than-a-master"),
+     _CSU + "[_older_than_a_master-no Skyrim VR co-save newer than the official master files]", "cosave-order-older-than-a-master"),
     (_CSO, "        if saved.runtime != VR_RUNTIME:", "        if False:",
      _CSU + "[_se_runtime-no Skyrim VR co-save]", "cosave-order-flat-skyrim-save"),
     (_CSO, "        if set(first) != set(wanted) or any(", "        if any(",
@@ -5982,6 +5982,9 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
      "        if False:",
      _CST + "test_a_write_is_refused_when_the_cosave_has_other_plugins_than_the_active_ones",
      "cosave-order-other-plugins-open-writes"),
+    (_CSO, "        if why:", "        if False:",
+     _CST + "test_a_write_is_refused_when_the_newest_vr_cosave_does_not_confirm_the_order",
+     "cosave-order-older-save-opens-writes"),
     (_CSO, '        if any(line.strip().replace(" ", "").casefold() == "localsaves=true"', "        if any(False",
      _CST + "test_an_mo2_profile_with_its_own_saves_ignores_the_documents_saves", "cosave-order-mo2-profile-saves"),
     (_CSO, '    flat = set(paths.GAME_FOLDERS) - {"Skyrim VR"}', "    flat = set()",

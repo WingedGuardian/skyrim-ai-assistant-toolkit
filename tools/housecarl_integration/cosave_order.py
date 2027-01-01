@@ -119,8 +119,9 @@ def find_order(fixed, dlc, active, not_before, **where):
 
     masters: `fixed` in engine order, or unchanged when no co-save shows that order.
     observation: which co-save showed it, or None.
-    problem: "" when the order may also be written from; otherwise why not, and what the user can do. Only a save made
-    with exactly the `active` plugins supports a write: what makes the engine change the order is not known.
+    problem: "" when the order may also be written from; otherwise why not, and what the user can do. Only the newest
+    Skyrim VR save, made with exactly the `active` plugins, supports a write: what makes the engine change the order is
+    not known. A newer co-save that is damaged or lists the masters differently is skipped for reading only.
     A co-save dated before `not_before` (ns; the newest official master file) is no evidence for today's files."""
     try:
         cosaves = _newest_first(save_folders(**where))
@@ -129,11 +130,11 @@ def find_order(fixed, dlc, active, not_before, **where):
                              + SAVE_OR_SET_ORDER)
     wanted = [n.casefold() for n in fixed]
     movable = {n.casefold() for n in dlc}
-    why = ""
+    why = ""                                    # what is wrong with the newest co-save that had to be skipped
     for stamp, path in cosaves[:MOST_TRIED]:
         name = os.path.basename(path)
         if stamp < not_before:
-            why = why or "every Skyrim VR co-save is older than the official master files in Data"
+            why = why or "no Skyrim VR co-save newer than the official master files in Data was found"
             break
         try:
             saved = saved_plugins(path)
@@ -155,9 +156,13 @@ def find_order(fixed, dlc, active, not_before, **where):
         if saved.chunk != "PLGN":
             return masters, observation, (name + " was saved without Skyrim VR ESL Support, and the plugin list in "
                                           "such a save is used for reading only. " + SET_ORDER)
+        if why:
+            return masters, observation, why + " and is newer than " + name + ". " + SAVE_OR_SET_ORDER
         if {n.casefold() for _i, _light, n in saved.plugins} != {n.casefold() for n in active}:
             return masters, observation, (name + " was saved with other plugins than the ones active now. "
                                           + SAVE_OR_SET_ORDER)
         return masters, observation, ""
+    if not why and len(cosaves) > MOST_TRIED:
+        why = f"none of the newest {MOST_TRIED} co-saves was made by Skyrim VR"
     return fixed, None, ((why or "no Skyrim VR co-save (.skse) was found in the save folders") + ". "
                          + SAVE_OR_SET_ORDER)

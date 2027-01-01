@@ -73,6 +73,7 @@ are only read. `context.dlc_order` and skyrim-winner name the co-save used and i
 | Exactly the plugins that are active now | Use its DLC order | Allowed |
 | Other plugins than the active ones | Use its DLC order | Refused: load the game with the current plugins and save once |
 | A list saved without Skyrim VR ESL Support | Use its DLC order | Refused: set SKYRIM_RUNTIME_ORDER |
+| Any DLC order, but a newer Skyrim VR co-save is damaged or does not list the official masters as above | Use the DLC order of the usable one | Refused: load the game and save once, or set SKYRIM_RUNTIME_ORDER |
 | No usable co-save | House Carl answers and names the DLC masters whose order is unknown; skyrim-winner refuses an answer that depends on it | Refused: load the game and save once, or set SKYRIM_RUNTIME_ORDER |
 
 Writes are stricter because a patch made with the wrong order could copy the wrong DLC's record, and what makes the
