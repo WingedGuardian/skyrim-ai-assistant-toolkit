@@ -291,16 +291,6 @@ def _pinned_above(build) -> bool:
     return any((folder / PIN).exists() for folder in (build, *build.parents))
 
 
-def _marked_within(folder, tops) -> bool:
-    """FOLDER or one above it, up to the folder of TOPS it is in, has a mark."""
-    for here in (Path(folder), *Path(folder).parents):
-        if (here / PIN).exists():
-            return True
-        if any(_key(here) == _key(top) for top in tops):
-            return False
-    return False
-
-
 def _built_with(path, build) -> bool:
     """PATH is in vcpkg's workshop and nothing a debugger shows: not a .pdb, nor a library's sources (blds/<port>/src)."""
     shop = next((shop for shop in build["workshop"] if _inside(path, shop)), None)
@@ -446,24 +436,19 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
         if why:
             done["left"].append((row["path"], why))
             continue
-        expected, looked = {f[0] for f in mine["files"]}, None
+        expected = {f[0] for f in mine["files"]}
         allowed, deleted = {f[0]: f for f in build["files"] if f[0] in expected}, []
-
-        def pinned():
-            return "pinned ({})".format(PIN) if any(_pinned_above(folder) for folder in build["folders"]) else ""
         try:
             for number, (path, size, written) in enumerate(row["files"]):
                 if number % CHECK_EVERY == 0:               # the first time after the study, which can take a while
                     ended = stop()
-                    reason = ended or pinned() or _room_again(mine, settings)
+                    reason = ended or _room_again(mine, settings)
                     if reason:
                         done["left"].append((row["path"], reason))
                         break
-                if os.path.dirname(path) != looked:         # a mark inside the build, set since it was studied
-                    looked = os.path.dirname(path)
-                    if _marked_within(looked, build["folders"]):
-                        done["left"].append((row["path"], "pinned ({})".format(PIN)))
-                        break
+                if _pinned_above(Path(path).parent):        # a mark in or above it, set since the build was studied
+                    done["left"].append((row["path"], "pinned ({})".format(PIN)))
+                    break
                 if allowed.get(path) != [path, size, written]:
                     done["left"].append((path, housekeep_delete.NOT_PLANNED))
                     continue

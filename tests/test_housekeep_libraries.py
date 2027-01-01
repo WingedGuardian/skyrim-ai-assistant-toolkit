@@ -212,6 +212,23 @@ def test_a_mark_set_while_the_store_is_read_keeps_what_is_left(libraries, monkey
     assert content(next(iter(folder.parent.iterdir()))) == before
 
 
+@pytest.mark.parametrize("where", [".", ARCH, ARCH + "/lib", ".."])
+def test_a_mark_set_right_after_a_file_went_saves_the_next_one_beside_it(libraries, monkeypatch, where):
+    """With the intervals housekeep really has."""
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store), records)
+    aside, real, gone = next(iter(folder.parent.iterdir())), hl.housekeep_delete.delete, []
+
+    def delete(path, *args, **kwargs):
+        real(path, *args, **kwargs)
+        gone.append(path)
+        if path.endswith("fmt.lib"):
+            (aside / where / ".housekeep-keep").write_text("")
+    monkeypatch.setattr(hl.housekeep_delete, "delete", delete)
+    hl.remove(record)
+    assert gone[-1].endswith("fmt.lib") and (aside / ARCH / "lib/z.lib").exists()
+
+
 def test_a_mark_set_during_the_deletion_ends_it(libraries):
     folder, store, records = libraries
     record = hl.set_aside(hl.prove(folder, store), records)
@@ -249,6 +266,26 @@ def test_a_foreign_file_in_the_way_of_a_restore_stays(libraries, monkeypatch):
         return real(part, name, data, written)
     monkeypatch.setattr(hl, "_put", put)
     with pytest.raises(OSError):
+        hl.restore(record)
+    assert mine[0].read_text() == "mine" and not folder.exists()
+
+
+def test_a_file_that_took_the_place_of_a_restored_one_stays_when_the_restore_fails(libraries, monkeypatch):
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store), records)
+    hl.remove(record)
+    real, mine = hl._put, []
+
+    def put(part, name, data, written):
+        if mine:
+            raise OSError("no space left")
+        path = real(part, name, data, written)
+        mine.append(part / name)
+        mine[0].unlink()
+        mine[0].write_text("mine")
+        return path
+    monkeypatch.setattr(hl, "_put", put)
+    with pytest.raises(OSError, match="no space"):
         hl.restore(record)
     assert mine[0].read_text() == "mine" and not folder.exists()
 

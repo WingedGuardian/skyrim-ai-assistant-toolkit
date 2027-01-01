@@ -47,6 +47,10 @@ class Stays(Exception):
     """Why the folder stays as it is."""
 
 
+class NotOurs(Stays):
+    """It is none of housekeep's business, or no longer: nothing at all is done there."""
+
+
 def open_to_read(path):
     """Housekeep puts one here that leaves no trace: its own look must not make a folder seem in use."""
     return open(path, "rb")
@@ -271,14 +275,14 @@ def _still_ours(record, aside, files, folders, protected, roots) -> None:
     somebody may have made something of it since a run was cut off."""
     info = os.lstat(aside)
     if [info.st_dev, info.st_ino] != record["is"]:
-        raise Stays("another folder has its name")
+        raise NotOurs("another folder has its name")
     if os.path.lexists(record["folder"]):
         raise Stays("there is a new {} beside it".format(Path(record["folder"]).name))
     here = os.path.normcase(os.path.realpath(aside))
     if here != os.path.normcase(str(aside)):
-        raise Stays("it is reached through a link")
+        raise NotOurs("it is reached through a link")
     if roots is not None and not any(here.startswith(os.path.normcase(os.path.realpath(root)) + os.sep) for root in roots):
-        raise Stays("housekeep no longer works there")
+        raise NotOurs("housekeep no longer works there; it is {} under another name".format(Path(record["folder"]).name))
     more = sorted((set(files) - set(_planned(record))) | (set(folders) - set(record["folders"])))
     if more:
         raise Stays("{} was put there meanwhile".format(more[0]))
@@ -309,16 +313,13 @@ def remove(path, stop=lambda: "", every=200, protected=lambda path: "", roots=No
         with _held_open(record["zips"]) as bundles:
             _all_there(bundles, record, check)              # minutes, for 3 GiB: so the rest is asked again after it
             _still_ours(record, aside, *_walk(aside, check), protected, roots)
-            looked = None
             for number, (name, (file, _)) in enumerate(sorted(files.items())):
                 done["stopped"] = stop() if number % every == 0 else ""
                 if done["stopped"]:
                     done["ended"] = True                    # a reason for the whole run, not one of this folder
                     break
-                if number % every == 0 or os.path.dirname(file) != looked:
-                    looked = os.path.dirname(file)
-                    if _pinned(looked):
-                        raise Stays("pinned ({})".format(PIN))
+                if _pinned(os.path.dirname(file)):
+                    raise Stays("pinned ({})".format(PIN))
                 size, written = planned[name]
                 try:
                     housekeep_delete.delete(file, size, written, digest=lists.get(name) or record["files"][name][2])
@@ -327,6 +328,8 @@ def remove(path, stop=lambda: "", every=200, protected=lambda path: "", roots=No
                     continue
                 done["files"] += 1
                 done["bytes"] += size
+    except NotOurs as error:
+        return dict(done, stopped=str(error), left=[(str(aside), str(error))])
     except Stays as error:
         done["stopped"] = str(error)
     except BAD_ZIP as error:
@@ -388,18 +391,22 @@ def restore(path, to=None) -> Path:
                 data = bundles[abi].read(member)
                 if hashlib.sha256(data).hexdigest() != digest:
                     raise OSError("{} is not the same any more in {}".format(member, record["zips"][abi]))
-                made.append(_put(part, name, data, written))
+                made.append((_put(part, name, data, written), size, written, digest))
         finally:
             for bundle in bundles.values():
                 bundle.close()
         for name, (size, written, data) in record["lists"].items():
-            made.append(_put(part, name, base64.b64decode(data), written))
+            data = base64.b64decode(data)
+            made.append((_put(part, name, data, written), size, written, hashlib.sha256(data).hexdigest()))
         for name in record["folders"]:
             (part / name).mkdir(parents=True, exist_ok=True)
         os.rename(part, goal)
     except BaseException as error:
-        for file in made:                                   # only what this call wrote: somebody else's file keeps its folder
-            file.unlink(missing_ok=True)
+        for file, size, written, digest in made:            # only what this call wrote: somebody else's file keeps its folder
+            try:
+                housekeep_delete.delete(file, size, written, digest=digest)
+            except OSError:
+                pass
         for here, _, _ in os.walk(part, topdown=False):
             try:
                 os.rmdir(here)

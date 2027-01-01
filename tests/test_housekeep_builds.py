@@ -634,8 +634,9 @@ class Libraries(Base):
         record = hb.housekeep_libraries.set_aside(proof, records)
         done = self.clear(store, dict(self.plan(), libraries=[]), roots=[str(self.live)])
         self.assertIn("no longer works", done["left"][0][1])
-        self.assertEqual(hb.housekeep_libraries.unfinished(records), [], "it has its name back: nothing had been deleted")
-        self.assertTrue((self.old / "vcpkg_installed/x64/lib/z.lib").exists() and not record.exists())
+        self.assertEqual(hb.housekeep_libraries.unfinished(records), [record], "nothing is done there, not even renamed")
+        self.assertFalse((self.old / "vcpkg_installed").exists())
+        self.assertEqual(len(list(self.old.glob("vcpkg_installed*/x64/lib/z.lib"))), 1)
 
     def test_where_an_open_file_can_be_replaced_they_are_only_listed(self):
         store = self.store()
@@ -735,6 +736,24 @@ class Deleting(Base):
         with mock.patch.object(hb, "CHECK_EVERY", 2):
             done = hb.apply(self.doc, self.cfg, now=NOW, stop=stop)
         self.assertEqual((done["files"], done["left"]), (2, [(str(self.old), "pinned (.housekeep-keep)")]))
+
+    def test_a_mark_set_right_after_a_file_went_saves_the_next_one_beside_it(self):
+        """With the intervals housekeep really has."""
+        for where in ("CMakeFiles/core.dir", "CMakeFiles", ".", ".."):
+            with self.subTest(where=where):
+                name = "old " + str(len(where))
+                build = self.tree(name, 12, files={"CMakeFiles/core.dir/%d.obj" % n: "o" for n in range(4)})
+                real, gone = hb.housekeep_delete.delete, []
+
+                def delete(path, *args):
+                    if str(build / "CMakeFiles") in path and not gone:
+                        gone.append(path)
+                        (build / where / PIN).write_text("")
+                    real(path, *args)
+                with mock.patch.object(hb.housekeep_delete, "delete", delete):
+                    hb.apply(self.plan(), self.cfg, now=NOW)
+                self.assertEqual(len(list((build / "CMakeFiles/core.dir").glob("*.obj"))) +
+                                 len(list((build / "CMakeFiles/core.dir").glob("*.pch"))), 5)
 
     def test_a_mark_inside_the_build_set_during_the_deletion_counts(self):
         asked = []
