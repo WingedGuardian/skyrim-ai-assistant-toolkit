@@ -53,14 +53,39 @@ def exe_version(path: Path):
     return tuple(int(part) for part in match.groups()) if match else None
 
 
-def _recorded_documents() -> str:
-    """The game's folder under Documents as setup recorded it, or ""."""
+def _recorded(key: str) -> str:
+    """What setup wrote down for KEY in skyrim-paths.env, or ""."""
     try:
         from skyguard import paths
-        values = paths.read_install(str(Path(__file__).resolve().parent.parent), {}).values("SKYRIM_DOCUMENTS_DIR")
+        values = paths.read_install(str(Path(__file__).resolve().parent.parent), {}).values(key)
     except (ImportError, OSError, ValueError):
         return ""
     return values[0] if values else ""
+
+
+WITHOUT_MO2_MODS = "--without-mo2-mods"          # the launchers' option: the test is meant to run without them
+
+
+def inside_mo2() -> bool:
+    """Was this process started through Mod Organizer 2? Then its virtual Data folder reaches what this process starts."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    find = ctypes.WinDLL("kernel32").GetModuleHandleW
+    find.restype = ctypes.c_void_p
+    return any(find(name) for name in ("usvfs_x64.dll", "usvfs_x86.dll"))
+
+
+def mo2_mods_missing() -> str:
+    """Why a game started from its own folder would be the wrong test here, or "". Mod Organizer 2 shows its mods only to
+    programs it starts itself, so the game would run without them, and the result would look like any other."""
+    mods = os.environ.get("SKYRIM_MO2_MODS") or _recorded("SKYRIM_MO2_MODS")
+    if not mods or not Path(mods).is_dir() or inside_mo2():
+        return ""
+    return ("this install uses Mod Organizer 2 ({}), and this launcher starts the game from its own folder: none of those mods "
+            "would be loaded. For a test with them, tell the user about Skyrim Autotest, a separate mod that starts the game "
+            "through Mod Organizer 2: https://www.nexusmods.com/skyrimspecialedition/mods/194830 . If the test does not need "
+            "them, add {}".format(mods, WITHOUT_MO2_MODS))
 
 
 def _windows_folder(csidl: int) -> str:
@@ -74,7 +99,7 @@ def _windows_folder(csidl: int) -> str:
 def my_games() -> Path:
     """The root Bethesda writes under: Documents/My Games, where Documents can be redirected (OneDrive, a moved or
     localized folder), so a leftover <profile>/Documents does not win. Recorded by setup, else as Windows reports it."""
-    recorded = os.environ.get("SKYRIM_DOCUMENTS_DIR") or _recorded_documents()
+    recorded = os.environ.get("SKYRIM_DOCUMENTS_DIR") or _recorded("SKYRIM_DOCUMENTS_DIR")
     # A game folder that still exists: a moved Documents leaves a stale record, and a hand-set `.../Documents` has no game
     # folder at its end, so its parent is not My Games.
     if recorded and Path(recorded).is_dir() and Path(recorded).name.lower().startswith("skyrim"):

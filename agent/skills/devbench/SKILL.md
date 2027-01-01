@@ -55,6 +55,11 @@ The game starts only through the launch queue: Skyrim VR with `vr-headless --que
 A retry needs fresh approval, with one exception, a **safe retry**: rerun an approved run at once and report afterwards when it failed fast with no collateral damage (nothing left running, saves verified unchanged, swapped files restored, claims released), its cause is found and fixed, due diligence shows the rerun is safe, and it is the same run (game, runtime, mode, desktop, profile/save). One retry per diagnosed cause, within the same session (its desktop choice stands for that retry only); ask
 again if the cause or state is unclear or anything material changed.
 
+**Mod Organizer 2: both launchers start the game WITHOUT its mods** (it shows them only to programs it starts itself), so they
+stop on such an install. Never report a test as passed for a mod that was not loaded. For a test with the user's mods, tell
+them about [Skyrim Autotest](https://www.nexusmods.com/skyrimspecialedition/mods/194830), a separate mod that starts the game
+through Mod Organizer 2; installing it is their decision. Add `--without-mo2-mods` only when the test needs none of them.
+
 **Every launch goes through the shared launch queue** (`tools/shared_claims.py`), so two sessions, or a Skyrim and
 an X4 session on one machine, never start a game over each other (one queue per PC, without any setup): `bash tools/vr-headless.sh run --desktop <choice>
 --owner <your session name> --queue [--approved-at <when the user approved>]` on Skyrim VR, `python

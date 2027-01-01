@@ -2454,8 +2454,8 @@ def cmd_status() -> int:
 
 
 USAGE = ("usage: vr-headless {status | run --desktop background|current [--park] [--emu] [--owner NAME [--parent-turn]] "
-         "[--queue [--hold] [--approved-at T] [--reason R] [--queue-timeout MIN] [--test-file PATH ...] [--game-file PATH ...]] | on [--park] | "
-         "launch --desktop background|current [--owner NAME] | stop [--force-hung] | off [--skyrimnet-db restore|keep] | emu on|off}")
+         "[--queue [--hold] [--approved-at T] [--reason R] [--queue-timeout MIN] [--test-file PATH ...] [--game-file PATH ...]] [--without-mo2-mods] | on [--park] | "
+         "launch --desktop background|current [--owner NAME] [--without-mo2-mods] | stop [--force-hung] | off [--skyrimnet-db restore|keep] | emu on|off}")
 
 
 def main(argv) -> int:
@@ -2489,8 +2489,12 @@ def main(argv) -> int:
             return cmd_stop(force_hung=len(args) == 2)
         if args[0] == "emu" and len(args) == 2:
             return cmd_emu(args[1])
-        if args[0] in ("run", "launch"):
-            startup_wait()                        # a bad value is told now, not after hours in the queue
+        if args[0] in ("run", "launch"):          # what is wrong is told now, not after hours in the queue
+            if skyrim_paths.WITHOUT_MO2_MODS in args:
+                args.remove(skyrim_paths.WITHOUT_MO2_MODS)
+            elif skyrim_paths.mo2_mods_missing():
+                raise Refused(skyrim_paths.mo2_mods_missing())
+            startup_wait()
         queue = None
         if args[0] == "run" and ("--queue" in args or "--hold" in args):
             queue = {"hold": "--hold" in args, "approved_at": None, "reason": "headless run", "timeout": 240,
