@@ -596,6 +596,40 @@ def test_a_restore_waits_for_a_virus_scanner_that_looks_at_the_new_files(request
     assert content(folder) == before and len(refused) == len(slept) == 3 and [p.name for p in folder.parent.iterdir()] == [folder.name]
 
 
+def link_to_folder(link, target):
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True, capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    else:
+        os.symlink(target, link)
+
+
+@pytest.mark.parametrize("what", ["the folder is a link", "the build is reached through a link", "the file has a second name", "read-only"])
+def test_a_lookup_with_something_of_its_own_is_not_replaced(with_lookup, place, what):
+    folder, store, records = with_lookup
+    record = hl.set_aside(hl.prove(folder, store), records)
+    hl.remove(record)
+    elsewhere, file = place / "elsewhere", folder / "vcpkg/vcpkg-lock.json"
+    if what == "the folder is a link":
+        os.rename(folder, elsewhere)
+        link_to_folder(folder, elsewhere)
+    elif what == "the build is reached through a link":
+        os.rename(folder.parent, elsewhere)
+        link_to_folder(folder.parent, elsewhere)
+    elif what == "the file has a second name":
+        os.link(file, place / "second name")
+    else:
+        os.chmod(file, 0o444)
+    try:
+        with pytest.raises(OSError, match="is there"):
+            hl.restore(record)
+        assert [p.name for p in folder.parent.iterdir()] == [folder.name] and file.read_bytes() == LOOKED_UP
+        assert what != "the folder is a link" or os.path.realpath(folder) == os.path.realpath(elsewhere)
+        assert what != "the file has a second name" or os.path.samefile(file, place / "second name")
+    finally:
+        os.chmod(file, 0o666)
+
+
 def while_unpacking(monkeypatch, happens):
     """HAPPENS once, after restore() looked at the place and before the folder is complete."""
     real, waiting = hl._put, [happens]

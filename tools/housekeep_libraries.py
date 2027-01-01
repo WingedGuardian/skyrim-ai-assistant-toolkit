@@ -414,10 +414,16 @@ def _leave_lookup(record) -> None:
 
 def _only_lookup(folder, record) -> bool:
     """FOLDER has nothing that the folder of RECORD has not: LOOKED_UP with the same bytes and time, and empty folders by the same
-    names, as _leave_lookup() and a build without a network leave them. So nothing is lost when the whole folder takes its place."""
+    names, as _leave_lookup() and a build without a network leave them. So nothing is lost when the whole folder takes its place.
+    A link, a second name of the file or a read-only mark is something of its own."""
     try:
+        if os.path.normcase(os.path.realpath(folder)) != os.path.normcase(str(folder)):
+            return False
         files, folders = _walk(folder, lambda: None)
         size, written, data = record["lists"][LOOKED_UP]
+        info = os.stat(folder / LOOKED_UP)                  # not from the folder's listing: on Windows that knows no second names
+        if info.st_nlink != 1 or not info.st_mode & stat.S_IWRITE:
+            return False
         return set(files) == {LOOKED_UP} and set(folders) <= set(record["folders"]) and \
             [files[LOOKED_UP][1].st_size, files[LOOKED_UP][1].st_mtime_ns] == [size, written] and \
             Path(files[LOOKED_UP][0]).read_bytes() == base64.b64decode(data)
