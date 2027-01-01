@@ -2420,7 +2420,7 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
            'return lambda root: settings["low_space_idle_hours"] if short(root) else settings["idle_hours"]', 'return lambda root: settings["idle_hours"]', "tests/test_housekeep_builds_daily.py::test_an_old_build_is_idle_sooner_when_no_more_than_the_page_or_hibernation_file_is_free[40-0.5-True]"),
           ("old-builds-always-hurry", "tools/housekeep_daily.py", "shutil.disk_usage(root).free <= reserve", "True",
            "tests/test_housekeep_builds_daily.py::test_an_old_build_is_idle_sooner_when_no_more_than_the_page_or_hibernation_file_is_free[41-0.5-False]"),
-          ("old-builds-hurry-after-there-is-room", "tools/housekeep_builds.py", 'cfg["hours"](str(build["root"])) if "hours" in cfg else cfg["idle_hours"]', 'cfg.setdefault("once", cfg["hours"](str(build["root"])) if "hours" in cfg else cfg["idle_hours"])',
+          ("old-builds-hurry-after-there-is-room", "tools/housekeep_builds.py", 'cfg["hours"](str(build["root"])) if "hours" in cfg and not newest else cfg["idle_hours"]', 'cfg.setdefault("once", cfg["hours"](str(build["root"])) if "hours" in cfg else cfg["idle_hours"])',
            "tests/test_housekeep_builds_daily.py::test_the_shorter_time_is_for_the_full_drive_only_and_ends_when_there_is_room_again"),
           ("delete-lets-others-write", "tools/housekeep_delete.py", "if digest else 0), _SHARE_READ,",
            "if digest else 0), 3,", "tests/test_housekeep_delete.py::test_nobody_can_write_into_the_file_between_the_last_check_and_the_deletion"),
