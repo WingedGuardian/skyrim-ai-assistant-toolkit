@@ -5452,6 +5452,10 @@ MUTATIONS += [pytest.param("tools/save_vault.py", anchor, replacement, "tests/te
      "test_the_process_list_is_read_without_input", "process-list-inherits-input"),
 ]]
 
+MUTATIONS += [pytest.param("tools/save_vault.py", "                    except ValueError:                     # blank or damaged\n",
+    "                    except json.JSONDecodeError:\n",
+    "tests/test_save_vault.py::test_a_damaged_event_line_hides_no_other_version", id="save-vault-damaged-event-byte")]
+
 
 # Plan 4 final fix pass.
 _ADP = "tests/test_skyguard_codex_adapter.py::"

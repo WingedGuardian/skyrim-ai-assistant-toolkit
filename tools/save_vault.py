@@ -325,14 +325,14 @@ class Vault:
 
     def events(self):
         for path in sorted((self.root / "events").glob("*.jsonl")):
-            with open(path, encoding="utf-8") as stream:
+            with open(path, "rb") as stream:              # bytes: one that is no UTF-8 spoils its own line only
                 for line in stream:
-                    line = line.strip()
-                    if line:
-                        try:
-                            yield json.loads(line)
-                        except ValueError:
-                            continue
+                    try:
+                        event = json.loads(line)
+                    except ValueError:                     # blank or damaged
+                        continue
+                    if isinstance(event, dict):
+                        yield event
 
     def heartbeat(self, ok, pending, error="", notes=(), *, starting=False):
         free = -1

@@ -288,6 +288,17 @@ def test_events_survive_a_second_capture(bed):
     assert ids[:len(first)] == first and len(ids) == len(first) + 1
 
 
+@pytest.mark.parametrize("damage", [b"\xff\xfe{\n", b"\0" * 40 + b"\n", b"3\n", b'{"event":\n'])
+def test_a_damaged_event_line_hides_no_other_version(bed, damage):
+    write_pair(bed["saves"], "Save1", age=3600)
+    bed["vault"].sweep()
+    [log] = (bed["root"] / "events").glob("*.jsonl")
+    log.write_bytes(damage + log.read_bytes())
+    (bed["root"] / "status" / "kept.json").unlink()                # the index is rebuilt from the same lines
+    assert len(versions(bed["vault"], "Save1")) == 1
+    assert len(bed["vault"].kept()["pairs"]) == 1
+
+
 def test_a_lost_state_file_costs_no_recapture(bed):
     write_pair(bed["saves"], "Save9", age=3600)
     bed["vault"].sweep()
