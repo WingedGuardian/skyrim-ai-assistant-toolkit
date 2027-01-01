@@ -788,22 +788,22 @@ def _windows_folders(tmp_path, *my_games, local=()):
     return {"LOCALAPPDATA": str(tmp_path / "Local"), "PATH": path_with(stub)}
 
 
-@pytest.mark.parametrize("my_games,settings", [
+@pytest.mark.parametrize("existing,folder", [
     ((), "Skyrim Special Edition MS"),
     (("Skyrim Special Edition",), "Skyrim Special Edition"),
     (("Skyrim Special Edition", "Skyrim Special Edition MS"), "Skyrim Special Edition MS"),
 ], ids=["never-started", "only-the-steam-name", "both"])
-def test_game_pass_gets_its_own_folder(tmp_path, my_games, settings):
-    """Game Pass keeps the load order under 'Skyrim Special Edition MS'. Its settings folder follows whichever exists."""
+def test_game_pass_gets_its_own_folder(tmp_path, existing, folder):
+    """Game Pass writes under 'Skyrim Special Edition MS'. An install that only has the Steam-named folders keeps them."""
     from conftest import make_game
     game = make_game(tmp_path, exe="SkyrimSE.exe")
     (game / "appxmanifest.xml").write_bytes(b"")
-    r = run_setup(game, env_overrides=_windows_folders(tmp_path, *my_games))
+    r = run_setup(game, env_overrides=_windows_folders(tmp_path, *existing, local=existing))
     assert r.returncode == 0, r.stdout + r.stderr
-    assert _recorded(game, "SKYRIM_LOADORDER_DIR").endswith("/Skyrim Special Edition MS")
     assert "Skyrim SE or AE (Microsoft Store), no mod manager detected" in r.stdout
+    assert _recorded(game, "SKYRIM_LOADORDER_DIR").endswith("/Local/" + folder)
     for key in ("SKYRIM_DOCUMENTS_DIR", "SKYRIM_CONFIG_DIR"):
-        assert _recorded(game, key).endswith("/Documents/My Games/" + settings), key
+        assert _recorded(game, key).endswith("/Documents/My Games/" + folder), key
 
 
 # ---------------------------------------------------------------- which edition, when the game folder does not show it

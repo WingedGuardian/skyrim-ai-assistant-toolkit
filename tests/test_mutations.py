@@ -5837,8 +5837,8 @@ _SETUP_T = "tests/test_setup_paths.py::"
 MUTATIONS += [pytest.param(*m[:4], id="which-skyrim-" + m[4]) for m in [
     ("setup.sh", '        SKYRIM_FOLDER="Skyrim Special Edition MS"\n', "        :\n",
      _SETUP_T + "test_game_pass_gets_its_own_folder", "setup-game-pass"),
-    ("setup.sh", '    CONFIG_DIR="$DOCUMENTS_DIR/My Games/Skyrim Special Edition"\n', "    :\n",
-     _SETUP_T + "test_game_pass_gets_its_own_folder", "setup-game-pass-settings"),
+    ("setup.sh", '        echo "$1/Skyrim Special Edition"\n', '        echo "$1/$SKYRIM_FOLDER"\n',
+     _SETUP_T + "test_game_pass_gets_its_own_folder", "setup-game-pass-steam-name"),
     ("tools/skyguard/paths.py", '                "Skyrim Special Edition MS", "Skyrim")', '                "Skyrim")',
      "tests/test_paths_precedence.py::test_python_lookup", "guard-game-pass"),
     ("tools/xelib/active-plugins.js", "    'Skyrim Special Edition MS', 'Skyrim'];", "    'Skyrim'];",

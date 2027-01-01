@@ -689,15 +689,19 @@ if [ "$SKYRIM_FOLDER" = "Skyrim Special Edition" ]; then
         done
     fi
 fi
-CONFIG_DIR="$DOCUMENTS_DIR/My Games/$SKYRIM_FOLDER"
-# The load-order folder of a Game Pass install is known (LOOT's libloadorder); its settings folder is only assumed to
-# have the same name, so an existing Steam-named one wins over a missing one.
-if [ "$SKYRIM_FOLDER" = "Skyrim Special Edition MS" ] && [ ! -d "$CONFIG_DIR" ] \
-   && [ -d "$DOCUMENTS_DIR/My Games/Skyrim Special Edition" ]; then
-    CONFIG_DIR="$DOCUMENTS_DIR/My Games/Skyrim Special Edition"
-fi
+game_folder_in() {  # $1 = the parent folder -> this game's folder in it
+    # The Game Pass name comes from LOOT's libloadorder, not from an install that was seen: a Steam-named folder that
+    # exists wins over a missing one.
+    if [ "$SKYRIM_FOLDER" = "Skyrim Special Edition MS" ] && [ ! -d "$1/$SKYRIM_FOLDER" ] \
+       && [ -d "$1/Skyrim Special Edition" ]; then
+        echo "$1/Skyrim Special Edition"
+    else
+        echo "$1/$SKYRIM_FOLDER"
+    fi
+}
+CONFIG_DIR="$(game_folder_in "$DOCUMENTS_DIR/My Games")"
 DOCUMENTS_GAME_DIR="$CONFIG_DIR"       # stays here when MO2 profile INIs move CONFIG_DIR: the saves do not move
-LOADORDER_DIR="$LOCALAPPDATA_DIR/$SKYRIM_FOLDER"
+LOADORDER_DIR="$(game_folder_in "$LOCALAPPDATA_DIR")"
 
 # --- Detect Mod Organizer 2 -------------------------------------------------
 # MO2 has NO flat Data/ folder on disk. It builds a virtual one at launch by merging each enabled
