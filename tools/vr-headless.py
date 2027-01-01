@@ -1428,7 +1428,8 @@ def unusable(st) -> str:
     if not isinstance(st, dict) or st.get("mode") not in ("on", "backed-up") or not isinstance(st.get("since"), str):
         return "it names no session"
     files = st.get("files")
-    if not isinstance(files, list) or not files or not all(isinstance(e, dict) and e.get("path") and e.get("backup") for e in files):
+    if not isinstance(files, list) or not files or not all(
+            isinstance(e, dict) and "sha256" in e and all(e.get(key) and isinstance(e[key], str) for key in ("path", "backup")) for e in files):
         return "it does not say which files were changed"
     return ""
 

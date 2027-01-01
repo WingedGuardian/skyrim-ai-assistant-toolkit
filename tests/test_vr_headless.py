@@ -2127,7 +2127,9 @@ def claims_held(monkeypatch, tree, owner, pid=None):
 
 @pytest.mark.parametrize("record", ["{", "{}", "null", "[]", '{"files": []}', '{"mode": "on", "since": "20270101"}',
                                     '{"mode": "bad", "since": "bad", "files": [{"path": "x", "backup": "y"}]}',
-                                    '{"mode": "on", "since": "20270101", "files": [{}]}'])
+                                    '{"mode": "on", "since": "20270101", "files": [{}]}',
+                                    '{"mode": "on", "since": "20270101", "files": [{"path": "x", "backup": "y"}]}',
+                                    '{"mode": "on", "since": "20270101", "files": [{"path": 1, "backup": 2, "sha256": "z"}]}'])
 def test_give_up_sets_a_record_that_cannot_be_used_aside(tree, monkeypatch, capsys, record):
     """An empty record used to count as no session: `off` said all was well, and the slots could still not be released."""
     mod, state = tree["mod"], tree["tmp"] / "state"
