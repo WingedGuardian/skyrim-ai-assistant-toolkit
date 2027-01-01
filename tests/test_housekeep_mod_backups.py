@@ -196,7 +196,7 @@ def test_a_backup_counts_from_the_last_time_something_was_put_there(tmp_path, ho
     assert abs(time.time() - first) < 5, "the dates of the files say 900 days"
     time.sleep(0.05)
     if how == "an old file written over one in it":
-        shutil.copyfileobj(old.open("rb"), (folder / "deep/a.dll").open("wb"))
+        (folder / "deep/a.dll").write_bytes(old.read_bytes())
         shutil.copystat(old, folder / "deep/a.dll")
     elif how == "an old file moved into a subfolder":
         old.rename(folder / "deep/b.dll")

@@ -2254,7 +2254,7 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
            'tests/test_housekeep_mod_backups.py::test_a_note_that_names_the_backups_folder_keeps_none_and_one_that_names_a_backup_keeps_that'),
           ('hk-backup-refreshed-inside-unseen', 'tools/housekeep.py', '(_changed(os.path.join(dp, name)) for name in dirs + files)',
            '(os.lstat(os.path.join(dp, name)).st_mtime for name in dirs + files)',
-           'tests/test_housekeep_mod_backups.py::test_a_backup_counts_from_the_last_time_something_was_put_there[an old file copied over one in it]'),
+           'tests/test_housekeep_mod_backups.py::test_a_backup_counts_from_the_last_time_something_was_put_there[an old file written over one in it]'),
           ('hk-backup-moved-in-unseen', 'tools/housekeep.py', '    newest = _changed(folder)\n', '    newest = 0\n',
            'tests/test_housekeep_mod_backups.py::test_a_backup_counts_from_the_last_time_something_was_put_there[the folder moved]'),
           ('hk-archive-zipped-though-nothing-leaves', 'tools/housekeep.py',
