@@ -45,8 +45,9 @@ runs beside that: a folder you marked since the last run is watched once the sea
 priority, so the game and other programs go first; everything that keeps saves has normal disk priority, so a busy disk
 does not hold it up.
 
-Until the first pass is finished the line says `WAITING FOR FIRST SWEEP`. `STALLED` means that the watcher still runs
-but has not finished a pass for two minutes.
+Until the first pass is finished the line says `WAITING FOR FIRST SWEEP`. `STILL SEARCHING` means that no save folder is
+known yet and the search has not ended, so no save is kept yet. `STALLED` means that the watcher still runs but has not
+finished a pass for two minutes.
 
 Windows: `bash setup.sh --save-vault-task` (or answering yes at setup) adds a sign-in task, so the watcher also runs
 while no agent session is open. It needs no administrator rights; `python tools/save_vault.py uninstall-task` removes

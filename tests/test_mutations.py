@@ -5443,6 +5443,10 @@ MUTATIONS += [pytest.param("tools/save_vault.py", anchor, replacement, "tests/te
      "test_the_watcher_takes_normal_disk_priority_and_only_its_search_gives_it_up", "search-competes-for-the-disk"),
     ("    refused = set_watcher_priority()\n", "    refused = set_watcher_priority() and []\n",
      "test_a_priority_that_windows_refuses_is_in_the_watch_record", "refused-priority-is-silent"),
+    ("            vault.searching = first is not full\n", "            pass\n",
+     "test_no_folder_yet_is_no_alarm_while_the_first_search_still_runs[nothing]", "search-looks-like-a-fault"),
+    ("                        vaults[i].searching = False\n", "                        pass\n",
+     "test_no_folder_yet_is_no_alarm_while_the_first_search_still_runs[failed]", "failed-search-never-ends"),
 ]]
 
 # The save vault's sign-in task: a second game folder never takes it over in silence, and schtasks cannot hang it.

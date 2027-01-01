@@ -290,6 +290,7 @@ class Vault:
         self.state_path = self.root / "status" / "state.json"      # soft: settle clocks, misses, failures
         self.kept_path = self.root / "status" / "kept.json"        # authority: what is kept (under capture.lock)
         self._busy = None
+        self.searching = False      # the first search of the install, which may find more folders, is not done yet
         self.search_note = ""       # why the newest folder search failed; the vault a later search builds starts clean
 
     @cached_property
@@ -372,6 +373,7 @@ class Vault:
             ok, error = False, (error + "; " if error else "") + "no folder is watched"
         data = {"pid": os.getpid(), "last_sweep": self.clock(), "time": now_text(self.clock()), "ok": ok,
                 "pending": pending, "error": error, "watched": watched,
+                "searching": self.searching,
                 "notes": ([self.search_note] if self.search_note else []) + list(notes),
                 "folders": [str(f) for f in self.folders], "free_bytes": free, "reserve_bytes": self.store.reserve}
         if starting:
@@ -1053,6 +1055,9 @@ def watcher_status(root=None, now=None):
             label = "WAITING FOR FIRST SWEEP" if age is None or (starting and age <= STALE_S) else "STALLED"
             return False, "save vault: {} (watcher lock held, {})".format(label, detail)
         return False, "save vault: NOT RUNNING ({}{}); {}".format(detail, _last_watch_record(root), START_HINT)
+    if not beat.get("watched") and beat.get("searching"):
+        return False, ("save vault: STILL SEARCHING the game folder for save folders; none is known yet, so no save is kept "
+                       "until one is found")
     if not beat.get("watched"):
         return False, "save vault: running but WATCHING NO SAVE FOLDER; check discovery (status --folders)"
     tail = "" if beat.get("ok") else "; PROBLEM: " + str(beat.get("error"))[:300]
@@ -1084,6 +1089,9 @@ def watch(vault_factory, stop=None, *more_factories, log=None, quick=()):
     if all(v is None for v in vaults):
         record_watch(log, "stopped: no vault could start ({})".format("; ".join(failures))[:2000])
         raise SystemExit("save vault: no vault could start")
+    for vault, first, full in zip(vaults, quick, factories):
+        if vault is not None:
+            vault.searching = first is not full
     first_sweeps = set()
 
     def mark_starting(vault):
@@ -1156,6 +1164,8 @@ def _watch_loop(vaults, factories, locks, stop, first_sweeps, mark_starting, log
             found, errors, search, refreshed = search.found, search.errors, None, time.monotonic()
             for i, fresh in enumerate(found):
                 if fresh is None:                              # keep the last good instance
+                    if vaults[i] is not None:
+                        vaults[i].searching = False
                     if vaults[i] is not None and not vaults[i].search_note:
                         vaults[i].search_note = ("the folder search failed ({}), so a save folder that is new since "
                                                  "the last one is not watched yet".format(errors[i]))

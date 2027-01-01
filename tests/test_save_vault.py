@@ -1439,6 +1439,34 @@ def test_a_priority_that_windows_refuses_is_in_the_watch_record(bed, monkeypatch
     assert re.search("^.* note: .*disk priority", log.read_text(encoding="utf-8"), re.M)
 
 
+@pytest.mark.parametrize("outcome", ["found", "nothing", "failed"])
+def test_no_folder_yet_is_no_alarm_while_the_first_search_still_runs(watched_install, outcome):
+    """An install whose only save folder is a marked one: the search is what finds it, and it can take minutes."""
+    root, marked = watched_install["root"], watched_install["project"] / "Kept saves"
+    marked.mkdir()
+    watched_install["documents"].rmdir()
+    searching, release, during = threading.Event(), threading.Event(), []
+
+    def search(*_):
+        searching.set()
+        release.wait(3)
+        if outcome == "failed":
+            raise ValueError("drive not ready")
+        return [marked] if outcome == "found" else []
+
+    def enough():
+        line = save_vault.watcher_status(root)[1]
+        if searching.is_set() and not release.is_set():
+            during.append(line)
+            release.set()
+            return False
+        return release.is_set() and "STILL SEARCHING" not in line
+    watched_install["run"](search, enough)
+    assert during and "STILL SEARCHING" in during[0] and "check discovery" not in during[0]
+    alive, line = save_vault.watcher_status(root)
+    assert (alive and "running (1 folders" in line) if outcome == "found" else "WATCHING NO SAVE FOLDER" in line
+
+
 def test_folders_the_user_replaced_are_not_remembered(watched_install, tmp_path, monkeypatch):
     """SAVE_VAULT_FOLDERS names the only folders to watch: one from the last run must not come back."""
     before, now = tmp_path / "before", tmp_path / "now"
