@@ -747,6 +747,26 @@ def test_a_project_folder_that_cannot_be_read_by_the_time_of_the_fresh_search_st
     assert old.exists()
 
 
+def test_a_folder_that_stops_all_cleaning_is_told_to_the_user(install, monkeypatch, tmp_path):
+    cfg, old = install
+    shut, real = cfg["root"] / "projects/shut", hd.housekeep_builds._entries
+    shut.mkdir()
+
+    def entries(folder):
+        if os.path.normcase(str(folder)) == os.path.normcase(str(shut)):
+            raise PermissionError("closed")
+        return real(folder)
+    monkeypatch.setattr(hd.housekeep_builds, "_entries", entries)
+    monkeypatch.setattr(hd.housekeep_space, "last_look", lambda folder, look=hd.housekeep_space.last_look: look(folder))
+    monkeypatch.setattr(hd.housekeep_builds, "among", lambda cmake, vcpkg, roots: None)           # the first plan searches itself
+    with pytest.raises(OSError, match="no_builds_in") as told:
+        hd.clean_builds(cfg)
+    assert str(shut) in str(told.value) and old.exists()
+    assert "nothing can be cleaned" in (hd.failed(cfg, "build cleanup", told.value) or hd.failed(cfg, "build cleanup", told.value))
+    cfg["builds"] = dict(cfg["builds"], no_builds_in=[str(shut)])
+    assert "deleted" in hd.clean_builds(cfg) and not old.exists()
+
+
 def test_a_project_folder_that_is_gone_holds_nothing_up(install):
     cfg, old = install
     cfg["builds"] = dict(cfg["builds"], roots=["projects", "never there"])

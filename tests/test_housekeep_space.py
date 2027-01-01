@@ -15,6 +15,28 @@ import housekeep_space as hs  # noqa: E402
 GIB, DAY, NOW = 1024 ** 3, 86400, 2_000_000_000.0
 
 
+class Writing(unittest.TestCase):
+    def test_a_file_that_is_open_for_a_moment_is_replaced_all_the_same(self):
+        real, refused = os.replace, []
+
+        def replace(part, path):
+            if len(refused) < times:
+                refused.append(1)
+                raise PermissionError("open elsewhere")
+            return real(part, path)
+        for times, works in ((3, True), (99, False)):
+            refused.clear()
+            with self.subTest(times=times), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.object(hs.os, "replace", replace), mock.patch.object(hs.time, "sleep"):
+                if works:
+                    hs._write(folder, "a.json", 1)
+                    self.assertEqual(hs._read(folder, "a.json", int), 1)
+                else:
+                    with self.assertRaises(PermissionError):
+                        hs._write(folder, "a.json", 1)
+                    self.assertEqual(os.listdir(folder), [], "no temporary file is left either")
+
+
 class Goal(unittest.TestCase):
     """What should stay free, for the drives people have. GB as they are sold."""
 

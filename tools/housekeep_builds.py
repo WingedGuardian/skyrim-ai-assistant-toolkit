@@ -345,7 +345,7 @@ def _why_kept(build, cfg, protected, now, live) -> str:
 
 def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=None) -> dict:
     """{"clean": [{path, bytes, files, newest: only vcpkg's workshop goes}], "libraries": [{path, bytes, folder}], "kept": [{path, bytes, why}]}.
-    `bytes`: what CMake and vcpkg make again. The libraries are candidates: their bytes are compared right before they go.
+    "blocked": why nothing at all may go, or "". `bytes`: what CMake and vcpkg make again. The libraries are candidates: their bytes are compared right before they go.
     PROTECTED(path) gives a reason to keep a build because of one of its folders or files, or "". CHECK() stops it by raising.
     PLACES: the builds, when they are known (among()); otherwise it searches for them, as apply() always does."""
     cfg, now, closed = dict(DEFAULTS, **cfg), time.time() if now is None else now, []
@@ -404,6 +404,7 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
             out["clean"].append(dict(row, bytes=sum(f[1] for f in build["files"]), files=build["files"], newest=newest))
         if build["library_bytes"] and not newest and "shared" not in build:
             out["libraries"].append(dict(row, folder=str(build["packages"]), bytes=build["library_bytes"]))
+    out["blocked"] = unknown
     for name in ("clean", "libraries"):                     # one of the newest only when the older ones did not make room enough, oldest first
         spares = [row for row in out[name] if "spare" in row]
         out[name] = [row for row in out[name] if "spare" not in row] + spares[::-1]

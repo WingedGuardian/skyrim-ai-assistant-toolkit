@@ -346,13 +346,24 @@ def _read(folder, name, kind):
     return value if isinstance(value, kind) else kind()
 
 
+def _replace(part, path) -> None:
+    """os.replace(), again for about a second while Windows refuses: a virus scanner or the search index has the old file open."""
+    for wait in (0.02, 0.05, 0.1, 0.3, 0.5, None):
+        try:
+            return os.replace(part, path)
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
 def _write(folder, name, value) -> None:
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     part = folder / ".{}-{}.tmp".format(name, uuid.uuid4().hex)
     try:
         part.write_text(json.dumps(value), encoding="utf-8")
-        os.replace(part, folder / name)
+        _replace(part, folder / name)
     finally:
         part.unlink(missing_ok=True)
 

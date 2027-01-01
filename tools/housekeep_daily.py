@@ -960,6 +960,8 @@ def clean_builds(cfg, dry=False) -> str:
     facts = {"listed": listed, "is": {root: housekeep_space.identity(root) for root in listed}, "by": code_sha256(), "since": {root: since.get(root, now if builds_approved(cfg) else 0) for root in listed}}
     if not dry:
         atomic_text(record_file, json.dumps(dict(doc, **facts)))     # and what a killed run had in hand
+    if doc.get("blocked"):                                  # counted like a failure: after the second time the user is told at every start
+        raise OSError("nothing can be cleaned: " + doc["blocked"])
     libraries = doc["libraries"] and settings["libraries"] == "delete"
     if not doc["clean"] and not libraries and not (act and housekeep_libraries.unfinished(_libraries(cfg))):
         return ""

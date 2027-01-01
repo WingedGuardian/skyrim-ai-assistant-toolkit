@@ -2554,6 +2554,8 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
            "    except OSError:\n        return False\n\n\ndef find(", "tests/test_housekeep_builds_daily.py::test_a_project_folder_that_cannot_be_read_by_the_time_of_the_fresh_search_stops_it_too"),
           ("closed-installation-taken-for-empty", "tools/housekeep_builds.py", "            closed.append(str(folder))\n            files = ()",
            "            files = ()", "tests/test_housekeep_builds.py::Deleting::test_where_nobody_can_see_what_is_installed_nothing_goes"),
+          ("blocked-cleaning-unsaid", "tools/housekeep_daily.py", '    if doc.get("blocked"):', '    if False:',
+           "tests/test_housekeep_builds_daily.py::test_a_folder_that_stops_all_cleaning_is_told_to_the_user"),
           ("archive-ignores-rb-jobs", "tools/housekeep.py", '        return "a running rb job works here"',
            "        pass", "tests/test_housekeep_archive.py::DoneTest::test_rb_cwd_blocks"),
           ("archive-ignores-keep-pin", "tools/housekeep.py", '        return "pinned (.housekeep-keep)"',
