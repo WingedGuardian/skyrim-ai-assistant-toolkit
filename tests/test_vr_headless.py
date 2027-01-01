@@ -1964,6 +1964,7 @@ def test_owner_flag_reaches_the_run(monkeypatch):
         seen.update(desktop=desktop, park=park, owner=mod.CLAIM_OWNER)
         return 0
     monkeypatch.setattr(mod, "cmd_run", fake_run)
+    monkeypatch.setattr(mod, "refuse_without_skse", lambda: None)
     assert mod.main(["run", "--owner", "souls-run04", "--desktop", "background", "--park"]) == 0
     assert seen == {"desktop": "background", "park": True, "owner": "souls-run04"}
     assert mod.main(["run", "--desktop", "background", "--owner"]) == 2
