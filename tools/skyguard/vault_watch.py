@@ -62,7 +62,7 @@ def running(root, now=None) -> bool:
     now = time.time() if now is None else now
     try:
         beat = json.loads((Path(root) / "status" / "heartbeat.json").read_text(encoding="utf-8"))
-        if now - float(beat.get("last_sweep", 0)) <= STALE_S:
+        if beat.get("phase") != "starting" and now - float(beat.get("last_sweep", 0)) <= STALE_S:
             return True
     except (OSError, ValueError, TypeError, AttributeError):
         pass

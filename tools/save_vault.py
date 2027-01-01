@@ -71,7 +71,7 @@ TMP_LIVE_S = 300       # a .tmp sibling younger than this means the game is writ
 VANISH_MISSES = 2      # passes a pair must be absent (its folder readable) before it is recorded vanished
 FAIL_REPORT = 3        # passes in a row a pair may fail to capture before the heartbeat says not ok
 BUSY_TRIES = 5         # captures tried per pass while the game runs (one success ends the pass)
-STALE_S = 120          # a heartbeat older than this means the watcher is not running
+STALE_S = 120          # above this age, the watch lock distinguishes stalled from stopped
 BEAT_S = 30            # a pass longer than this refreshes the heartbeat as it goes
 FOLDER_REFRESH_S = 300
 MARKED_DEPTH = 4
@@ -318,17 +318,21 @@ class Vault:
                         except ValueError:
                             continue
 
-    def heartbeat(self, ok, pending, error="", notes=()):
-        try:
-            free = shutil.disk_usage(self.root).free
-        except OSError:
-            free = -1
+    def heartbeat(self, ok, pending, error="", notes=(), *, starting=False):
+        free = -1
+        if not starting:
+            try:
+                free = shutil.disk_usage(self.root).free
+            except OSError:
+                pass
         watched = len(self.folders)
         if watched == 0:
             ok, error = False, (error + "; " if error else "") + "no folder is watched"
         data = {"pid": os.getpid(), "last_sweep": self.clock(), "time": now_text(self.clock()), "ok": ok,
                 "pending": pending, "error": error, "notes": list(notes), "watched": watched,
                 "folders": [str(f) for f in self.folders], "free_bytes": free, "reserve_bytes": self.store.reserve}
+        if starting:
+            data.update(phase="starting", ok=False, error=error or "first sweep in progress")
         _atomic_text(self.root / "status" / "heartbeat.json", json.dumps(data, sort_keys=True))
 
     def game_running(self):
@@ -555,7 +559,7 @@ class Vault:
                     pass
 
     # ---- one pass
-    def sweep(self, force=False, only=None, limit=None, beat=True):
+    def sweep(self, force=False, only=None, limit=None, beat=True, *, starting_watch=False):
         """One pass. beat: write the heartbeat. Only the watcher does; a one-off CLI sweep must not make a dead
         watcher look alive. A long pass (the first one after a seed, the game closed) refreshes it every BEAT_S."""
         self._busy = None
@@ -605,7 +609,7 @@ class Vault:
                 self.heartbeat(not prior, len(queue) - len(captured),
                                "{} item(s) failed {}+ passes before this one: {}".format(
                                    len(prior), FAIL_REPORT, ", ".join(prior[:10])) if prior else "",
-                               ["a long pass is in progress"])
+                               ["a long pass is in progress"], starting=starting_watch)
             if event:
                 captured.append(event)
                 self.state["fails"].pop(key, None)
@@ -981,21 +985,26 @@ def watcher_status(root=None, now=None):
     root = Path(root or default_root())
     path = root / "status" / "heartbeat.json"
     now = time.time() if now is None else now
+    starting = False
     try:
         beat = json.loads(path.read_text(encoding="utf-8"))
         age = now - float(beat["last_sweep"])
         if not math.isfinite(age):
             raise ValueError("invalid heartbeat time")
+        starting = beat.get("phase") == "starting"
     except (OSError, ValueError, TypeError, KeyError):
         age = None
-    if age is None or age > STALE_S:
+    if starting or age is None or age > STALE_S:
         from skyguard.vault_watch import watcher_holds_lock
         held = watcher_holds_lock(root)
-        detail = "no readable heartbeat at {}".format(path) if age is None else "last sweep {:.0f} s ago".format(age)
+        if starting:
+            detail = "first sweep incomplete, last progress {:.0f} s ago".format(age)
+        else:
+            detail = "no readable heartbeat at {}".format(path) if age is None else "last sweep {:.0f} s ago".format(age)
         if held is None:
             return False, "save vault: STATUS UNKNOWN (cannot read watcher lock, {})".format(detail)
         if held:
-            label = "WAITING FOR FIRST SWEEP" if age is None else "STALLED"
+            label = "WAITING FOR FIRST SWEEP" if age is None or (starting and age <= STALE_S) else "STALLED"
             return False, "save vault: {} (watcher lock held, {})".format(label, detail)
         return False, "save vault: NOT RUNNING ({}{}); {}".format(detail, _last_watch_record(root), START_HINT)
     if not beat.get("watched"):
@@ -1026,6 +1035,15 @@ def watch(vault_factory, stop=None, *more_factories, log=None):
     if all(v is None for v in vaults):
         record_watch(log, "stopped: no vault could start ({})".format("; ".join(failures))[:2000])
         raise SystemExit("save vault: no vault could start")
+    first_sweeps = set()
+
+    def mark_starting(vault):
+        first_sweeps.add(vault.root)
+        try:
+            vault.heartbeat(False, -1, starting=True)
+        except OSError as exc:
+            print(f"save vault: could not record startup: {exc}")
+
     with contextlib.ExitStack() as locks:
         try:
             for vault in vaults:
@@ -1037,7 +1055,10 @@ def watch(vault_factory, stop=None, *more_factories, log=None):
         record_watch(log, "started (pid {}){}".format(
             os.getpid(), "; not started: " + "; ".join(failures) if failures else ""))
         try:
-            _watch_loop(vaults, factories, locks, stop)
+            for vault in vaults:
+                if vault is not None:
+                    mark_starting(vault)
+            _watch_loop(vaults, factories, locks, stop, first_sweeps, mark_starting)
         except BaseException as exc:  # recorded, then raised as before
             try:
                 import traceback
@@ -1066,8 +1087,9 @@ class _FolderSearch(threading.Thread):
                 pass
 
 
-def _watch_loop(vaults, factories, locks, stop):
-    """The watcher's passes, from its first cleanup on, until stop() says so."""
+def _watch_loop(vaults, factories, locks, stop, first_sweeps, mark_starting):
+    """The watcher's passes, from its first cleanup on, until stop() says so. first_sweeps holds the root of every
+    vault whose first pass is not finished; its heartbeat says "starting" until then."""
     for vault in vaults:
         if vault is not None:
             vault.clean_staging()
@@ -1086,6 +1108,7 @@ def _watch_loop(vaults, factories, locks, stop):
                         locks.enter_context(exclusive(fresh.root / "status" / "watch.lock", WATCH_LOCK_WAIT_S))
                     except TimeoutError:
                         continue                               # another watcher owns it
+                    mark_starting(fresh)
                     fresh.clean_staging()
                     vaults[i] = fresh
                 elif fresh.root == vaults[i].root:
@@ -1095,12 +1118,14 @@ def _watch_loop(vaults, factories, locks, stop):
             if vault is None:
                 continue
             try:
-                vault.sweep()
+                vault.sweep(starting_watch=vault.root in first_sweeps)
             except Exception as exc:  # the watcher must outlive one bad pass; the heartbeat says what failed
                 try:
                     vault.heartbeat(False, -1, "{}: {}".format(type(exc).__name__, exc)[:2000])
                 except OSError:
                     pass
+            finally:
+                first_sweeps.discard(vault.root)
         time.sleep(POLL_S)
 
 

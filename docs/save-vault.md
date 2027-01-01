@@ -85,13 +85,33 @@ never changes the old copies.
 - **A version that exists for less than about 35 seconds** (20 s settle + 15 s look) may never be captured: two
   quicksaves inside that window keep the second.
 - It protects only while the watcher runs. The session line and the per-call check say when it does not.
-- It is on the same disk as your saves. A second copy elsewhere (another drive, a NAS) is up to you; the vault's
-  `store/blobs` folder holds files named by their own SHA-256, so any copy tool that adds without deleting works.
+- The local vault normally shares a disk with the saves. Use a separate physical disk or NAS for protection against
+  loss of that disk. A different volume can still be another partition on the same device.
 - Folders the game does not read are not watched unless they hold a `.protect-saves` file, or you name them with
   `--folder` or `SKYRIM_SAVE_DIRS`. Set `SKYRIM_SAVE_DIRS` in the environment or in
   `skyrim-paths.env`. Use absolute paths separated by semicolons on Windows or colons on Linux.
   Quote the whole list in the file, especially if a folder contains spaces. Confirm the folders with
   `python tools/save_vault.py status --folders`.
+
+## Manual mirror and scratch recovery
+
+Choose a mirror folder with an existing parent on the separate disk or NAS. Both the save vault and its sibling INI
+vault are included. The `copy` command previews by default. Use `--apply` while Skyrim and SteamVR are idle to
+verify and publish a snapshot. Existing blobs are hashed again. Previous snapshots and retained blobs stay in place.
+
+```bash
+python tools/save_vault_mirror.py copy --to D:/SkyrimVaultMirror
+python tools/save_vault_mirror.py copy --to D:/SkyrimVaultMirror --apply
+python tools/save_vault_mirror.py status --mirror D:/SkyrimVaultMirror
+python tools/save_vault_mirror.py restore --mirror D:/SkyrimVaultMirror --id VERSION_ID --to C:/Temp/Recovered --apply
+```
+
+Use the version ID from `status`, and pass `--kind config` for an INI. The newest complete snapshot is selected by
+default. Use `--snapshot SNAPSHOT_ID` to select an earlier one. The restore command supports a preview without
+`--apply` and publishes verified files under `restored/` in the new scratch folder. It uses the mirror alone.
+The result is JSON and reports a verified snapshot, a skipped run, or an incomplete operation. Repeat an interrupted
+copy with the same destination to reuse already verified objects. A corrupt object is reported with its path and
+left for review. Scheduling and restoring directly to live folders are outside this manual recovery workflow.
 
 ## What the guard still refuses about saves
 
