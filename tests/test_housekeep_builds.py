@@ -296,6 +296,21 @@ class NewestBuilds(Base):
             for rel in ("CMakeFiles/core.dir/a.obj", "CMakeFiles/core.dir/pch.pch", "core.lib", "vcpkg_installed/x64/lib/z.lib", "vcpkg_installed/vcpkg/status"):
                 self.assertTrue((build / rel).exists(), rel)
 
+    def test_their_workshop_keeps_its_normal_time_while_older_builds_go_sooner(self):
+        """Below the free-space goal older builds may go after six hours. The newest are still in use: nothing about them changes."""
+        below = {"hours": lambda root: 6, "short": lambda root: False}
+        one, two, old = self.tree("one", 49 / 24, shop=True), self.tree("two", 50 / 24, shop=True), self.tree("old", 51 / 24)
+        doc = self.plan(**below)
+        self.assertEqual((self.shop(one, **below), self.shop(two, **below)), (self.SHOP, self.SHOP), "the normal time is over")
+        for build, hours in ((one, 30), (two, 31), (old, 32)):
+            self.age(build, hours / 24)
+        later = self.plan(**below)
+        self.assertEqual([row["path"] for row in later["clean"]], [str(old)])
+        self.assertIn("48 hours", next(row["why"] for row in later["kept"] if row["path"] == str(one)))
+        done = hb.apply(doc, dict(self.cfg, **below), protected=lambda p: "", now=NOW)
+        self.assertEqual({path for path, _ in done["left"] if "build" == Path(path).name}, {str(one), str(two)})
+        self.assertTrue(all((build / rel).exists() for build in (one, two) for rel in self.SHOP))
+
     def test_what_a_debugger_shows_of_the_libraries_stays(self):
         """Their objects point at the sources in blds, and some at a .pdb there: without them a crash shows no source."""
         kept = ("blds/zlib/src/v1-abc/z.c", "blds/zlib/x64-rel/z.pdb", "pkgs/zlib_x64/lib/z.PDB")
@@ -634,6 +649,24 @@ class Libraries(Base):
             with mock.patch.object(hb.housekeep_libraries, "set_aside", side_effect=AssertionError("went on")):
                 done = self.clear(store, dict(doc, libraries=spares), **cfg)
         self.assertEqual(done["bytes"], 0)
+
+    def test_the_newest_keep_theirs_when_there_is_room_again_after_the_last_look_at_all_builds(self):
+        """That look takes minutes on a slow drive, and another build may have been cleaned by then."""
+        store, room, looks, real = self.store(), [False], [], hb.plan
+        for name in ("one", "two"):
+            shutil.rmtree(self.top / name)
+        cfg = dict(self.cfg, libraries="delete", short=lambda root: not room[0])
+        doc = real(cfg, now=NOW)
+        self.assertEqual([bool(row.get("spare")) for row in doc["libraries"]], [True])
+
+        def look(*args, **kwargs):
+            seen = real(*args, **kwargs)
+            room[0] = bool(looks.append(1)) or True
+            return seen
+        with mock.patch.object(hb, "plan", look):
+            done = hb.clear_libraries(doc, cfg, store, self.top.parent / "records", now=NOW)
+        self.assertEqual((len(looks), done["bytes"], [why for _, why in done["left"]]), (1, 0, ["there is room enough again"]))
+        self.assertTrue((self.old / "vcpkg_installed/x64/lib/z.lib").exists())
 
     def test_a_reason_right_after_the_comparison_holds_for_the_ones_after_it(self):
         store = self.store()

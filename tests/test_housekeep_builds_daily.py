@@ -165,6 +165,18 @@ def test_below_the_goal_the_newest_builds_stay_as_long_as_the_next_one_has_room(
     assert objects(cfg) == ({"one", "two"} if stay else set())
 
 
+@pytest.mark.parametrize("missing, stay", [(0, True), (1, False)])
+def test_exactly_enough_room_for_windows_and_the_largest_build_is_enough(install, monkeypatch, missing, stay):
+    cfg, _ = install
+    room = drive(monkeypatch, free=50, windows=16)
+    hd.clean_builds(cfg)                                    # notes how large the largest build is
+    need = 16 * h_GIB + hd.housekeep_space.largest_build(hd._diag(cfg), str(cfg["root"] / "projects"))
+    assert need > 16 * h_GIB
+    room["free"] = need - missing
+    hd.clean_builds(cfg)
+    assert objects(cfg) == ({"one", "two"} if stay else set())
+
+
 def test_the_newest_builds_go_before_the_floor_is_reached(install, monkeypatch):
     cfg, _ = install
     cfg["free_floor_gib"] = 60

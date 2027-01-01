@@ -954,12 +954,12 @@ def clean_builds(cfg, dry=False) -> str:
     act, unseen = allowed and not dry and set(there) <= set(shown), [root for root in there if root not in listed]
     f(cfg, "BUILDS").parent.mkdir(parents=True, exist_ok=True)
     lines = ["# Old builds", "", "Files that CMake and vcpkg make again: all of them from older builds, and from the newest {} of a project only what "
-             "vcpkg built its libraries with; not used for {:g} hours, and not needed by anything (tools/housekeep_builds.py).".format(
-                 settings["keep_newest"], shown_hours),
+             "vcpkg built its libraries with; not used for {:g} hours (the newest: {:g}), and not needed by anything "
+             "(tools/housekeep_builds.py).".format(settings["keep_newest"], shown_hours, settings["idle_hours"]),
              "Made {} by housekeep code {}.".format(datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M"), code_sha256()[:12]),
              "", "## Can go ({})".format(size(doc["clean"])), ""]
     lines += ["- {}  {}{}".format(size([row]), row["path"], ": one of the newest, only vcpkg's workshop" if row.get("newest") else
-                                   ": one of the newest, because the next build has no room" if row.get("spare") else "")
+                                   ": one of the newest: less is free than Windows and the largest build need, or than your minimum" if row.get("spare") else "")
               for row in sorted(doc["clean"], key=lambda r: -r["bytes"])]
     lines += ["", "## Libraries of old builds ({})".format(size(doc["libraries"])), "",
               "What vcpkg installed for them. They go only if vcpkg's own store holds every byte: that is compared right before.{}".format(

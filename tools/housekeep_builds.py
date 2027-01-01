@@ -322,8 +322,9 @@ def _built_with(path, build) -> bool:
     return not (shop.name == "blds" and len(parts) > 2 and parts[1] == "src")
 
 
-def _why_kept(build, cfg, protected, now, live) -> str:
-    hours = cfg["hours"](str(build["root"])) if "hours" in cfg else cfg["idle_hours"]       # asked anew before each build
+def _why_kept(build, cfg, protected, now, live, newest=False) -> str:
+    """NEWEST: one that is still in use, of which only vcpkg's workshop may go. Little free space does not shorten its time."""
+    hours = cfg["hours"](str(build["root"])) if "hours" in cfg and not newest else cfg["idle_hours"]       # asked anew before each build
     if now - build["newest"] < hours * 3600:
         return "written to within {:g} hours".format(hours)
     if build["pinned"] or any(_pinned_above(folder) for folder in build["folders"]):
@@ -392,7 +393,7 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
                 if not build["files"]:
                     why = "one of the newest {} of its project".format(cfg["keep_newest"])
             try:
-                why = why or _why_kept(build, cfg, protected, now, live)
+                why = why or _why_kept(build, cfg, protected, now, live, newest)
             except OSError as error:
                 why = "could not be read ({})".format(error)
         row = {"path": str(build["path"]), "root": str(build.get("root", "")), "size": build.get("size", 0)}
@@ -464,7 +465,7 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
                 build = _study(Path(row["path"]), Path(mine["root"]), check)
                 if row.get("newest"):                       # the rules are asked about what may go, as for the list
                     build["files"] = [f for f in build["files"] if _built_with(f[0], build)]
-                why = _why_kept(build, settings, protected, time.time() if now is None else now, live)
+                why = _why_kept(build, settings, protected, time.time() if now is None else now, live, mine["newest"])
             except (OSError, KeyError) as error:
                 why = "could not be read ({})".format(error)
             except gives_way as error:
@@ -552,6 +553,9 @@ def clear_libraries(doc, cfg, archives, records, protected=lambda path: "", now=
                 raise housekeep_libraries.Stays(ended)
             if tracked(row["folder"]):
                 raise housekeep_libraries.Stays("git tracks files in it")
+            enough = _room_again(mine, settings)            # the look at all builds can take minutes
+            if enough:
+                raise housekeep_libraries.Stays(enough)
             ended = remove(housekeep_libraries.set_aside(proof, records), row)
         except (housekeep_libraries.Stays, OSError) as error:
             done["left"].append((row["folder"], str(error)))
