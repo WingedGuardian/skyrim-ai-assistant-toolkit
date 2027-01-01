@@ -1,5 +1,13 @@
 # Changelog
 
+## v4.8.0 — unreleased
+
+- **The game launchers stop on a Mod Organizer 2 install instead of testing without its mods.** `vr-headless` and
+  `skyrim-launch` start the game from its own folder, where Mod Organizer's mods do not exist, so a test could pass while the
+  mod under test was never loaded. `--without-mo2-mods` runs a test that does not need them.
+- **A test on SE/AE no longer starts the plain game when SKSE is missing.** Without `skse64_loader.exe`, `skyrim-launch` started
+  `SkyrimSE.exe` and said nothing, so no SKSE plugin was loaded. Now it stops; `--vanilla` starts the game without SKSE.
+
 ## v4.7.0 — 2026-12-30
 
 - **The guard reads shell loops.** `for f in Data; do rm -rf "$f"; done` was allowed, although `rm -rf Data` is refused.
@@ -37,10 +45,6 @@
 - **Setup warns when Mod Organizer 2's Root Builder will move the toolkit away.** That plugin moves every file it does not
   know out of the game folder when the game closes, so only the toolkit's dot folders were left. Setup and `skydoctor`
   now find it, and `python tools/root_builder.py` prints the exclusions to add and which files were moved already.
-- **The game launchers stop on a Mod Organizer 2 install instead of testing without its mods.** `vr-headless` and
-  `skyrim-launch` start the game from its own folder, where Mod Organizer's mods do not exist, so a test could pass while the
-  mod under test was never loaded. They now say so and point to Skyrim Autotest, a separate mod that starts the game through
-  Mod Organizer. `--without-mo2-mods` runs a test that does not need them.
 - **Antigravity has its own setup:** `bash setup.sh --agent antigravity` registers the guard's hook, and an update refreshes one
   that you registered by hand with 4.5 or 4.6 (one you changed is left alone, with a warning). The guard now also judges
   tools of MCP servers that Antigravity calls (#79, #80, #81, #82, #83, #84).

@@ -56,15 +56,16 @@ A retry needs fresh approval, with one exception, a **safe retry**: rerun an app
 again if the cause or state is unclear or anything material changed.
 
 **Mod Organizer 2: both launchers start the game WITHOUT its mods** (it shows them only to programs it starts itself), so they
-stop on such an install. Never report a test as passed for a mod that was not loaded. For a test with the user's mods, tell
-them about [Skyrim Autotest](https://www.nexusmods.com/skyrimspecialedition/mods/194830), a separate mod that starts the game
-through Mod Organizer 2; installing it is their decision. Add `--without-mo2-mods` only when the test needs none of them.
+stop on such an install. Never report a test as passed for a mod that was not loaded. For a test with the user's mods, the
+game has to be started through Mod Organizer 2. [Skyrim Autotest](https://www.nexusmods.com/skyrimspecialedition/mods/194830), a
+separate mod, does that; this toolkit has not tested it, so say that too, and installing it is the user's decision. Add
+`--without-mo2-mods` only when the test needs none of them, or when this runs inside Mod Organizer 2 already.
 
 **Every launch goes through the shared launch queue** (`tools/shared_claims.py`), so two sessions, or a Skyrim and
 an X4 session on one machine, never start a game over each other (one queue per PC, without any setup): `bash tools/vr-headless.sh run --desktop <choice>
 --owner <your session name> --queue [--approved-at <when the user approved>]` on Skyrim VR, `python
 tools/skyrim-launch.py run --owner <your session name> --queue [--test-file PATH]... [--game-file PATH]...` on SE/AE
-(it starts skse64_loader.exe, or SkyrimSE.exe with `--vanilla`; the game window opens on the user's desktop and may
+(it starts skse64_loader.exe and refuses without it; `--vanilla` starts SkyrimSE.exe, so without SKSE; the game window opens on the user's desktop and may
 take focus, so say so when asking; DevBench answers on 8920). It waits its turn, claims both
 shared slots for that owner, runs, and releases them afterwards (kept if restoration fails: until `off` succeeds on
 VR, until `shared_claims.py restore --owner NAME` on SE/AE; the run then exits 3).

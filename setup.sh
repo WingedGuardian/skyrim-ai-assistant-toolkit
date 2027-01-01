@@ -787,8 +787,8 @@ if [ -n "$MO2_INSTANCE" ]; then
     echo "    Mods:     $MO2_MODS"
     echo "  NOTE: MO2 builds a VIRTUAL Data/ folder at launch -- there is no merged Data/ on disk."
     echo "        Your mods' real files live under the mods folder above, one folder per mod."
-    echo "        The toolkit's own game tests start the game without them. For tests with your mods, see Skyrim Autotest:"
-    echo "        https://www.nexusmods.com/skyrimspecialedition/mods/194830 (a separate mod, not part of this toolkit)"
+    echo "        The toolkit's own game tests start the game without them. A separate mod, Skyrim Autotest, starts it with them:"
+    echo "        https://www.nexusmods.com/skyrimspecialedition/mods/194830 (not part of this toolkit, and not tested by it)"
     # Root Builder moves the toolkit out of the game folder when the game closes, and nothing else would say why.
     if [ -n "$PYTHON_PATH" ] && [ -f "$GAME_DIR/tools/root_builder.py" ]; then
         _rb="$("$PYTHON_PATH" -B "$GAME_DIR/tools/root_builder.py" --root "$GAME_DIR" --ini "$MO2_INI" 2>/dev/null)" || {

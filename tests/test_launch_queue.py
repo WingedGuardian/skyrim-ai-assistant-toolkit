@@ -16,6 +16,10 @@ def L(tmp_path, monkeypatch):
     led = tmp_path / "claims.json"
     monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(led))
     monkeypatch.setenv("SHARED_CLAIMS_LOCK", str(tmp_path / "claims.lock"))
+    game = tmp_path / "game"                            # the launchers look for SKSE before they queue
+    game.mkdir()
+    (game / "sksevr_loader.exe").touch()
+    monkeypatch.setenv("SKYRIM_GAME_ROOT", str(game))
     return led
 
 

@@ -1976,6 +1976,15 @@ def release_queued_claims(owner) -> None:
               file=sys.stderr)
 
 
+def refuse_without_skse() -> None:
+    try:
+        root = Path(skyrim_paths.game_root()[0])
+    except ValueError as e:
+        raise Refused(str(e))
+    if not (root / "sksevr_loader.exe").is_file():
+        raise Refused("no sksevr_loader.exe in {}: SKSE VR is required to launch the game".format(root))
+
+
 def cmd_launch(desktop) -> dict:
     """Start SteamVR and the game for a prepared (`on`) session and record what this run owns."""
     from vr_background_desktop import parse_start
@@ -1993,8 +2002,7 @@ def cmd_launch(desktop) -> dict:
     test_context = open_context(st, "test_context")
     emulator_context = open_context(st, "emu_context") if emu_entries(st) else None
     touch_claim(CLAIM_OWNER)
-    if not p["loader"].is_file():
-        raise Refused("no sksevr_loader.exe in {}: SKSE VR is required to launch the game".format(p["game"]))
+    refuse_without_skse()
     try:
         running = read_processes()
     except ProcessReadError as e:
@@ -2489,9 +2497,11 @@ def main(argv) -> int:
             return cmd_stop(force_hung=len(args) == 2)
         if args[0] == "emu" and len(args) == 2:
             return cmd_emu(args[1])
+        without = ""
         if args[0] in ("run", "launch"):          # what is wrong is told now, not after hours in the queue
             if skyrim_paths.WITHOUT_MO2_MODS in args:
                 args.remove(skyrim_paths.WITHOUT_MO2_MODS)
+                without = " " + skyrim_paths.WITHOUT_MO2_MODS
             elif skyrim_paths.mo2_mods_missing():
                 raise Refused(skyrim_paths.mo2_mods_missing())
             startup_wait()
@@ -2525,6 +2535,9 @@ def main(argv) -> int:
             flags = args[1:i] + args[i + 2:]
             allowed = {"--park", "--emu", "--force"} if args[0] == "run" else set()
             if desktop in ("background", "current") and set(flags) <= allowed and len(set(flags)) == len(flags):
+                refuse_without_skse()
+                if skyrim_paths.mo2_gone():
+                    print(skyrim_paths.mo2_gone(), file=sys.stderr, flush=True)
                 if args[0] == "launch":
                     print(json.dumps(cmd_launch(desktop), indent=2))
                     return 0
@@ -2532,7 +2545,7 @@ def main(argv) -> int:
                     wait_for_turn(CLAIM_OWNER, desktop, queue["reason"], queue["approved_at"], queue["timeout"],
                                   files=queue["files"], game_files=queue["game_files"])
                     if queue["hold"]:
-                        again = " ".join(["run", "--desktop", desktop] + list(flags) + ["--owner", CLAIM_OWNER])
+                        again = " ".join(["run", "--desktop", desktop] + list(flags) + ["--owner", CLAIM_OWNER]) + without
                         if "--emu" in flags and desktop == "background" and not (load_state() or {}).get("emu"):
                             # `run --desktop background --emu` refuses until the driver is in place (it needs Steam
                             # closed, the background desktop needs it open): name those steps first (round-2 N7).

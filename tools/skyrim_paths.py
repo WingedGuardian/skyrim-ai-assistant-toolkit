@@ -53,14 +53,17 @@ def exe_version(path: Path):
     return tuple(int(part) for part in match.groups()) if match else None
 
 
-def _recorded(key: str) -> str:
-    """What setup wrote down for KEY in skyrim-paths.env, or ""."""
+def _all_recorded(key: str) -> list:
+    """What setup wrote down for KEY in skyrim-paths.env."""
     try:
         from skyguard import paths
-        values = paths.read_install(str(Path(__file__).resolve().parent.parent), {}).values(key)
+        return list(paths.read_install(str(Path(__file__).resolve().parent.parent), {}).values(key))
     except (ImportError, OSError, ValueError):
-        return ""
-    return values[0] if values else ""
+        return []
+
+
+def _recorded(key: str) -> str:
+    return next(iter(_all_recorded(key)), "")
 
 
 WITHOUT_MO2_MODS = "--without-mo2-mods"          # the launchers' option: the test is meant to run without them
@@ -76,16 +79,31 @@ def inside_mo2() -> bool:
     return any(find(name) for name in ("usvfs_x64.dll", "usvfs_x86.dll"))
 
 
+def _mo2_mods() -> list:
+    """The mods folders of the Mod Organizer 2 instances this install uses, as named by the environment or by setup."""
+    named = os.environ.get("SKYRIM_MO2_MODS")
+    return [folder for value in ([named] if named else _all_recorded("SKYRIM_MO2_MODS")) for folder in value.split(os.pathsep) if folder]
+
+
 def mo2_mods_missing() -> str:
     """Why a game started from its own folder would be the wrong test here, or "". Mod Organizer 2 shows its mods only to
     programs it starts itself, so the game would run without them, and the result would look like any other."""
-    mods = os.environ.get("SKYRIM_MO2_MODS") or _recorded("SKYRIM_MO2_MODS")
-    if not mods or not Path(mods).is_dir() or inside_mo2():
+    mods = [folder for folder in _mo2_mods() if Path(folder).is_dir()]
+    if not mods or inside_mo2():
         return ""
     return ("this install uses Mod Organizer 2 ({}), and this launcher starts the game from its own folder: none of those mods "
-            "would be loaded. For a test with them, tell the user about Skyrim Autotest, a separate mod that starts the game "
-            "through Mod Organizer 2: https://www.nexusmods.com/skyrimspecialedition/mods/194830 . If the test does not need "
-            "them, add {}".format(mods, WITHOUT_MO2_MODS))
+            "would be loaded. A test with them has to start the game through Mod Organizer 2. A separate mod, Skyrim Autotest, does "
+            "that (https://www.nexusmods.com/skyrimspecialedition/mods/194830); this toolkit has not tested it. If the test does not "
+            "need those mods, or this was started from inside Mod Organizer 2, add {}".format(", ".join(mods), WITHOUT_MO2_MODS))
+
+
+def mo2_gone() -> str:
+    """A note when Mod Organizer 2 was recorded but is not where it was: whether mods would be missing cannot be told then."""
+    named = _mo2_mods()
+    if not named or any(Path(folder).is_dir() for folder in named):
+        return ""
+    return ("note: setup recorded Mod Organizer 2 mods in {}, which is not there now. If you still use them, this test runs without "
+            "them; otherwise run setup again to clear the record".format(", ".join(named)))
 
 
 def _windows_folder(csidl: int) -> str:

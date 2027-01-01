@@ -14,8 +14,8 @@ queue. The SE/AE counterpart of tools/vr-headless.py (Skyrim VR), with the same 
     rewrites during the run that must go back, e.g. SkyrimNet's settings; never saves) are backed up when the turn
     starts. `--hold` stops at the turn (exit 10) for a launch the user reconfirms; the reconfirmed run then goes
     WITHOUT --queue and takes over the held turn (a second turn would back the files up again).
- 3. It seals the listed files and starts the game: skse64_loader.exe when present, else SkyrimSE.exe (`--vanilla`
-    forces SkyrimSE.exe). The game opens its window on the CURRENT desktop and may take focus: tell the user
+ 3. It seals the listed files and starts the game: skse64_loader.exe, and refuses without it (`--vanilla`
+    starts SkyrimSE.exe, for a test without SKSE). The game opens its window on the CURRENT desktop and may take focus: tell the user
     before the launch. DevBench answers on port 8920 (or the port in Data/SKSE/Plugins/devbench/runtime.json).
  4. It waits until the game exits (a Steam relaunch of the game is followed), then restores the listed files
     (keeping other sessions' edits) and releases the turn. Only a game process that closed within a minute of
@@ -89,8 +89,8 @@ def game_dir() -> Path:
         raise Refused(str(e))
 
 
-def pick_program(root: Path, vanilla: bool) -> Path:
-    """The program to start, or Refused with the reason. VR has its own launcher; LE is not supported."""
+def refuse_wrong_game(root: Path) -> Path:
+    """The game's own program in ROOT, or Refused: VR has its own launcher; LE is not supported."""
     if (root / VR_EXE).is_file():
         raise Refused("{} is a Skyrim VR install: start it with `python tools/vr-headless.py run --desktop <choice> "
                       "--owner NAME --queue`".format(root))
@@ -98,10 +98,20 @@ def pick_program(root: Path, vanilla: bool) -> Path:
     if not game.is_file():
         raise Refused("no {} in {}: this launcher is for Skyrim Special Edition / Anniversary Edition (set "
                       "SKYRIM_GAME_ROOT if the game is elsewhere)".format(GAME_EXE, root))
-    loader = root / LOADER
-    if not vanilla and loader.is_file():
-        return loader
     return game
+
+
+def pick_program(root: Path, vanilla: bool) -> Path:
+    """The program to start, or Refused with the reason. Never the plain game in place of a missing loader: no SKSE plugin
+    would be loaded, and the result would look like any other."""
+    game, loader = refuse_wrong_game(root), root / LOADER
+    if vanilla:
+        return game
+    if not loader.is_file():
+        raise Refused("no {} in {}: the game would start without SKSE, so no SKSE plugin, DevBench included, would be loaded. Install "
+                      "SKSE for this game version in the game folder, or add --vanilla for a test without it. SKSE does not exist for "
+                      "the Epic and Game Pass versions".format(LOADER, root))
+    return loader
 
 
 def game_processes() -> list:
@@ -272,10 +282,13 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
         parent_turn=False, without_mo2_mods=False) -> int:
     import skyrim_paths
     root = game_dir()
-    program = pick_program(root, vanilla)
+    refuse_wrong_game(root)
     missing = "" if without_mo2_mods else skyrim_paths.mo2_mods_missing()
-    if missing:                             # told now, not after hours in the queue
+    if missing:                             # told now, not after hours in the queue, and before a loader that only MO2 shows
         raise Refused(missing)
+    program = pick_program(root, vanilla)
+    if skyrim_paths.mo2_gone():
+        print(skyrim_paths.mo2_gone(), file=sys.stderr, flush=True)
     refuse_running_game()
     refuse_without_steam(root)
     vr = vr or _vr()
