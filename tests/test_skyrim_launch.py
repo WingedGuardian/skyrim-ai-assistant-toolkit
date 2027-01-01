@@ -61,6 +61,9 @@ class FakeQueue:
     def release_queued_claims(self, owner):
         self.calls.append("release")
 
+    def give_turn_back(self, owner):
+        self.calls.append("give back")
+
     def release_live_test(self, name):
         self.calls.append("release-live")
 
@@ -123,21 +126,17 @@ def test_a_queued_run_waits_for_a_running_game_and_looks_again_after_its_turn(sl
     assert order == [("refuse_without_steam", 0), ("refuse_running_game", 1), ("refuse_without_steam", 1)]
 
 
-@pytest.mark.parametrize("listed", [True, False], ids=["with listed files", "without"])
 @pytest.mark.parametrize("who", ["refuse_running_game", "claim_live_test"])
-def test_a_refusal_after_the_turn_gives_the_turn_back(sl, tmp_path, monkeypatch, capsys, who, listed):
+def test_a_refusal_after_the_turn_gives_the_turn_back(sl, tmp_path, monkeypatch, who):
     queue = FakeQueue()
-    started, popen = wire(sl, monkeypatch, game(tmp_path, "SkyrimSE.exe", "skse64_loader.exe"), queue, [], listed=listed)
-    still = [True, True, False]
-    monkeypatch.setattr(sl, "game_still_running", lambda: still.pop(0) if still else False)
+    started, popen = wire(sl, monkeypatch, game(tmp_path, "SkyrimSE.exe", "skse64_loader.exe"), queue, [])
 
     def refuse(*args):
         raise sl.Refused("not now")
     monkeypatch.setattr(queue if who == "claim_live_test" else sl, who, refuse)
     with pytest.raises(sl.Refused, match="not now"):
         call(sl, queue, popen)
-    assert queue.calls[1:] == ["restore", "release"] and not started
-    assert (still == []) is listed, "listed files are never put back under a running game"
+    assert queue.calls[1:] == ["give back"] and not started, "this run changed nothing, so it puts nothing back"
 
 
 def test_a_refused_run_under_a_parents_turn_leaves_that_turn_alone(sl, tmp_path, monkeypatch):

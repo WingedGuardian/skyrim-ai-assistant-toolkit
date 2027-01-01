@@ -295,10 +295,10 @@ def turn_parent(owner, path=None, alive=process_alive, pid=None, ancestors=ances
     ledger = Ledger(Path(path) if path else _queue_ledger(owner))
     holders = set()
     for slot in SLOTS:
-        turn = _turn_holder(ledger.details(slot))
-        held = turn.get("pid")
-        if (ledger.value.get(slot) == owner and held is not None and int(held) != pid
-                and alive(int(held), str(turn.get("pid_start") or ""))):
+        details = ledger.details(slot) or {}
+        held = details.get("pid")
+        if (ledger.value.get(slot) == owner and _queued_turn(details) and held is not None and int(held) != pid
+                and alive(int(held), str(details.get("pid_start") or ""))):
             holders.add(int(held))
     if not holders:
         return None
@@ -318,21 +318,12 @@ def _refuse_second_run(ledger, owner, pid, alive) -> None:
     are this owner's already, so PID would get a turn at once and could start a second game."""
     for slot in SLOTS:
         details = ledger.details(slot) if ledger.value.get(slot) == owner else None
-        for row in (_turn_holder(details), _child_run(details)) if _turn_holder(details) else ():
+        for row in (details, _child_run(details)) if _queued_turn(details) else ():
             holder = row.get("pid")
             if holder is not None and int(holder) != int(pid) and alive(int(holder), str(row.get("pid_start") or "")):
                 raise Refused("{!r} already has a turn that still runs in process {}; give this run its own owner name, or, "
                               "when that process started this run, start it with --parent-turn instead of --queue".format(
                                   owner, holder))
-
-
-def _turn_holder(details) -> dict:
-    """{"pid", "pid_start"} of the process a queue turn was given to, as this row records it, or {}. On a slot its owner held
-    before, the older claim stays and the turn is a field of its own."""
-    if _queued_turn(details):
-        return details
-    turn = (details or {}).get("turn")
-    return turn if isinstance(turn, dict) and isinstance(turn.get("pid"), int) else {}
 
 
 def _queued_turn(details) -> bool:
@@ -354,7 +345,7 @@ def join_parent_turn(owner, pid, parent, path=None, now=None, alive=process_aliv
     with _Lock(lock_path(ledger_file)):
         ledger = Ledger(ledger_file)
         rows = [(slot, ledger.details(slot)) for slot in SLOTS if ledger.value.get(slot) == owner]
-        rows = [(slot, d) for slot, d in rows if int(_turn_holder(d).get("pid") or 0) == int(parent)]
+        rows = [(slot, d) for slot, d in rows if _queued_turn(d) and int(d.get("pid") or 0) == int(parent)]
         if not rows:
             raise Refused("{!r}'s turn is not held by process {}".format(owner, parent))
         for slot, details in rows:
@@ -1005,7 +996,7 @@ def claim(slot, owner, reason, pid=None, session=None, path=None, also_free=(), 
         if same:
             # A re-claim keeps the turn's obligations: its backed-up files and a pending restoration stay recorded, so
             # release still refuses until they are restored, and a queued turn stays the queue's (4.5.0 review F2).
-            for field in ("context", "restore_pending", "restore_pending_all", "child_run", "launch", "turn"):
+            for field in ("context", "restore_pending", "restore_pending_all", "child_run", "launch", "earlier_claim"):
                 if previous.get(field):
                     row[field] = previous[field]
             if str(previous.get("reason") or "").startswith("queued launch: "):
@@ -1136,11 +1127,22 @@ def release(slot, owner, path=None, now=None, give_up=False) -> dict:
         if pending and not give_up:
             raise Refused("{} (or with the runner that wrote that file). Only on the user's word, when it can never finish: "
                           "shared_claims.py release {} --owner {} --give-up".format(_not_finished(pending), slot, owner))
-        ledger.value[slot] = None
+        earlier = _earlier_claim(ledger.details(slot))
+        if earlier:
+            ledger.table(DETAILS)[key(slot)] = dict(earlier, last_activity=stamp(now))
+        else:
+            ledger.value[slot] = None
         ledger.save(now)
-        _log(ledger_file, {"at": stamp(now), "event": "release", "slot": slot, "owner": owner} if not pending else
-             {"at": stamp(now), "event": "release-given-up", "slot": slot, "owner": owner, "state_file": pending})
-    return {"slot": slot, "released": True, **({"given_up": pending} if pending else {})}
+        _log(ledger_file, {"at": stamp(now), "event": "release", "slot": slot, "owner": owner, **({"back_to": earlier.get("reason")} if earlier else {})}
+             if not pending else {"at": stamp(now), "event": "release-given-up", "slot": slot, "owner": owner, "state_file": pending})
+    return {"slot": slot, "released": True, **({"given_up": pending} if pending else {}), **({"back_to": earlier.get("reason")} if earlier else {})}
+
+
+def _earlier_claim(details) -> dict:
+    """The claim its owner held on this slot before a queue turn took it over, or {}. Releasing the turn puts it back, so a
+    run never ends a claim made for other work, and meanwhile the slot says one thing: whose turn it is."""
+    earlier = (details or {}).get("earlier_claim") if _queued_turn(details) else None
+    return earlier if isinstance(earlier, dict) and earlier.get("owner") == details.get("owner") else {}
 
 
 class StillRunning(Refused):
@@ -1609,9 +1611,8 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None, not_y
             if not isinstance(ticket.get("files"), list):
                 raise Refused(NO_FILES.format(owner))
         bare = [slot for slot in SLOTS if ledger.value.get(slot) == owner and ledger.details(slot) is None]
-        if bare and (ticket.get("files") or ticket.get("game_files")):
-            # Its backup could not be recorded on a name-only claim, so the turn's files would never be restored
-            # (4.5.0 review A-L1).
+        if bare:
+            # Neither the turn nor a backup could be recorded on a name-only claim (4.5.0 review A-L1).
             raise Refused("{!r} holds {} by name only (an older claim with no details); release it with "
                           "`shared_claims.py release SLOT --owner {}` and queue again".format(owner, ", ".join(bare), owner))
         for slot in SLOTS:
@@ -1653,28 +1654,23 @@ def take_turn(owner, path=None, now=None, alive=process_alive, games=None, not_y
         tickets.pop(0)
         launch = {"desktop": ticket.get("desktop"), "undisturbed": bool(ticket.get("undisturbed"))}     # for who shares the PC
         for slot in SLOTS:
+            earlier = None
             if slot in ended_play:                        # kept, the row would let anyone release this run
                 ledger.table(DETAILS).pop(key(slot))
                 ledger.value[slot] = None
             if ledger.value.get(slot) == owner:
-                # Already OWNER's before this turn (a claim for other work): it stays that claim, so the run's
-                # cleanup (release_queued_claims: "queued launch" slots only) never releases it (review 2026-12-08).
-                if ledger.details(slot) is not None:
-                    ledger.details(slot)["last_activity"] = stamp(now)
-                    # Its own run is not waiting on the user: while it prepares or restores no game runs, and the
-                    # mark would let another test in mid-run (review 2026-12-21, C1).
-                    ledger.details(slot).pop("awaiting_user", None)
-                    ledger.details(slot).pop("rewritten_by_another_tool", None)     # the owner acting
-                    ledger.details(slot)["launch"] = launch
-                    ledger.details(slot)["turn"] = {name: ticket[name] for name in ("ticket", "pid", "pid_start")}
-                    if context:
-                        ledger.details(slot)["context"] = context
-                continue
+                # Already OWNER's before this turn (a claim for other work): it comes back when the turn is released
+                # (_earlier_claim; review 2026-12-08). Not its marks: OWNER's own run does not wait for the user (review
+                # 2026-12-21, C1), and OWNER acting restores trust.
+                earlier = {name: value for name, value in ledger.details(slot).items() if name not in (
+                    "awaiting_user", "rewritten_by_another_tool", "context", "child_run", "earlier_claim")}
             ledger.value[slot] = owner
             ledger.table(DETAILS)[key(slot)] = {
                 "owner": owner, "kind": "process", "pid": ticket["pid"], "pid_start": ticket["pid_start"],
                 "session": ticket.get("session"), "reason": "queued launch: " + str(ticket.get("reason")),
                 "claimed_at": stamp(now), "last_activity": stamp(now), "launch": launch}
+            if earlier:
+                ledger.details(slot)["earlier_claim"] = earlier
             if context:
                 ledger.details(slot)["context"] = context
             ledger.table(RELEASES).pop(key(slot), None)
@@ -1697,6 +1693,34 @@ def _say(**row) -> None:
         pass
 
 
+def _warn(text) -> None:
+    try:
+        print(text, file=sys.stderr, flush=True)
+    except (OSError, ValueError):   # silent-ok: as for _say
+        pass
+
+
+def _my_turn(owner, path) -> list:
+    """The slots OWNER's turn holds for this process: another run may have the same owner name."""
+    ledger = Ledger(Path(path) if path else _queue_ledger(owner))
+    rows = [(slot, ledger.details(slot) or {}) for slot in SLOTS if ledger.value.get(slot) == owner]
+    return [slot for slot, row in rows if _queued_turn(row) and row.get("pid") == os.getpid()]
+
+
+def give_back(owner, path=None) -> list:
+    """End a turn of this process that started and staged nothing -> the slots released. Its listed files stay as they are
+    now: what changed in them meanwhile is not this run's, for example the user's own settings."""
+    slots = _my_turn(owner, path)
+    files = test_files(owner, path) if slots else None
+    if files and not files["restored"]:
+        changed = _owned_context(owner, path).abandon()["changed"]
+        if changed:
+            _say(left_as_they_are={"files": changed, "why": "changed since the turn came, and not by this run", "originals": files["folder"]})
+    for slot in slots:
+        release(slot, owner, path=path)
+    return slots
+
+
 def wait_for_turn(owner, reason, desktop, approved_at=None, timeout_min=480, files=(), game_files=(), undisturbed=False,
                   honors_holds=False, path=None, poll=10.0, sleep=time.sleep, clock=time.monotonic) -> dict:
     """Queue this process and wait until it is first and the install is free; the turn claims both slots for OWNER, bound to
@@ -1711,12 +1735,12 @@ def wait_for_turn(owner, reason, desktop, approved_at=None, timeout_min=480, fil
         raise Refused("a run may wait 1 to {} minutes; an approval does not last longer".format(most))
     ticket = enqueue(owner, reason, os.getpid(), desktop, approved_at=approved_at, path=path, honors_holds=honors_holds, undisturbed=undisturbed,
                      files=[str(Path(f).resolve()) for f in files], game_files=[str(Path(f).resolve()) for f in game_files])
-    private = private_ledger_note()
-    if private and path is None:
-        print("note: " + private, file=sys.stderr, flush=True)
-    _say(queued=ticket)
     deadline, last, played = clock() + timeout_min * 60.0, None, None
     try:
+        private = private_ledger_note()
+        if private and path is None:
+            _warn("note: " + private)
+        _say(queued=ticket)
         while True:
             if last is not None and clock() >= deadline:
                 raise Refused("queue wait timed out after {} min ({}); ticket removed".format(timeout_min, last))
@@ -1743,10 +1767,10 @@ def wait_for_turn(owner, reason, desktop, approved_at=None, timeout_min=480, fil
     except BaseException:
         try:
             if not dequeue(owner, path=path, pid=os.getpid())["removed"]:
-                _finish_run(owner, path, wait=False)            # interrupted right after the turn came: nothing was changed yet
+                give_back(owner, path)                          # interrupted right after the turn came
         except (Refused, Unknown, OSError, ValueError) as error:
-            print("WARNING: the queue ticket was not removed ({}); `python tools/shared_claims.py dequeue --owner {}`".format(error, owner),
-                  file=sys.stderr)
+            _warn("WARNING: the place in the queue was not given up ({0}). `python tools/shared_claims.py status` shows what is left: `dequeue "
+                  "--owner {1}` removes a ticket, `restore --owner {1}` and then `release SLOT --owner {1}` end a turn".format(error, owner))
         raise
 
 
@@ -1799,9 +1823,9 @@ def run_command(command, owner, path=None, **queue) -> int:
     return code or (3 if unfinished or not_restored else 0)
 
 
-def _finish_run(owner, path, wait=True) -> tuple:
+def _finish_run(owner, path) -> tuple:
     """Put OWNER's listed files back and release what its queue turn claimed -> (why the turn is kept, or ""; the files that
-    somebody else changed too, so that they stay as they are and their originals in the journal). WAIT: for a game that still
+    somebody else changed too, so that they stay as they are and their originals in the journal). Waits for a game that still
     runs and for a launcher that the command started under this turn and left behind."""
     said, not_restored = None, []
 
@@ -1811,29 +1835,24 @@ def _finish_run(owner, path, wait=True) -> tuple:
             said = why
             _say(waiting={"waiting_for": why})
         time.sleep(RUN_POLL_S)
-
-    def mine():
-        """The slots whose turn was given to this process: another run may have the same owner name."""
-        ledger = Ledger(Path(path) if path else _queue_ledger(owner))
-        return [slot for slot in SLOTS if ledger.value.get(slot) == owner and _turn_holder(ledger.details(slot)).get("pid") == os.getpid()]
     while True:
         try:
-            files = test_files(owner, path) if mine() else None
+            slots = _my_turn(owner, path)
+            for slot in slots:
+                _refuse_under_a_run(Ledger(Path(path) if path else _queue_ledger(owner)).details(slot), slot)
+            files = test_files(owner, path) if slots else None
             if files and not files["restored"]:
                 running = running_games()
-                if running and wait:
+                if running:
                     again("{} still runs; the listed files are put back when it has closed".format(", ".join(running)))
                     continue
                 report = restore(owner, path)
                 not_restored = sorted(report.get("kept") or ())
                 _say(restored=report)
-            for slot in mine():
-                if _queued_turn(Ledger(Path(path) if path else _queue_ledger(owner)).details(slot)):    # not one it held before
-                    release(slot, owner, path=path)
+            for slot in slots:
+                release(slot, owner, path=path)
             return "", not_restored
         except StillRunning as error:
-            if not wait:
-                return str(error), not_restored
             again(str(error))
         except (Refused, Unknown, OSError, ValueError) as error:
             return str(error), not_restored

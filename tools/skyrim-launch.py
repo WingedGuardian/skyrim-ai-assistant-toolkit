@@ -321,7 +321,7 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
             refuse_without_steam(root)
             claimed = vr.claim_live_test(owner)
         except BaseException:
-            give_turn_back(vr, owner, sleep)
+            vr.give_turn_back(owner)        # nothing was started or staged: nothing is put back either
             raise
     else:
         claimed = vr.claim_live_test(owner)
@@ -390,22 +390,6 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
         return 3
     return 0 if appeared else 4
 
-
-def give_turn_back(vr, owner, sleep=time.sleep) -> None:
-    """A queued run that got its turn and then may not start: put its listed files back and free the slots, as after a run.
-    Files are never put back under a running game, so with listed files this waits for one to close."""
-    said = False
-    while turn_lists_files(owner) and game_still_running():
-        if not said:
-            print("this run does not start, and a game runs: its listed files are put back and its turn is given back when that "
-                  "game has closed", file=sys.stderr, flush=True)
-            said = True
-        sleep(5)
-    vr.restore_test_files(owner)
-    if test_files_restored(owner):
-        vr.release_queued_claims(owner)
-    else:
-        say_restoration_unfinished(owner, "once the game has closed")
 
 
 def say_restoration_unfinished(owner, when) -> None:

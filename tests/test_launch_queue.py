@@ -233,14 +233,14 @@ def test_a_turn_keeps_a_claim_its_owner_already_held_so_the_run_never_releases_i
     sc.enqueue("a", "test", ME, "background", alive=live, files=[])
     assert sc.take_turn("a", alive=live, games=lambda: [])["turn"] is True
     ledger = sc.Ledger(L)
-    assert ledger.details("active_shared_config_owner")["reason"] == "config work"
-    assert ledger.details("active_live_test_owner")["reason"].startswith("queued launch")
+    assert all(ledger.details(slot)["reason"].startswith("queued launch") for slot in sc.SLOTS), "one turn, for every reader"
     vrh = _vrh()
     monkeypatch.setattr(sc, "ledger_path", lambda *a: L)
     vrh.release_queued_claims("a")
-    after = sc.Ledger(L).value
-    assert after["active_shared_config_owner"] == "a"          # red if the earlier claim was released
-    assert after["active_live_test_owner"] is None
+    after = sc.Ledger(L)
+    assert after.value["active_shared_config_owner"] == "a"     # red if the earlier claim was released
+    assert after.details("active_shared_config_owner")["reason"] == "config work"
+    assert after.value["active_live_test_owner"] is None
 
 
 def test_a_waiting_poll_does_not_rewrite_the_ledger(L):
@@ -1776,3 +1776,19 @@ def test_the_vr_launcher_queues_as_a_launch_the_holds_apply_to_and_ends_its_wait
     with pytest.raises(vrh.Refused, match="needs a decision, not a queue wait") as refused:
         vrh.wait_for_turn("t", "background", "r", None, 240, poll=10.0, sleep=lambda s: None, clock=lambda: 0.0)
     assert str(marker) in str(refused.value) and sc.queue_status() == []
+
+
+def test_a_vr_run_that_may_not_start_undoes_nobodys_change(L, tmp_path, monkeypatch, capsys):
+    """The user changed a setting between the turn and the refusal. The run itself never got to change anything."""
+    vrh, settings = _vrh(), tmp_path / "SkyrimNet.yaml"
+    settings.write_text("a: 1")
+    monkeypatch.setattr(vrh, "startup_wait", lambda: None)
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+
+    def refused(*args, **kwargs):
+        settings.write_text("a: 2")
+        raise vrh.Refused("a game runs")
+    monkeypatch.setattr(vrh, "cmd_run", refused)
+    assert vrh.main(["run", "--desktop", "background", "--owner", "me", "--queue", "--game-file", str(settings)]) == 2
+    assert settings.read_text() == "a: 2" and "left_as_they_are" in capsys.readouterr().out
+    assert [sc.Ledger(L).value[slot] for slot in sc.SLOTS] == [None, None]

@@ -144,6 +144,9 @@ def test_the_holders_own_queued_run_clears_its_mark_so_no_test_cuts_in(L):
     sc.enqueue("probe", "r", OTHER, "background", alive=live, files=[])
     waiting = sc.take_turn("probe", alive=live, games=none)
     assert waiting["turn"] is False and sc.Ledger(L).value[CONFIG] == "dev"
+    sc.release(CONFIG, "dev")                    # the run is over, the claim from before it is back
+    back = sc.Ledger(L).details(CONFIG)
+    assert back["reason"].startswith("swap in") and "awaiting_user" not in back
 
 
 def test_a_queued_test_on_the_users_desktop_does_not_take_an_awaiting_slot(L):

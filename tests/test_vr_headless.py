@@ -2098,7 +2098,7 @@ def test_give_up_changes_nothing_when_the_restore_works(tree, capsys):
     assert snapshot(tree) == before and "GIVEN UP" not in capsys.readouterr().out
 
 
-def test_give_up_still_refuses_while_the_game_runs(tree, monkeypatch, capsys):
+def test_give_up_still_refuses_while_the_owned_game_runs(tree, monkeypatch, capsys):
     mod = tree["mod"]
     damaged_backup(tree)
     monkeypatch.setattr(mod, "owned_running", lambda st: [{"Id": 5, "ProcessName": "SkyrimVR", "Path": "x", "StartTime": "y"}])
@@ -2117,22 +2117,52 @@ def test_give_up_still_refuses_while_another_owner_holds_a_slot(tree, monkeypatc
     assert "another owner" in capsys.readouterr().err and (tree["tmp"] / "state" / "state.json").exists()
 
 
-@pytest.mark.parametrize("running", [True, False])
-def test_give_up_sets_a_damaged_record_aside_only_while_no_game_runs(tree, monkeypatch, capsys, running):
-    """Without the record nobody can tell whose game runs, nor what was changed."""
+def claims_held(monkeypatch, tree, owner, pid=None):
+    import shared_claims
+    monkeypatch.setattr(shared_claims, "Ledger", lambda path: SimpleNamespace(value={slot: owner for slot in shared_claims.SLOTS}, trusted=lambda: True,
+                                                                              details=lambda _slot: {"owner": owner, "pid": pid, "pid_start": "x"}))
+
+
+@pytest.mark.parametrize("record", ["{", "{}", "null", "[]", '{"files": []}'])
+def test_give_up_sets_a_record_that_cannot_be_used_aside(tree, monkeypatch, capsys, record):
+    """An empty record used to count as no session: `off` said all was well, and the slots could still not be released."""
     mod, state = tree["mod"], tree["tmp"] / "state"
     assert mod.main(["on"]) == 0
-    (state / "state.json").write_text("{", encoding="utf-8")
+    (state / "state.json").write_text(record, encoding="utf-8")
     assert mod.main(["off"]) == 2 and "--give-up" in capsys.readouterr().err
-    monkeypatch.setattr(mod, "read_processes", lambda: [{"Id": 5, "ProcessName": "SkyrimVR"}] if running else [])
-    assert mod.main(["off", "--give-up"]) == (2 if running else 0)
+    claims_held(monkeypatch, tree, None)
+    assert mod.main(["off", "--give-up"]) == 0
+    said = capsys.readouterr().out
+    assert "SkyrimNet's database was NOT put back" in said and "test-context-runs" in said
+    assert [p.read_text(encoding="utf-8") for p in state.glob("state-closed-*.json")] == [record]
+
+
+@pytest.mark.parametrize("who", ["a game", "another owner", "its own owner's live run", "unknown"])
+def test_without_a_usable_record_nothing_is_set_aside_while_somebody_works(tree, monkeypatch, capsys, who):
+    """It could be the record of a run that prepares or restores this moment."""
+    mod, state = tree["mod"], tree["tmp"] / "state" / "state.json"
+    assert mod.main(["on"]) == 0
+    state.write_text("{", encoding="utf-8")
+    mod.CLAIM_OWNER = "me"
+    claims_held(monkeypatch, tree, {"another owner": "somebody", "its own owner's live run": "me"}.get(who), pid=4711)
+    import shared_claims
+    monkeypatch.setattr(shared_claims, "process_alive", lambda pid, start: True)
+    if who == "a game":
+        monkeypatch.setattr(mod, "read_processes", lambda: [{"Id": 5, "ProcessName": "skyrimvr"}])
+    elif who == "unknown":
+        monkeypatch.setattr(shared_claims, "Ledger", lambda path: (_ for _ in ()).throw(OSError("unreadable")))
+    assert mod.main(["off", "--give-up"]) == 2
+    assert state.read_text(encoding="utf-8") == "{"
+    assert {"a game": "skyrimvr", "another owner": "somebody", "its own owner's live run": "4711", "unknown": "unreadable"}[who] in capsys.readouterr().err
+
+
+def test_giving_up_leaves_the_decision_about_skyrimnet_to_the_user(tree, monkeypatch, capsys):
+    mod = tree["mod"]
+    damaged_backup(tree)
+    monkeypatch.setattr(mod, "skyrimnet_db_step", lambda st, choice=None: {"held": True, "reason": "your own play may be in it"})
+    assert mod.main(["off", "--give-up"]) == 4
     said = capsys.readouterr()
-    assert (state / "state.json").exists() is running
-    if running:
-        assert "SkyrimVR" in said.err
-    else:
-        assert "SkyrimNet's database was NOT put back" in said.out and "test-context-runs" in said.out
-        assert [p.read_text(encoding="utf-8") for p in state.glob("state-closed-*.json")] == ["{"]
+    assert "--skyrimnet-db restore" in said.err and "VR is back to normal" not in said.err + said.out and "GIVEN UP" in said.out
 
 
 def test_a_new_session_can_start_after_giving_up(tree):

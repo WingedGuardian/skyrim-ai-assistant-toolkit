@@ -258,6 +258,26 @@ class DeclaredFiles:
     def restored(self):
         return self._load("restored")
 
+    def abandon(self):
+        """Close the journal of a run that started and staged nothing: every file stays as it is now. What changed since the
+        capture was somebody else's doing, and putting the original back would undo it. The originals stay in the journal."""
+        if self._load("sealed") is not None:
+            raise DeclaredConflict("this run was sealed for launch; its files have to be restored")
+        done = self.restored()
+        if done is not None:
+            return dict(done, changed=done.get("changed", []))
+        manifest, changed = self.manifest(), []
+        for row in manifest["files"]:
+            try:
+                same = _digest(Path(row["path"])) == row["original"]
+            except (OSError, DeclaredRetry):       # in use right now: nobody needs its content here
+                same = False
+            if not same:
+                changed.append(row["path"])
+        report = {"owner": manifest["owner"], "run": manifest["run"], "abandoned": True, "changed": changed, "kept": {}}
+        self._record("restored", report)
+        return report
+
     def restore(self, give_up=False):
         """GIVE_UP (the user's decision only, `restore --give-up`): a file that still fails with an OS error is
         recorded under "kept" instead of retried, so the turn can be released (4.5.0 re-review N3)."""

@@ -1225,7 +1225,7 @@ def decide_pending_db(choice):
     return {"choice": choice, "result": result}
 
 
-def report_db(result) -> int:
+def report_db(result, vr_is_back=True) -> int:
     """Print what happened to SkyrimNet's database; 4 when a decision is waiting for the user, else 0."""
     if not result:
         return 0
@@ -1233,9 +1233,9 @@ def report_db(result) -> int:
         print("`--skyrimnet-db keep` was not followed: a test never keeps what it wrote to SkyrimNet. It answers only a "
               "restore that is held because your own play may be in the files.", file=sys.stderr)
     if result.get("held"):
-        print("SKYRIMNET DATABASE NOT RESTORED: {}\nVR is back to normal. Decide with `vr-headless off "
+        print("SKYRIMNET DATABASE NOT RESTORED: {}\n{}Decide with `vr-headless off "
               "--skyrimnet-db restore` (put the pre-run copy back) or `--skyrimnet-db keep` (keep it as it is); "
-              "`on` refuses until then.".format(result["reason"]), file=sys.stderr)
+              "`on` refuses until then.".format(result["reason"], "VR is back to normal. " if vr_is_back else ""), file=sys.stderr)
         return 4
     if result.get("unchanged"):
         print("SkyrimNet database: unchanged by the run")
@@ -1252,7 +1252,7 @@ def report_db(result) -> int:
         print("SkyrimNet database: pre-run copy put back ({}); what the run left is kept in {}".format(
             ", ".join(result.get("changed", []) + result.get("moved_aside", [])), result.get("kept")))
     elif result.get("result"):
-        return report_db(result["result"])
+        return report_db(result["result"], vr_is_back)
     return 0
 
 
@@ -1372,8 +1372,8 @@ def closed_by_the_user(problems, st=None) -> int:
     changed; what stays wrong is named, with where the originals are. Returns 0, as shared_claims.restore --give-up does."""
     state = state_dir() / "state.json"
     if st is None:                          # not readable: kept under another name, so that `on` works again
-        aside = state.with_name("state-closed-{}.json".format(time.strftime("%Y%m%d-%H%M%S")))
-        os.replace(str(state), str(aside))
+        aside = state.with_name("state-closed-{}.json".format(datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")))
+        os.rename(str(state), str(aside))   # refuses an existing name on Windows, where this runs
         print("The record of this session could not be read and is kept as {}.".format(aside))
         runs = sorted((p for p in (state_dir() / "test-context-runs").glob("*/manifest.json")), key=lambda p: p.stat().st_mtime)
         if runs:
@@ -1395,6 +1395,32 @@ def closed_by_the_user(problems, st=None) -> int:
     return 0
 
 
+def refuse_while_others_work(why) -> None:
+    """Without the record nobody can tell whose session it was. So it is set aside only while no game and no SteamVR runs and
+    no other run holds the queue's slots: that record could be the one a run is using this moment."""
+    try:
+        running = sorted({x["ProcessName"] for x in read_processes() if x["ProcessName"].casefold() in {n.casefold() for n in VR_NAMES}})
+    except ProcessReadError as error:
+        raise Refused("{}; and whether a game or SteamVR still runs cannot be told ({}), so nothing is given up".format(why, error))
+    if running:
+        raise Refused("{}; {} still run(s), and whose cannot be told. Close them first".format(why, ", ".join(running)))
+    import shared_claims as sc
+    try:
+        ledger, configured = launch_ledger()
+        book = sc.Ledger(ledger)
+        holders = [] if configured else list(sc.older_claims(except_for=CLAIM_OWNER))
+        for slot in sc.SLOTS:
+            owner, details = book.value.get(slot), book.details(slot) or {}
+            other = other_live_process(details) if owner == CLAIM_OWNER else None
+            if owner is not None and (owner != CLAIM_OWNER or other is not None):
+                holders.append("{} = {!r}".format(slot, owner) + (" (process {})".format(other[0]) if other else ""))
+    except (Refused, sc.Refused, sc.Unknown, OSError, ValueError) as error:
+        raise Refused("{}; and who holds the launch queue's slots cannot be told ({}), so nothing is given up".format(why, error))
+    if holders:
+        raise Refused("{}; a run holds the launch queue ({}), and the record could be its own. Wait for it, or name its owner with "
+                      "--owner once it has ended".format(why, ", ".join(holders)))
+
+
 def cmd_off(skyrimnet_db=None, give_up=False) -> int:
     """GIVE_UP, only on the user's word: after an ordinary `off` that cannot finish, close the session all the same and say
     what was not put back. skyrimnet_db: None (restore SkyrimNet's database; held for the user when it may hold their own play), or the
@@ -1403,17 +1429,14 @@ def cmd_off(skyrimnet_db=None, give_up=False) -> int:
         raise Refused("--skyrimnet-db takes restore or keep")
     try:
         st = load_state()
+        if (state_dir() / "state.json").exists() and not (isinstance(st, dict) and st.get("mode") and st.get("since")):
+            raise ValueError("it names no session")
     except (OSError, ValueError) as e:
+        why = "the record of this session, {}, cannot be used ({})".format(state_dir() / "state.json", e)
         if not give_up:
-            raise Refused("the record of this session, {}, cannot be read ({}). Only on the user's word, when it stays so: `off "
-                          "--give-up`".format(state_dir() / "state.json", e))
-        try:
-            running = sorted({x["ProcessName"] for x in read_processes() if x["ProcessName"] in VR_NAMES})
-        except ProcessReadError as error:
-            raise Refused("{}; cannot tell whether a game or SteamVR still runs, so nothing is given up".format(error))
-        if running:
-            raise Refused("{} still run(s), and whose cannot be told without that record; close them first".format(", ".join(running)))
-        return closed_by_the_user(["{} ({})".format(state_dir() / "state.json", e)])
+            raise Refused(why + ". Only on the user's word, when it stays so: `off --give-up`")
+        refuse_while_others_work(why)
+        return closed_by_the_user([why])
     if not st:
         decision = decide_pending_db(skyrimnet_db)
         if decision is None:
@@ -1455,8 +1478,8 @@ def cmd_off(skyrimnet_db=None, give_up=False) -> int:
         for pr in problems:
             print("  " + pr, file=sys.stderr)
         if give_up:
-            report_db(db_result)
-            return closed_by_the_user(problems, st)
+            waiting = report_db(db_result, vr_is_back=False)          # a decision about SkyrimNet stays the user's
+            return closed_by_the_user(problems, st) or waiting
         print("  If it can never finish: `off --give-up`, only on the user's word", file=sys.stderr)
         return 3
     clear_state()
@@ -1837,6 +1860,29 @@ def seal_test_files(owner) -> None:
                   "in them: {}. Change a listed file after the turn is taken (`--queue --hold`, or a script's "
                   "wait_for_turn), never before queueing or during the game.".format(", ".join(same)),
                   file=sys.stderr, flush=True)
+
+
+def give_turn_back(owner) -> bool:
+    """A queued run that got its turn and then may not start: free the slots and leave its listed files as they are. This run
+    changed nothing in them, so what changed since the turn came is somebody else's, for example the user's own settings."""
+    import shared_claims
+    try:
+        shared_claims.give_back(owner, path=str(shared_claims.write_ledger_path(owner=owner)))
+        return True
+    except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
+        print("WARNING: {0}'s turn was not given back ({1}): `python tools/shared_claims.py restore --owner {0}` if files were listed, "
+              "then release each slot".format(owner, e), file=sys.stderr)
+        return False
+
+
+def nothing_sealed(owner) -> bool:
+    """Whether this run listed files and ended before the point where it starts the game."""
+    import shared_claims
+    try:
+        held = shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path(owner=owner)))
+    except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError):
+        return False
+    return bool(held) and not held["sealed"] and not held["restored"]
 
 
 def restore_test_files(owner) -> bool:
@@ -2581,7 +2627,9 @@ def main(argv) -> int:
                     code = cmd_run(desktop, park="--park" in flags, emu="--emu" in flags, force="--force" in flags)
                 finally:                  # also covers the reconfirmed run after `--queue --hold`
                     if not RESTORE_UNFINISHED:    # an unfinished restore keeps the turn (cmd_run said so)
-                        restored = finish_turn(CLAIM_OWNER)
+                        # With --queue nobody could stage anything between the turn and the start.
+                        early = queue and nothing_sealed(CLAIM_OWNER)
+                        restored = give_turn_back(CLAIM_OWNER) if early else finish_turn(CLAIM_OWNER)
                 # A run whose listed files were not restored is not a success, whatever the game did (4.5.0 review
                 # F4; skyrim-launch.py returns 3 the same way).
                 return 3 if code == 0 and not restored else code
