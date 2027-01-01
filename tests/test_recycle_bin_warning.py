@@ -157,7 +157,7 @@ def test_the_session_job_adds_the_bin_note_after_it_releases_the_worker_lock(tmp
         finally:
             held.pop()
     monkeypatch.setattr(housekeep_budget, "run", run)
-    monkeypatch.setattr(hk, "session", lambda cfg, state: (state.write_text("DISK: 5 GiB free" + hk.DISK_TAIL), 0)[1])
+    monkeypatch.setattr(hk, "session", lambda cfg, state, hourly=False: (state.write_text("DISK: 5 GiB free" + hk.DISK_TAIL), 0)[1])
 
     def note(_cfg):
         assert not held, "the Bin was queried while the sweep held the worker lock"

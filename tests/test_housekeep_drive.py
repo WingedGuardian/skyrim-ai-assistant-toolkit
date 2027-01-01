@@ -53,14 +53,14 @@ def test_it_says_what_a_folder_is(drive):
     file("Windows/System32/x.dll", 200)
     file("Program Files/Tool/tool.exe", 200)
     file("Games/steamapps/common/Some Game/data.pak", 900)
-    file("GOG Games/Other/goggame-1.info", 1)
-    file("GOG Games/Other/data.pak", 400)
+    file("Shop/Other/goggame-1.info", 1)
+    file("Shop/Other/data.pak", 400)
     file("Users/me/old-backups/a.zip", 300)
     file("Users/me/Things/a.bin", 300)
     file("Users/me/Projects/mine/a.bin", 300)
     found = told(top, work=[top / "Users/me/Projects"])
     assert {path: row["what"] for path, row in found.items()} == {
-        "Windows": "Windows", "Program Files/Tool": "program", "Games/steamapps/common/Some Game": "game", "GOG Games/Other": "game",
+        "Windows": "Windows", "Program Files/Tool": "program", "Games/steamapps/common/Some Game": "game", "Shop/Other": "game",
         "Users/me/old-backups": "backup", "Users/me/Things": "unknown", "Users/me/Projects/mine": "work folder"}
 
 

@@ -22,6 +22,7 @@ def ledger(tmp_path, monkeypatch):
     path = tmp_path / "ledger.json"
     path.write_text("{}")
     monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(path))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))       # a PC that shares one queue names it there, and nothing else counts then
     monkeypatch.setattr(hd, "_running", lambda names, **kwargs: [])
     return path
 
