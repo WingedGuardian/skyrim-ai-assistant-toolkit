@@ -685,7 +685,7 @@ def test_the_hard_link_recheck_is_capped_and_resumes_where_it_stopped(tmp_path, 
     for n in names:                                    # every file edited through the OTHER link
         with open(str(tmp_path / "staging" / n), "wb") as fh:
             fh.write(b"version two of " + n.encode())
-    monkeypatch.setattr(snapshot, "RESTAT_BOX", 0.0)   # one re-stat per comparison
+    monkeypatch.setattr(snapshot, "RESTAT_BOX", -1.0)  # one re-stat per comparison (0 lets a coarse Windows clock pass several)
     t = time.time()
 
     def edited():
@@ -909,7 +909,7 @@ def test_a_completed_restat_pass_removes_its_cursor(tmp_path, monkeypatch):
         snapshot.take(str(tmp_path), audit_mod.Audit(str(tmp_path)), "make", now=now, box=60.0)
     _linked_pair(tmp_path)
     full_snap()
-    monkeypatch.setattr(snapshot, "RESTAT_BOX", 0.0)   # one re-stat per comparison: the pass stops and leaves a cursor
+    monkeypatch.setattr(snapshot, "RESTAT_BOX", -1.0)  # one re-stat per comparison (0 lets a coarse Windows clock pass several): the pass stops and leaves a cursor
     full_snap(now=later(1))
     cursor = store(tmp_path) / snapshot.RESTAT_CURSOR
     assert cursor.is_file()
