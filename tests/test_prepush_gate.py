@@ -3,6 +3,7 @@
 scripts/prepush-gate.py never ships (test_release_build / test_release_payload pin that); these tests pin what it
 RUNS, because a gate that skips the test CI will fail on is the month of CI rounds it exists to end.
 """
+import ast
 import importlib.util
 import os
 import subprocess
@@ -254,3 +255,170 @@ def test_the_twin_filter_keeps_only_the_named_files():
     assert 0 < len(limited) <= 5 and set(limited) < set(from_table)
     shards = [_collected(SKYGUARD_MUTATION_FILES="tools/automod-cli.sh", SKYGUARD_MUTATION_SHARD=s) for s in ("1/2", "2/2")]
     assert sorted(shards[0] + shards[1]) == sorted(from_table) and shards[0] and shards[1]
+
+
+# Each of these reads all test files (or all tracked files), so a new file can break one without naming anything it tests.
+SCANNERS = ["tests/test_env_scrub.py", "tests/test_no_bare_return_in_a_test.py", "tests/test_no_conflict_markers.py",
+            "tests/test_no_real_install_path.py", "tests/test_prepush_gate.py", "tests/test_temp_hygiene.py",
+            "tests/test_test_shims_executable.py"]
+
+
+def test_scanners_of_all_test_files_run_on_every_push(tmp_path, monkeypatch):
+    gate = _gate()
+    monkeypatch.setattr(gate, "REPO", tmp_path)
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github" / "ci-leg.json").write_text(
+        '{"collected_floor":1,"parts":{"mutations":{"collected_floor":1}}}', encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    for name in gate.SENTINELS:
+        (tmp_path / name).touch()
+    monkeypatch.setattr(gate, "_git", lambda *args: "x.py" if args[0] == "ls-files" else args[-1])
+    monkeypatch.setattr(gate, "base_readable", lambda base: True)
+    monkeypatch.setattr(gate, "changed_files", lambda base: [])
+    monkeypatch.setattr(gate, "checkout_state", lambda: ("commit-1", ""))
+    monkeypatch.setattr(gate, "preflight", lambda py: ["python-1"])
+    monkeypatch.setattr(gate.Gate, "step", lambda self, *args, **kwargs: None)
+    runs = []
+    monkeypatch.setattr(gate.Gate, "parallel", lambda self, steps, workers: runs.append([row[0] for row in steps]))
+    assert gate.main(["--base", "base-1"]) == 0
+    assert gate.main(["--base", "base-1"]) == 0
+    first, reused = runs
+    assert set(SCANNERS) <= set(first)
+    assert sorted(reused) == SCANNERS
+
+
+def _goes_over_the_test_files(source):
+    """Does this code list the test files: a glob or rglob for Python files, or `git ls-files` that reaches tests/?
+    A glob counts unless the folder it starts from visibly is another one (names another folder, or is a temp dir)."""
+    tree = ast.parse(source)
+    assigned = {t.id: node.value for node in tree.body if isinstance(node, ast.Assign)
+                for t in node.targets if isinstance(t, ast.Name)}
+
+    def words(node):
+        """The string constants and variable names an expression is built from, through module-level names."""
+        strings, names = [], set()
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                strings.append(sub.value)
+            elif isinstance(sub, ast.Name):
+                names.add(sub.id)
+                if sub.id in assigned and assigned[sub.id] is not node:
+                    more, others = words(assigned[sub.id])
+                    strings += more
+                    names |= others
+        return strings, names
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("glob", "rglob"):
+            patterns = {s for arg in node.args for s in words(arg)[0]}
+            if not patterns & {"*.py", "test_*.py", "tests/*.py", "tests/test_*.py"}:
+                continue
+            strings, names = words(node.func.value)
+            folders = {part for s in strings for part in s.split("/")}
+            if "tmp_path" not in names and (not folders or "tests" in folders):
+                return True
+        elif isinstance(node, (ast.List, ast.Tuple)):
+            args = [e.value if isinstance(e, ast.Constant) else None for e in node.elts]
+            if "ls-files" in args:
+                paths = [a for a in args[args.index("ls-files") + 1:] if a is None or not a.startswith("-")]
+                if not paths or any(a and a.startswith("tests") for a in paths):
+                    return True
+    return False
+
+
+def test_every_scanner_is_listed():
+    """A test that reads all test files has to run on every push: nothing about a new file selects it."""
+    gate = _gate()
+    # These ask git which files ship and drop tests/ from the answer.
+    lists_shipped_files = {"tests/test_root_builder.py", "tests/test_verify_release.py"}
+    found = {f.relative_to(REPO).as_posix() for f in sorted((REPO / "tests").glob("test_*.py"))
+             if _goes_over_the_test_files(f.read_bytes())}
+    assert {"tests/test_env_scrub.py", "tests/test_temp_hygiene.py"} <= found, "the search no longer finds scanners"
+    unlisted = found - set(gate.SENTINELS) - gate.ALWAYS_TESTS - lists_shipped_files - gate.CI_ONLY
+    assert not unlisted, "add to ALWAYS_TESTS in scripts/prepush-gate.py: " + ", ".join(sorted(unlisted))
+
+
+@pytest.mark.parametrize("code,scans", [
+    ('for f in (REPO / "tests").glob("*.py"): pass', True),
+    ('for f in REPO.rglob("test_*.py"): pass', True),
+    ('for top in TOPS:\n    (REPO / top).rglob("*.py")', True),
+    ('REPO.glob("tests/*.py")', True),
+    ('run(["git", "ls-files", "-z"])', True),
+    ('run(["git", "ls-files", "-s", "--", "tests/bin"])', True),
+    ('run(["git", "ls-files", "--", "KNOWLEDGEBASE.md"])', False),
+    ('run(["git", "-C", root, "ls-files", "tools/driver"])', False),
+    ('HERE = REPO / "tools"\nHERE.glob("*.py")', False),
+    ('tmp_path.glob("*.py")', False),
+    ('text = \'REPO.rglob("*.py")\'', False),
+])
+def test_the_scanner_search_tells_the_test_folder_from_other_folders(code, scans):
+    assert _goes_over_the_test_files(code) is scans
+
+
+def _repo_with(tmp_path, tests):
+    """A gate on a throwaway checkout that has a skyguard package and the given tests/ files."""
+    gate = _gate()
+    gate.REPO = tmp_path
+    package = tmp_path / "tools" / "skyguard"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    (tmp_path / "tests").mkdir()
+    for name, text in tests.items():
+        (tmp_path / "tests" / name).write_text(text, encoding="utf-8")
+    return gate
+
+
+@pytest.mark.parametrize("changed,line", [
+    ("tools/shellparse.py", "import shellparse"),
+    ("scripts/shellparse.py", "def test_x():\n    import os, shellparse as sp"),
+    ("tools/skyguard/shellparse.py", "from skyguard import shellparse"),
+    ("tools/skyguard/shellparse.py", "from skyguard.shellparse import split"),
+    ("tools/skyguard/shellparse.py", "import skyguard.shellparse"),
+    ("tools/skyguard/__init__.py", "from skyguard import engine"),
+], ids=["import", "import-inside-a-test", "from-package", "from-module", "dotted-import", "package-itself"])
+def test_a_changed_module_selects_the_tests_that_import_it(tmp_path, changed, line):
+    gate = _repo_with(tmp_path, {"test_a.py": line + "\n", "test_b.py": "import os\nfrom skyguard_other import x\n"})
+    assert gate.tests_for([changed]) == ["tests/test_a.py"]
+
+
+def test_a_name_in_a_comment_is_no_import(tmp_path):
+    gate = _repo_with(tmp_path, {"test_a.py": '# import shellparse\nX = "from skyguard import shellparse"\n'})
+    assert gate.tests_for(["tools/skyguard/shellparse.py"]) == []
+
+
+def test_slow_importers_are_deferred_and_named(tmp_path):
+    gate = _repo_with(tmp_path, {"test_guard_corpus.py": "from skyguard import shellparse\n"})
+    changed = ["tools/skyguard/shellparse.py"]
+    assert gate.tests_for(changed) == []
+    assert gate.tests_for(changed, ci_only=True) == ["tests/test_guard_corpus.py"]
+
+
+def test_a_test_that_does_not_parse_is_selected(tmp_path):
+    gate = _repo_with(tmp_path, {"test_broken.py": "def test_x(:\n"})
+    assert gate.tests_for(["tools/skyguard/shellparse.py"]) == ["tests/test_broken.py"]
+    assert gate.tests_for(["docs/notes.md"]) == []           # no changed module, nothing to look for
+
+
+def test_no_gate_child_process_can_wait_on_the_terminal(monkeypatch):
+    """A pre-push hook hands the gate git's own input; a child that reads it waits or eats it."""
+    gate = _gate()
+    seen = []
+
+    def run(command, **kwargs):
+        seen.append(kwargs.get("stdin"))
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    class Started:
+        def __init__(self, command, **kwargs):
+            seen.append(kwargs.get("stdin"))
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(gate.subprocess, "run", run)
+    monkeypatch.setattr(gate.subprocess, "Popen", Started)
+    gate._git("status")
+    gate.probe(["git", "--version"])
+    gate.Gate().step("s", ["s"])
+    gate.Gate().parallel([("s", ["s"], 60)])
+    assert seen == [subprocess.DEVNULL] * 4
