@@ -11,6 +11,7 @@ health for a log nobody was asking about.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -337,3 +338,54 @@ def test_a_paths_file_that_cannot_be_read_describes_nothing(described):
     assert described({"SkyrimSE.exe": program("1.5.97.0")}, "SKYRIM_MO2_MODS='C:/MO2/mods'\n")["edition"] == "SE"
     (skyrim_paths.TOOLKIT_ROOT / "skyrim-paths.env").write_bytes(b"# \xff\n")
     assert set(skyrim_paths.describe({}).values()) == {""}
+
+
+# --------------------------------------------------------------------------
+# runtime_file(): what a plugin of the running game wrote, wherever the mod manager put it
+# --------------------------------------------------------------------------
+
+@pytest.fixture
+def mo2_game(tmp_path, monkeypatch):
+    """A game with an MO2 instance: the mod `On` enabled, `Off` not. Returns write(folder, age in seconds)."""
+    instance = tmp_path / "MO2"
+    (instance / "profile").mkdir(parents=True)
+    (instance / "profile" / "modlist.txt").write_text("+On\n-Off\n", encoding="utf-8")
+    monkeypatch.setattr(skyrim_paths, "TOOLKIT_ROOT", toolkit_with_env(
+        tmp_path, "SKYRIM_MO2_MODS='{0}/mods'\nSKYRIM_MO2_OVERWRITE='{0}/overwrite'\n"
+                  "SKYRIM_LOADORDER_DIR='{0}/profile'\n".format(instance.as_posix())))
+    root = game_with(tmp_path, monkeypatch, "SkyrimSE.exe")
+    places = {"Data": root / "Data", "overwrite": instance / "overwrite",
+              "On": instance / "mods" / "On", "Off": instance / "mods" / "Off"}
+
+    def write(place, age):
+        path = places[place] / "SKSE" / "port.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(place, encoding="utf-8")
+        os.utime(path, (1_800_000_000 - age,) * 2)
+        return path
+    write.profile = instance / "profile"
+    return write
+
+
+@pytest.mark.parametrize("newest", ["Data", "overwrite", "On"])
+def test_runtime_file_takes_the_newest_copy_the_game_can_have_written(mo2_game, newest):
+    assert skyrim_paths.runtime_file("SKSE/port.json") is None
+    mo2_game("Off", 0)                                     # a mod that is switched off wrote nothing in this game
+    copies = {place: mo2_game(place, 5 if place == newest else 50) for place in ("Data", "overwrite", "On")}
+    assert skyrim_paths.runtime_file("SKSE/port.json") == copies[newest]
+
+
+def test_runtime_file_still_reads_overwrite_when_the_enabled_mods_are_unknown(mo2_game):
+    (mo2_game.profile / "modlist.txt").unlink()
+    mo2_game("Data", 50)
+    written = mo2_game("overwrite", 5)
+    assert skyrim_paths.runtime_file("SKSE/port.json") == written
+
+
+def test_runtime_file_without_mod_organizer_is_the_one_in_data(tmp_path, monkeypatch):
+    monkeypatch.setattr(skyrim_paths, "TOOLKIT_ROOT", toolkit_with_env(tmp_path, ""))
+    root = game_with(tmp_path, monkeypatch, "SkyrimVR.exe")
+    assert skyrim_paths.runtime_file("SKSE/port.json") is None
+    (root / "Data" / "SKSE").mkdir(parents=True)
+    (root / "Data" / "SKSE" / "port.json").write_text("{}", encoding="utf-8")
+    assert skyrim_paths.runtime_file("SKSE/port.json") == root / "Data" / "SKSE" / "port.json"

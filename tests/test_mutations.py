@@ -5884,6 +5884,12 @@ MUTATIONS += [pytest.param(*m[:4], id="which-skyrim-" + m[4]) for m in [
      "tests/test_session_disk_note.py::test_the_session_start_names_the_game_it_is_about[claude]", "session-game-line-claude"),
     ("tools/skyguard/run.py", "    except Exception:  # noqa: BLE001 -- information only\n        return \"\"", "    except ImportError:\n        return \"\"",
      "tests/test_session_disk_note.py::test_a_game_that_cannot_be_described_never_costs_the_session_start", "session-game-line-raises"),
+    ("tools/skyrim_paths.py", "(newest_time is None or written > newest_time)", "newest_time is None",
+     _PATHS_T + "test_runtime_file_takes_the_newest_copy_the_game_can_have_written", "runtime-file-newest"),
+    ("tools/skyrim_paths.py", "        folders.append(Path(overwrite))", "        pass",
+     _PATHS_T + "test_runtime_file_still_reads_overwrite_when_the_enabled_mods_are_unknown", "runtime-file-overwrite"),
+    ("tools/skyrim_paths.py", '            if line.startswith("+"):', "            if line:",
+     _PATHS_T + "test_runtime_file_takes_the_newest_copy_the_game_can_have_written", "runtime-file-enabled-mods"),
 ]]
 
 

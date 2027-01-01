@@ -112,6 +112,49 @@ def mo2_gone() -> str:
             "them; otherwise run setup again to clear the record".format(", ".join(named)))
 
 
+def mo2_folders(environ):
+    """Enabled MO2 mod folders (highest priority first) and overwrite, from the toolkit's paths file. Empty off MO2."""
+    from skyguard import paths as sg_paths
+    cfg = sg_paths.read_install(str(TOOLKIT_ROOT), environ)
+    mods, overwrite = cfg.first("SKYRIM_MO2_MODS"), cfg.first("SKYRIM_MO2_OVERWRITE")
+    profile = cfg.first("SKYRIM_LOADORDER_DIR")
+    if not mods:
+        return [], None
+    folders = []
+    modlist = Path(profile) / "modlist.txt" if profile else None
+    if modlist is not None and modlist.is_file():
+        for line in modlist.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+            if line.startswith("+"):
+                folders.append(Path(mods) / line[1:].strip())
+    else:
+        return None, "MO2 is configured but its profile modlist.txt was not found: enabled mods unknown"
+    if overwrite:
+        folders.insert(0, Path(overwrite))
+    return folders, None
+
+
+def runtime_file(rel, environ=None) -> Path | None:
+    """The newest copy of Data/<rel> that the game can have written, or None. A game started through Mod Organizer 2
+    writes a new file into overwrite, or over the copy in an enabled mod, and never into the real Data, where an older
+    one can be left. Raises ValueError like game_root()."""
+    from skyguard import paths as sg_paths
+    env = os.environ if environ is None else environ
+    root, _ = game_root(env)
+    folders = [root / "Data"] + (mo2_folders(env)[0] or [])
+    overwrite = sg_paths.read_install(str(TOOLKIT_ROOT), env).first("SKYRIM_MO2_OVERWRITE")
+    if overwrite:                                    # mo2_folders() lists nothing when the enabled mods are unknown
+        folders.append(Path(overwrite))
+    newest, newest_time = None, None
+    for path in (folder / rel for folder in folders):
+        try:
+            written = path.stat().st_mtime_ns if path.is_file() else None
+        except OSError:
+            continue
+        if written is not None and (newest_time is None or written > newest_time):
+            newest, newest_time = path, written
+    return newest
+
+
 def _windows_folder(csidl: int) -> str:
     if sys.platform != "win32":
         return ""
