@@ -72,8 +72,19 @@ def test_a_staged_patch_name_with_brackets_is_a_name_not_a_glob(tmp_path):
     assert gateway.staged_patches(tmp_path / "none", "Foo F.esp") == []
 
 
+def only_synthetic_saves(tmp_path, monkeypatch):
+    """Resolving a Skyrim VR order looks for co-saves: keep it out of this machine's Documents and configured folders."""
+    for key in ("SKYRIM_RUNTIME_ORDER", "SKYRIM_CONFIG_DIR", "SKYRIM_DOCUMENTS_DIR", "SKYRIM_SAVE_DIRS",
+                "OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("SKYGUARD_NO_KNOWN_FOLDERS", "1")
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+
 @pytest.fixture
 def install(tmp_path, monkeypatch):
+    only_synthetic_saves(tmp_path, monkeypatch)
     # These transactions use a fake writer and synthetic files. Model a successful eager read unless
     # the test exercises the reopen gate itself.
     monkeypatch.setattr(gateway, "reopen_candidate", lambda *_args: {"ok": True})

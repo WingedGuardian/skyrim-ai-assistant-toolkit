@@ -1,0 +1,163 @@
+"""The order in which Skyrim VR last loaded its DLC masters, read from the SKSE co-save beside a save.
+
+Skyrim VR's order of Dawnguard, HearthFires and Dragonborn differs between installs and no load-order file shows it.
+SKSE writes the engine's own plugin list into every co-save. Saves are only ever opened for reading here.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+import os
+from pathlib import Path
+import struct
+from typing import NamedTuple, Optional
+
+VR_RUNTIME = 0x010400F1        # 1.4.15, sub-build 1 (VR); Skyrim VR has had no later version
+MOST_TRIED = 50                # co-saves opened per call before giving up
+SAVED_NAMES = "mbcs" if os.name == "nt" else "cp1252"      # the engine writes file names in the Windows code page
+SAVE_OR_SET_ORDER = ("Load the game with the current plugins and save once, or set SKYRIM_RUNTIME_ORDER to an "
+                     "engine-observed plugin order (docs/housecarl.md)")
+SET_ORDER = "Set SKYRIM_RUNTIME_ORDER to an engine-observed plugin order (docs/housecarl.md)"
+
+
+class SavedPlugins(NamedTuple):
+    runtime: int
+    chunk: str                 # "PLGN", "MODS", or "" when the co-save holds neither
+    plugins: Optional[list]    # [(load index, light index or None, file name)] in the saved sequence
+
+
+def _unpack(stream, layout):
+    size = struct.calcsize(layout)
+    raw = stream.read(size)
+    if len(raw) != size:
+        raise ValueError("the co-save is cut short")
+    return struct.unpack(layout, raw)
+
+
+def _names(data, chunk):
+    """PLGN (Skyrim VR ESL Support) stores each plugin's index; in MODS (plain SKSEVR) the position is the index."""
+    try:
+        count, pos = (struct.unpack_from("<H", data)[0], 2) if chunk == "PLGN" else (data[0], 1)
+        rows = []
+        for position in range(count):
+            index, light = position, None
+            if chunk == "PLGN":
+                index, pos = data[pos], pos + 1
+                if index == 0xFE:
+                    light, pos = struct.unpack_from("<H", data, pos)[0], pos + 2
+            length, pos = struct.unpack_from("<H", data, pos)[0], pos + 2
+            rows.append((index, light, data[pos:pos + length].decode(SAVED_NAMES)))
+            pos += length
+    except (IndexError, struct.error) as error:
+        raise ValueError("the plugin list is cut short") from error
+    if pos != len(data):
+        raise ValueError("the plugin list does not fill its chunk")
+    return rows
+
+
+def saved_plugins(path):
+    """SavedPlugins of one co-save; ValueError when its structure is damaged or unknown."""
+    with open(path, "rb") as stream:
+        magic, version, _skse, runtime, blocks = _unpack(stream, "<4sIIII")
+        if magic != b"SKSE" or version != 1:
+            raise ValueError("not an SKSE co-save of a known format")
+        for _ in range(blocks):
+            owner, chunks, length = _unpack(stream, "<III")
+            end = stream.tell() + length
+            if owner != 0:                      # another SKSE plugin's data; 0 is SKSE itself
+                stream.seek(end)
+                continue
+            plain = None
+            for _ in range(chunks):
+                tag, _version, size = _unpack(stream, "<III")
+                if stream.tell() + size > end:
+                    raise ValueError("a chunk runs past its block")
+                chunk = tag.to_bytes(4, "big")
+                if chunk == b"PLGN":
+                    return SavedPlugins(runtime, "PLGN", _names(stream.read(size), "PLGN"))
+                if chunk == b"MODS":
+                    plain = _names(stream.read(size), "MODS")
+                else:
+                    stream.seek(size, os.SEEK_CUR)
+            return SavedPlugins(runtime, "MODS" if plain else "", plain)
+    return SavedPlugins(runtime, "", None)
+
+
+def save_folders(root, environ, config_dir=None, mo2_profile=None):
+    """Where Skyrim VR's saves are: an MO2 profile with its own saves keeps all of them, otherwise every known folder."""
+    if mo2_profile:
+        settings = Path(mo2_profile) / "settings.ini"
+        raw = settings.read_bytes() if settings.is_file() else b""
+        if any(line.strip().replace(" ", "").casefold() == "localsaves=true"
+               for line in raw.decode("utf-8-sig", errors="replace").splitlines()):
+            return [Path(mo2_profile) / "saves"]
+    from skyguard import paths, save_sentinel
+    install = paths.read_install(str(root), environ)
+    roots = paths.roots(str(root), str(root), install)
+    if config_dir:
+        roots = roots._replace(physical_config_dirs=(str(config_dir), *roots.physical_config_dirs))
+    flat = set(paths.GAME_FOLDERS) - {"Skyrim VR"}
+    found = [Path(f) for f in save_sentinel.save_folders(roots, environ) if Path(f).parent.name not in flat]
+    declared = [Path(f) for value in paths._values(install, paths.SAVE_DIRS_KEY) for f in value.split(os.pathsep)]
+    return found + [f for f in declared if f.is_absolute()]
+
+
+def _newest_first(folders):
+    found = {}
+    for folder in folders:
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if entry.name.casefold().endswith(".skse") and entry.is_file():
+                        found[os.path.normcase(os.path.abspath(entry.path))] = (entry.stat().st_mtime_ns, entry.path)
+        except OSError:
+            continue                            # a folder that is missing or unreadable holds no evidence
+    return sorted(found.values(), reverse=True)
+
+
+def find_order(fixed, dlc, active, not_before, **where):
+    """(masters, observation, problem) for the implicit masters `fixed`, of which `dlc` may load in any order.
+
+    masters: `fixed` in engine order, or unchanged when no co-save shows that order.
+    observation: which co-save showed it, or None.
+    problem: "" when the order may also be written from; otherwise why not, and what the user can do. Only a save made
+    with exactly the `active` plugins supports a write: what makes the engine change the order is not known.
+    A co-save dated before `not_before` (ns; the newest official master file) is no evidence for today's files."""
+    try:
+        cosaves = _newest_first(save_folders(**where))
+    except (OSError, ValueError) as error:
+        return fixed, None, ("the save folders could not be read from the toolkit's settings (" + str(error) + "). "
+                             + SAVE_OR_SET_ORDER)
+    wanted = [n.casefold() for n in fixed]
+    movable = {n.casefold() for n in dlc}
+    why = ""
+    for stamp, path in cosaves[:MOST_TRIED]:
+        name = os.path.basename(path)
+        if stamp < not_before:
+            why = why or "every Skyrim VR co-save is older than the official master files in Data"
+            break
+        try:
+            saved = saved_plugins(path)
+        except (OSError, ValueError) as error:
+            why = why or name + " cannot be read (" + str(error) + ")"
+            continue
+        if saved.runtime != VR_RUNTIME:
+            continue
+        slots = {index: n.casefold() for index, light, n in saved.plugins or [] if light is None}
+        first = [slots.get(i) for i in range(len(wanted))]
+        if set(first) != set(wanted) or any(a != b for a, b in zip(first, wanted) if {a, b} - movable):
+            why = why or name + " does not list the official masters in the first load slots"
+            continue
+        current = {n.casefold(): n for n in fixed}
+        masters = [current[n] for n in first]
+        observation = {"from": "co-save", "save": name,
+                       "saved": datetime.fromtimestamp(stamp / 1e9).astimezone().isoformat(timespec="seconds"),
+                       "order": [n for n in masters if n.casefold() in movable]}
+        if saved.chunk != "PLGN":
+            return masters, observation, (name + " was saved without Skyrim VR ESL Support, and the plugin list in "
+                                          "such a save is used for reading only. " + SET_ORDER)
+        if {n.casefold() for _i, _light, n in saved.plugins} != {n.casefold() for n in active}:
+            return masters, observation, (name + " was saved with other plugins than the ones active now. "
+                                          + SAVE_OR_SET_ORDER)
+        return masters, observation, ""
+    return fixed, None, ((why or "no Skyrim VR co-save (.skse) was found in the save folders") + ". "
+                         + SAVE_OR_SET_ORDER)

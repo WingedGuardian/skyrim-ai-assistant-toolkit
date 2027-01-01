@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import struct
 
-from . import Refusal
+from . import Refusal, cosave_order
 from .files import contained, plain_plugin, sha
 from modding_harness.durable import identity
 
@@ -294,19 +294,27 @@ def read_order(config, *, hash_contents=False):
     names = fixed + sorted([n for n in paths if n.casefold() not in fixed_set],
                            key=lambda n: not headers[n]["master"])
     evidence_path = config.get("runtime_order") or os.environ.get("SKYRIM_RUNTIME_ORDER")
-    uncertain = []
+    uncertain, dlc_order, dlc_problem = [], None, ""
     if evidence_path:
         evidence_bytes = Path(evidence_path).read_bytes()
         names = validate_runtime_order(evidence_bytes, edition, names, fixed_set)
         extra += evidence_bytes
     elif edition == "VR":
         # Skyrim VR loads its DLC masters in an order that differs between installations, always after Update.esm
-        # and before SkyrimVR.esm. Without evidence, keep the default order but name them, so each consumer can
-        # refuse just the answers that rest on their relative order instead of refusing every answer.
+        # and before SkyrimVR.esm. The newest co-save shows the order the engine used. Without one, keep the default
+        # order but name them, so each consumer can refuse just the answers that rest on their relative order.
         dlc = {n.casefold() for n in BASE[2:]}
         uncertain = [n for n in fixed if n.casefold() in dlc]
         if len(uncertain) < 2:
             uncertain = []
+        else:
+            masters, dlc_order, dlc_problem = cosave_order.find_order(
+                fixed, uncertain, names, max(disk[n.casefold()].stat().st_mtime_ns for n in fixed),
+                root=config.get("root") or Path(__file__).resolve().parents[2], environ=os.environ,
+                config_dir=None if mo2 else config.get("config_dir"), mo2_profile=profile if mo2 else None)
+            names = masters + names[len(fixed):]
+            if dlc_order:
+                uncertain = []
     enabled = {n.casefold() for n in names}
     positions = {n.casefold(): i for i, n in enumerate(names)}
     for name, h in headers.items():
@@ -323,7 +331,7 @@ def read_order(config, *, hash_contents=False):
             raise Refusal("MO2 profile changed during capture; retry.")
     slots = {"names": names, "full": [n for n in names if not headers[n]["light"]],
              "light": [n for n in names if headers[n]["light"]], "lightSupported": light_supported,
-             "uncertain": uncertain}
+             "uncertain": uncertain, "dlcOrder": dlc_order, "dlcProblem": dlc_problem}
     if len(slots["full"]) > (254 if light_supported else 255) or len(slots["light"]) > 4096:
         raise Refusal("Active plugin counts exceed the runtime's FormID slots.")
     return slots, rows, paths, headers, content, priority, raw, extra
@@ -367,6 +375,7 @@ def capture(config):
     snap = Snapshot(names, paths, headers, digest, str(source), [n for n, a in rows if not a], stamps)
     snap.asset_roots = priority
     snap.uncertain_dlc = slots["uncertain"]
+    snap.dlc_order, snap.dlc_problem = slots["dlcOrder"], slots["dlcProblem"]
     snap.archive_coverage = coverage
     return snap
 

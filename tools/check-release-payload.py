@@ -162,6 +162,7 @@ CORE_REQUIRED = (
     "tools/housecarl-requirements.lock",
     "tools/housecarl-requirements.txt",
     "tools/housecarl_integration/__init__.py",
+    "tools/housecarl_integration/cosave_order.py",
     "tools/housecarl_integration/files.py",
     "tools/housecarl_integration/gateway.py",
     "tools/housecarl_integration/order.py",
