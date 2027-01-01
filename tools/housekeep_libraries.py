@@ -9,10 +9,10 @@ THE ORDER, so that a build is never left with half its libraries:
    caller protects one of them. Otherwise everything stays.
 2. set_aside(): a record is written elsewhere (the lists, and the digest and store file of everything), then the folder gets
    another name. Windows refuses that while a program has something in it open. vcpkg sees that nothing is installed and unpacks it anew
-   when the build is wanted again. It would not if its lists were still there.
+   when the build is wanted again. It would not if its list of what is installed were still there.
 3. remove(): the renamed folder is deleted, once the store was found to hold all of it still, and each file only if it has the
    content that was compared. Anything there that is not in the record stops it. unfinished() names what a run
-   that was cut off left behind.
+   that was cut off left behind. One small file comes back under the old name: LOOKED_UP.
 restore() makes the very same folder again from the record and the store, also when the project needs other libraries by now.
 """
 from __future__ import annotations
@@ -39,6 +39,9 @@ REPARSE_POINT = 0x400
 IN_THE_ZIP_ONLY = {"build_info", "control"}                 # vcpkg reads these from a package and does not install them
 LISTS = re.compile(r"vcpkg/(status(-old)?|manifest-info\.json|compiler-file-hash-cache\.json|vcpkg-lock\.json|vcpkg-running\.lock|"
                    r"updates/\d+|info/[^/]+\.list)", re.I)
+# Where the registry of the project's ports stood when vcpkg last asked. Without it vcpkg asks again, and then no build works offline,
+# although the store holds everything (measured with vcpkg 2026-10-29).
+LOOKED_UP = "vcpkg/vcpkg-lock.json"
 BLOCK = 1 << 20
 BAD_ZIP = (OSError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, KeyError)
 
@@ -374,9 +377,43 @@ def remove(path, stop=lambda: "", every=200, protected=lambda path: "", roots=No
             pass
     try:
         os.rmdir(aside)
+        _leave_lookup(record)
     except OSError:
-        pass
+        pass                                                # not empty yet; or the next build asks the registry, which is no loss
     return done
+
+
+def _leave_lookup(record) -> None:
+    """LOOKED_UP is there again, alone, unless a new build has begun in the meantime."""
+    folder = Path(record["folder"])
+    if LOOKED_UP not in record["lists"] or os.path.lexists(folder):
+        return
+    _, written, data = record["lists"][LOOKED_UP]
+    part = folder.with_name(folder.name + ".restoring-" + uuid.uuid4().hex[:8])
+    path = _put(part, LOOKED_UP, base64.b64decode(data), written)
+    try:
+        os.rename(part, folder)
+    except OSError:
+        path.unlink()
+        path.parent.rmdir()
+        part.rmdir()
+        raise
+
+
+def _only_lookup(folder, record) -> bool:
+    """FOLDER holds what _leave_lookup() put there and nothing of anybody else."""
+    files, folders = _walk(folder, lambda: None)
+    size, written, data = record["lists"].get(LOOKED_UP, (0, 0, ""))
+    return set(files) == {LOOKED_UP} and set(folders) <= set(record["folders"]) and \
+        [files[LOOKED_UP][1].st_size, files[LOOKED_UP][1].st_mtime_ns] == [size, written] and \
+        Path(files[LOOKED_UP][0]).read_bytes() == base64.b64decode(data)
+
+
+def _take_lookup(folder, record) -> None:
+    size, written, data = record["lists"][LOOKED_UP]
+    housekeep_delete.delete(folder / LOOKED_UP, size, written, digest=hashlib.sha256(base64.b64decode(data)).hexdigest())
+    for here, _, _ in os.walk(folder, topdown=False):
+        os.rmdir(here)                                      # only an empty one goes
 
 
 def folder_of(path) -> str:
@@ -400,7 +437,11 @@ def restore(path, to=None) -> Path:
     """Make the folder of the record at PATH again, at its old place or at TO. It appears complete or not at all, and replaces nothing."""
     record = _read(path)
     goal = Path(to or record["folder"])
-    if goal.exists():
+    try:
+        waiting = os.path.lexists(goal) and _only_lookup(goal, record)
+    except Stays:
+        waiting = False
+    if os.path.lexists(goal) and not waiting:
         raise OSError("something is there already: {}".format(goal))
     part = goal.with_name(goal.name + ".restoring-" + uuid.uuid4().hex[:8])
     part.mkdir(parents=True)
@@ -423,6 +464,8 @@ def restore(path, to=None) -> Path:
             made.append((_put(part, name, data, written), size, written, hashlib.sha256(data).hexdigest()))
         for name in record["folders"]:
             (part / name).mkdir(parents=True, exist_ok=True)
+        if waiting:
+            _take_lookup(goal, record)
         os.rename(part, goal)
     except BaseException as error:
         for file, size, written, digest in made:            # only what this call wrote: somebody else's file keeps its folder
@@ -433,6 +476,11 @@ def restore(path, to=None) -> Path:
         for here, _, _ in os.walk(part, topdown=False):
             try:
                 os.rmdir(here)
+            except OSError:
+                pass
+        if waiting and goal == Path(record["folder"]):
+            try:
+                _leave_lookup(record)
             except OSError:
                 pass
         if isinstance(error, BAD_ZIP) and not isinstance(error, OSError):

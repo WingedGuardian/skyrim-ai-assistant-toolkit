@@ -497,6 +497,85 @@ def test_a_run_that_was_cut_off_halfway_is_finished_by_the_next(libraries):
     assert content(folder) == before
 
 
+LOOKED_UP = b'{"https://example.org/registry.git": {"HEAD": "5"}}'
+
+
+@pytest.fixture
+def with_lookup(libraries):
+    """The libraries of a project whose ports come from a registry: vcpkg wrote down where that stood."""
+    (libraries[0] / "vcpkg/vcpkg-lock.json").write_bytes(LOOKED_UP)
+    os.utime(libraries[0] / "vcpkg/vcpkg-lock.json", (1_700_000_000,) * 2)
+    return libraries
+
+
+def test_what_vcpkg_looked_up_stays_so_that_the_next_build_needs_no_network(with_lookup):
+    folder, store, records = with_lookup
+    before = content(folder)
+    record = hl.set_aside(hl.prove(folder, store), records)
+    assert not hl.remove(record)["left"]
+    assert [p.name for p in folder.parent.iterdir()] == [folder.name]
+    assert content(folder) == {"vcpkg/vcpkg-lock.json": before["vcpkg/vcpkg-lock.json"]} and not hl.unfinished(records)
+    (folder / "vcpkg/info").mkdir()                         # as a build leaves it that could not reach its registry
+    hl.restore(record)
+    assert content(folder) == before and [p.name for p in folder.parent.iterdir()] == [folder.name]
+
+
+def test_a_new_build_keeps_its_own_lookup(with_lookup, monkeypatch):
+    folder, store, records = with_lookup
+    record, real = hl.set_aside(hl.prove(folder, store), records), os.rmdir
+
+    def rmdir(path):
+        real(path)
+        if hl.ASIDE in Path(path).name:                     # a build starts at the very moment the old folder is gone
+            (folder / "vcpkg").mkdir(parents=True)
+            (folder / "vcpkg/vcpkg-lock.json").write_bytes(b"new")
+    monkeypatch.setattr(os, "rmdir", rmdir)
+    hl.remove(record)
+    assert content(folder).keys() == {"vcpkg/vcpkg-lock.json"} and (folder / "vcpkg/vcpkg-lock.json").read_bytes() == b"new"
+    assert [p.name for p in folder.parent.iterdir()] == [folder.name]
+    with pytest.raises(OSError, match="is there"):
+        hl.restore(record)
+
+
+@pytest.mark.parametrize("name", ["vcpkg/status", "mine.txt", "mine/"])
+def test_restoring_over_the_lookup_replaces_nothing_else(with_lookup, name):
+    folder, store, records = with_lookup
+    record = hl.set_aside(hl.prove(folder, store), records)
+    hl.remove(record)
+    (folder / name).mkdir() if name.endswith("/") else (folder / name).write_text("mine")
+    with pytest.raises(OSError, match="is there"):
+        hl.restore(record)
+    assert (folder / name).exists() and (folder / "vcpkg/vcpkg-lock.json").read_bytes() == LOOKED_UP
+
+
+def test_a_restore_that_fails_leaves_the_lookup_where_it_was(with_lookup):
+    folder, store, records = with_lookup
+    record = hl.set_aside(hl.prove(folder, store), records)
+    hl.remove(record)
+    left = content(folder)
+    spoil_store(folder, store)
+    with pytest.raises(OSError):
+        hl.restore(record)
+    assert content(folder) == left and [p.name for p in folder.parent.iterdir()] == [folder.name]
+
+
+def test_a_restore_that_fails_at_the_last_step_puts_the_lookup_back(with_lookup, monkeypatch):
+    folder, store, records = with_lookup
+    record = hl.set_aside(hl.prove(folder, store), records)
+    hl.remove(record)
+    left, real, refused = content(folder), os.rename, []
+
+    def rename(source, goal):
+        if not refused:
+            refused.append(source)
+            raise PermissionError("a program looks at it")
+        return real(source, goal)
+    monkeypatch.setattr(os, "rename", rename)
+    with pytest.raises(PermissionError):
+        hl.restore(record)
+    assert content(folder) == left and [p.name for p in folder.parent.iterdir()] == [folder.name]
+
+
 def test_restoring_replaces_nothing(libraries):
     folder, store, records = libraries
     record = hl.set_aside(hl.prove(folder, store), records)

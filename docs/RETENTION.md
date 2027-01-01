@@ -309,7 +309,7 @@ This is an exception to "permanent deletion needs a producer's declaration" abov
   keeps a zip of every package in a store of its own. Every file is compared with it byte for byte, right before. One file that
   is patched, added or missing, a link, a damaged zip or a folder another build names: everything stays. Otherwise a record
   is written to `.claude/diag/housekeep/libraries/`, the folder is renamed, and then deleted. A folder a program has open
-  cannot be renamed and stays. The next build unpacks the libraries again; to have the very same folder back, whatever
+  cannot be renamed and stays. The next build unpacks the libraries again, also without a network, because vcpkg's small `vcpkg-lock.json` stays; to have the very same folder back, whatever
   the project needs by now: `python tools/housekeep.py restore <record>.json.gz`, or add a folder to put them there instead. That
   needs vcpkg's store, so do not empty it while you may want an old build back.
 
