@@ -139,18 +139,44 @@ def busy():
     return any(name[:-4] in names or name in names for name in BUSY_PROCESSES)
 
 
-def lower_priority():
-    """Below-normal CPU and background I/O for the watcher (the game must never wait on it)."""
-    try:
-        if os.name == "nt":
-            import ctypes
-            handle = ctypes.windll.kernel32.GetCurrentProcess()
-            ctypes.windll.kernel32.SetPriorityClass(handle, 0x00004000)        # BELOW_NORMAL_PRIORITY_CLASS
-            ctypes.windll.kernel32.SetPriorityClass(handle, 0x00100000)        # PROCESS_MODE_BACKGROUND_BEGIN
-        else:
+def set_watcher_priority():
+    """Below-normal CPU, so the game never waits on the watcher, and normal disk priority. Windows gives a process that
+    the sign-in task starts low disk priority, and on a busy disk such a process can go many minutes without reading
+    one folder: no save would be kept. Returns what the system refused ("CPU", "disk")."""
+    if os.name != "nt":
+        try:
             os.nice(10)
-    except (OSError, AttributeError, ValueError):
-        pass
+        except OSError:
+            return ["CPU"]
+        return []
+    import ctypes
+    from ctypes import wintypes
+    try:
+        kernel, ntdll = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
+        # Handles are declared as such: cut to ctypes' default int they are invalid, and both calls change nothing.
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        ntdll.NtSetInformationProcess.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG)
+        me, normal, refused = kernel.GetCurrentProcess(), wintypes.ULONG(2), []
+        if not kernel.SetPriorityClass(me, 0x00004000):                                         # BELOW_NORMAL_PRIORITY_CLASS
+            refused.append("CPU")
+        if ntdll.NtSetInformationProcess(me, 33, ctypes.byref(normal), ctypes.sizeof(normal)):  # ProcessIoPriority; 0 = done
+            refused.append("disk")
+        return refused
+    except (OSError, AttributeError):
+        return ["CPU", "disk"]
+
+
+def put_thread_in_background():
+    """The calling thread alone gets the lowest disk and CPU priority (Windows). A refusal changes nothing that keeps
+    saves: the thread then works at the priority of the process."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.GetCurrentThread.restype = wintypes.HANDLE
+        kernel.SetThreadPriority.argtypes = (wintypes.HANDLE, ctypes.c_int)
+        kernel.SetThreadPriority(kernel.GetCurrentThread(), 0x00010000)                         # THREAD_MODE_BACKGROUND_BEGIN
 
 
 def _atomic_text(path, text):
@@ -1045,7 +1071,7 @@ def watch(vault_factory, stop=None, *more_factories, log=None, quick=()):
     quick: one factory per vault that finds its folders without walking the install. With it the first pass runs at
     once on those folders, and the full factories search beside it."""
     import contextlib
-    lower_priority()
+    refused = set_watcher_priority()
     factories = (vault_factory,) + tuple(more_factories)
     vaults, failures = [], []
     for f in quick or factories:
@@ -1077,6 +1103,8 @@ def watch(vault_factory, stop=None, *more_factories, log=None, quick=()):
             return 0
         record_watch(log, "started (pid {}){}".format(
             os.getpid(), "; not started: " + "; ".join(failures) if failures else ""))
+        if refused:
+            record_watch(log, WATCH_NOTE + "the system refused the watcher its {} priority".format(" and ".join(refused)))
         try:
             for vault in vaults:
                 if vault is not None:
@@ -1095,8 +1123,8 @@ def watch(vault_factory, stop=None, *more_factories, log=None, quick=()):
 
 
 class _FolderSearch(threading.Thread):
-    """Builds every vault anew with the folders found now, beside the sweeps. The search walks the install, and this
-    process has background disk priority: under load it can take minutes, in which no save may go unkept."""
+    """Builds every vault anew with the folders found now, beside the sweeps. The search walks the install, so this thread
+    alone runs in the background: on a busy disk it can take minutes, in which no save may go unkept."""
 
     def __init__(self, factories):
         super().__init__(daemon=True)
@@ -1104,6 +1132,7 @@ class _FolderSearch(threading.Thread):
         self.errors = [""] * len(factories)
 
     def run(self):
+        put_thread_in_background()
         for i, factory in enumerate(self.factories):
             try:
                 self.found[i] = factory()

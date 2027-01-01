@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import threading
 import time
@@ -58,6 +59,15 @@ def game_save(folder, stem, ess, skse=b"S2" * 25):
         tmp = folder / (stem + ext + ".tmp")
         tmp.write_bytes(data)
         os.replace(tmp, folder / (stem + ext))
+
+
+@pytest.fixture(autouse=True)
+def this_process_keeps_its_priority(monkeypatch):
+    """Most tests run the watcher in the test process, which would stay slowed down for the rest of the suite. They also
+    run its passes without the pause between them, and that starves a folder search in the background. The priorities are
+    tested in a child (test_the_watcher_takes_normal_disk_priority_and_only_its_search_gives_it_up)."""
+    monkeypatch.setattr(save_vault, "set_watcher_priority", list)
+    monkeypatch.setattr(save_vault, "put_thread_in_background", lambda: None)
 
 
 @pytest.fixture
@@ -1349,6 +1359,86 @@ def test_the_first_pass_watches_the_folders_of_the_last_heartbeat(watched_instal
     assert watched_install["run_while_searching"]("Marked")
 
 
+# What Windows itself says about a watcher that came up with low disk priority, as its sign-in task starts it.
+WATCHER_WITH_LOW_DISK_PRIORITY = """
+import ctypes, json, os, sys, threading
+from ctypes import wintypes as w
+kernel, ntdll = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
+kernel.GetCurrentProcess.restype = kernel.GetCurrentThread.restype = w.HANDLE
+kernel.GetPriorityClass.argtypes = (w.HANDLE,)
+ntdll.NtSetInformationProcess.argtypes = (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.ULONG)
+for query in (ntdll.NtQueryInformationProcess, ntdll.NtQueryInformationThread):
+    query.argtypes = (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.ULONG, ctypes.c_void_p)
+me, low, seen = kernel.GetCurrentProcess(), w.ULONG(1), {}
+
+
+def disk_priority(query, handle, which):
+    value = w.ULONG(99)
+    assert query(handle, which, ctypes.byref(value), 4, None) == 0
+    return value.value
+
+
+def process():
+    return [disk_priority(ntdll.NtQueryInformationProcess, me, 33), kernel.GetPriorityClass(me)]
+
+
+def thread():
+    return disk_priority(ntdll.NtQueryInformationThread, kernel.GetCurrentThread(), 22)
+
+
+assert ntdll.NtSetInformationProcess(me, 33, ctypes.byref(low), 4) == 0
+seen["process at start"] = process()
+tools, vault, project = sys.argv[1:]
+sys.path.insert(0, tools)
+import save_vault
+from skyguard import save_sentinel
+searching = threading.Event()
+
+
+def blocked_search(*_):
+    seen["search thread"] = thread()
+    searching.set()
+    threading.Event().wait(60)
+    return []
+
+
+def after_the_first_pass(_):
+    assert searching.wait(30)
+    seen["process"], seen["saving thread"] = process(), thread()
+    print(json.dumps(seen), flush=True)
+    os._exit(0)
+
+
+save_sentinel.marked_folders, save_vault.time.sleep = blocked_search, after_the_first_pass
+save_vault.main(["--vault", vault, "--project", project, "watch"])
+"""
+
+
+@pytest.mark.skipif(not WINDOWS, reason="Windows disk priorities")
+def test_the_watcher_takes_normal_disk_priority_and_only_its_search_gives_it_up(watched_install, monkeypatch):
+    """With low disk priority a watcher on a busy disk reads next to nothing, and no save is kept."""
+    monkeypatch.setenv("SAVE_VAULT_RESERVE_GB", "0")
+    r = subprocess.run([sys.executable, "-B", "-c", WATCHER_WITH_LOW_DISK_PRIORITY, str(REPO / "tools"),
+                        str(watched_install["root"]), str(watched_install["project"])],
+                       capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                       creationflags=0x08000000 | 0x00000020)               # no window; starts at normal CPU priority
+    assert r.returncode == 0, r.stderr
+    seen = json.loads(r.stdout.splitlines()[-1])
+    very_low, low, normal = 0, 1, 2
+    cpu_at_start = seen["process at start"][1]
+    # A job object around the test run can pin the CPU class; the disk priority is free even then.
+    cpu = 0x4000 if cpu_at_start == 0x20 else cpu_at_start
+    assert seen == {"process at start": [low, cpu_at_start], "process": [normal, cpu],
+                    "saving thread": normal, "search thread": very_low}
+
+
+def test_a_priority_that_windows_refuses_is_in_the_watch_record(bed, monkeypatch, tmp_path):
+    monkeypatch.setattr(save_vault, "set_watcher_priority", lambda: ["disk"])
+    log = tmp_path / "watch.log"
+    assert save_vault.watch(lambda: bed["vault"], lambda: True, log=log) == 0
+    assert re.search("^.* note: .*disk priority", log.read_text(encoding="utf-8"), re.M)
+
+
 def test_folders_the_user_replaced_are_not_remembered(watched_install, tmp_path, monkeypatch):
     """SAVE_VAULT_FOLDERS names the only folders to watch: one from the last run must not come back."""
     before, now = tmp_path / "before", tmp_path / "now"
@@ -1426,7 +1516,7 @@ def test_a_vault_that_recovers_on_refresh_takes_its_lock(bed, tmp_path, monkeypa
     seen, until = {}, time.monotonic() + 5
 
     def stop():
-        if tries["n"] >= 2:                                 # the search ran; the watcher takes the lock a pass later
+        if (ini_root / "status").is_dir():                   # the search found it; the watcher takes the lock a pass later
             from modding_harness.locking import exclusive
             try:
                 with exclusive(ini_root / "status" / "watch.lock", 0):

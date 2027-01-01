@@ -5434,6 +5434,15 @@ MUTATIONS += [pytest.param("tools/save_vault.py", anchor, replacement, "tests/te
      "test_a_failed_folder_search_is_reported_and_a_later_one_clears_it", "failed-search-is-silent"),
     ("                 and not line.partition(\" \")[2].startswith(WATCH_NOTE)), \"\")\n", "), \"\")\n",
      "test_a_note_in_the_watch_record_is_not_taken_for_the_stop", "note-hides-the-stop"),
+    ("        if ntdll.NtSetInformationProcess(me, 33, ctypes.byref(normal), ctypes.sizeof(normal)):  # ProcessIoPriority; 0 = done\n",
+     "        if False:\n",
+     "test_the_watcher_takes_normal_disk_priority_and_only_its_search_gives_it_up", "disk-priority-stays-low"),
+    ("        ntdll.NtSetInformationProcess.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG)\n", "",
+     "test_the_watcher_takes_normal_disk_priority_and_only_its_search_gives_it_up", "priority-handle-untyped"),
+    ("        put_thread_in_background()\n", "",
+     "test_the_watcher_takes_normal_disk_priority_and_only_its_search_gives_it_up", "search-competes-for-the-disk"),
+    ("    refused = set_watcher_priority()\n", "    refused = set_watcher_priority() and []\n",
+     "test_a_priority_that_windows_refuses_is_in_the_watch_record", "refused-priority-is-silent"),
 ]]
 
 # The save vault's sign-in task: a second game folder never takes it over in silence, and schtasks cannot hang it.
