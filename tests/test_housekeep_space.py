@@ -43,8 +43,7 @@ class Goal(unittest.TestCase):
     def test_it_fits_the_drive(self):
         for total, windows, build, aim in ((250, 16, 0, 25), (250, 16, 5, 25), (120, 16, 5, 21), (500, 8, 20, 50), (2000, 40, 20, 200),
                                            (8000, 64, 20, 200), (250, 0, 0, 25), (64, 32, 40, 72)):
-            with self.subTest(total=total, windows=windows, build=build):
-                self.assertEqual(hs.goal(total * 10 ** 9, windows * 10 ** 9, build * 10 ** 9), aim * 10 ** 9)
+            self.assertEqual(hs.goal(total * 10 ** 9, windows * 10 ** 9, build * 10 ** 9), aim * 10 ** 9, (total, windows, build))
 
     def test_another_drive_with_the_same_letter_has_its_own_history(self):
         with tempfile.TemporaryDirectory() as folder:

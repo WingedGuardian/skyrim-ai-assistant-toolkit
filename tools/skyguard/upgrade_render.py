@@ -160,7 +160,8 @@ def validate(root, changes):
         codex_tokens = codex_definitions.PLACEHOLDERS if os.name == "nt" else ()
         tokens = (*DOC_TOKENS, *MOUNT_TOKENS, *codex_tokens, "{{PYTHON_PATH}}", "{{BASH_PATH}}")
         if any(token in text for token in tokens):
-            raise ValueError("candidate needs destination rendering before application: " + name)
+            raise ValueError("candidate needs destination rendering before application: " + name + (
+                " (if Codex is not set up in this install, choose keep for it)" if name == ".codex/hooks.json" else ""))
         if name == "AGENTS.md" and len(raw) > 32768:
             raise ValueError("rendered agent instructions exceed the 32768-byte budget")
         if name == ".codex/hooks.json":

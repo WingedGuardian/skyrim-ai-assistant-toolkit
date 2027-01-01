@@ -40,6 +40,8 @@ DEVBENCH_DENY = (("smp", "reset"),)
 # (SkyLink's example config calls it `skyrim`), so it is not read. MEASURED 2026-11-22: the 1.5.0 server's own
 # tools/list returns these spellings. It sets no explicit name (the SDK derives it), so names are still
 # compared with case and `-_.` separators ignored (mcp_rules.tool_key), for a later build. DATA.
+# House Carl's and Mod Organizer 2's tools are left out on purpose (docs/guard-coverage.md, C10d): the toolkit's own House
+# Carl gateway uses the same names, and MO2's tools go through the mod manager that owns the load order.
 MCP_WRITE_TOOLS = frozenset(("install_plugin", "sort_load_order", "clean_plugins"))
 # MCP tools on ANY server that can run a console line: judged against DEVBENCH_DENY, like DevBench's console and
 # papyrus tools (SkyLink's ExecuteConsoleCommand, and CallPapyrusFunction, which can call a console-running native).

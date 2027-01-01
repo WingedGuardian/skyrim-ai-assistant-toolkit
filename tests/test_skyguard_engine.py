@@ -10,6 +10,8 @@ from skyguard.verdict import Verdict  # noqa: E402
 
 
 class _Audit:
+    holding = False
+
     def __init__(self):
         self.lines = []
 

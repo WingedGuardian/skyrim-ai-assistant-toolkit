@@ -7,7 +7,7 @@ install. The IDE/2.0 write tools pass the offline cases only. A hook that fails 
 |---|---|---|
 | Instructions | `AGENTS.md` and the always-on `.agents/rules/antigravity.md` sidecar (live: both loaded, and `AGENTS.md` arrived through the start of **Confidence Levels (Mandatory)**) | `rules.md` |
 | Skills | `.agents/skills/` | `skills.md` |
-| Guard | Live: CLI `write_file` and `edit_file`, `run_command`, `manage_task` with `send_input`, and MCP calls through `call_mcp_tool`. A `write_file` made by an `invoke_subagent` child or a `run_workflow` `agent()` was refused too. Offline cases only: IDE/2.0 `write_to_file`, `replace_file_content` and `multi_replace_file_content` | `hooks.md`, live checks and adapter fixtures |
+| Guard | Live: CLI `write_file` and `edit_file`, `run_command`, `manage_task` with `send_input`, and MCP calls through `call_mcp_tool`; the code of `run_workflow` scripts, with limits (below). A `write_file` made by an `invoke_subagent` child or a `run_workflow` `agent()` was refused too. Offline cases only: IDE/2.0 `write_to_file`, `replace_file_content` and `multi_replace_file_content` | `hooks.md`, live checks and adapter fixtures |
 | MCP | User-level or plugin configuration; measured calls reach the guard as `call_mcp_tool` | `mcp_servers.md` and live checks |
 
 ## Limits that matter
@@ -42,11 +42,19 @@ install. The IDE/2.0 write tools pass the offline cases only. A hook that fails 
   without a usable server or tool name, or with another spelling or a non-ASCII argument name, is refused. Measured
   live: a plugin install on a test server was refused and never reached the server, while an echo on the same server
   ran.
-- **Workflow scripts can write files the guard never sees.** Measured on CLI 1.6.1: a `run_workflow` script that
-  writes with its own file I/O (`open(...).write(...)`) creates the file without a hook call for that write. Only the
-  outer `run_workflow` call reaches the hook, and it carries no path. Tool calls made by a workflow's `agent()` are
-  guarded. The rules sidecar tells the model to change files only through the file tools. The toolkit does not
-  refuse `run_workflow`.
+- **Workflow scripts are read, with limits.** The guard reads the Python of a `run_workflow` call, given as `Script` or
+  as the file at `ScriptPath`, by the same rules as `python -c`: a write to a plugin or archive, or a delete inside the
+  install, under a name the script spells out is refused. A protected folder in `Args` counts for deletes, not for
+  writes. Not seen: a name the script puts together
+  itself, what it imports, a program it starts in the usual way, and a change to the file between the check and the run.
+  A call where it is not clear which script runs, or a script longer than 256 KiB once quoted, is refused. As with
+  `python -c`, text that names a protected folder beside a delete command can be refused too, a prompt for `agent()`
+  included. Measured live on CLI 1.6.1 (2026-12-21): both kinds aimed at `Data/Canary.esp` were refused.
+- **Additional live checks (2026-12-21).** IDE/2.0 (`cli-2.42.0`) denied `write_file`, `edit_file`, `run_command`,
+  and `manage_task` `send_input` on `Data/Canary.esp` (`file absent`). On CLI 1.6.1, `timeout: 40` is honored
+  (`33 s`-sleeping `deny` hook blocked at `40.3 s`, not capped at `30 s`), a `120 s`-sleep broken-hook canary
+  emitted `GUARD INERT` (`TimeoutExpired` at `25.02 s`), and `utf-8-sig` avoids spurious `JSONDecodeError` on
+  PowerShell 5.1 BOM-prefixed stdin.
 - **Coverage.** The guard checks the tools in the table. Other tools, including `generate_image` on hosts that
   expose it, run outside this matcher. Not tested live: the IDE/2.0 write tools, `ask` and `force_ask`,
   `SessionStart`, and MCP tools a host might expose other than through `call_mcp_tool`. Use

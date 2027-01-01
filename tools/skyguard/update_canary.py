@@ -289,14 +289,25 @@ def antigravity_verdict(code, out):
     return decision
 
 
+def _registered(root, agent):
+    """Setup recorded AGENT for this install (setup.sh's AGENTS_RECORD)."""
+    try:
+        return agent in (root / ".modding-agent-harness" / "setup-agents").read_text(encoding="utf-8").split()
+    except (OSError, ValueError):
+        return False
+
+
 def antigravity_checks(root):
-    """[(label, ok, detail)] for this toolkit's Antigravity hook entry; [] when there is none, or its user disabled it."""
+    """[(label, ok, detail)] for this toolkit's Antigravity hook entry; [] when there is none, or its user disabled it. ok None
+    is a warning: setup leaves a file it cannot read, or an entry its user registered and changed, as it is, so a new release
+    cannot make it better and its update is not rolled back for it. One that setup itself registered has to work."""
+    left = None if not _registered(root, "antigravity") else False
     try:
         data = json.loads((root / ".agents" / "hooks.json").read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return []
     except (OSError, ValueError) as exc:
-        return [("Antigravity hook", False, "hooks.json cannot be read: {}".format(exc))]
+        return [("Antigravity hook", left, "hooks.json cannot be read: {}".format(exc))]
     ours = data.get(AG_ENTRY) if isinstance(data, dict) else None
     if not isinstance(ours, dict) or ours.get("enabled") is False:
         return []
@@ -304,7 +315,10 @@ def antigravity_checks(root):
         commands = [(re.compile(group.get("matcher") or ".*"), hook["command"])
                     for group in ours["PreToolUse"] for hook in group["hooks"] if hook.get("type", "command") == "command"]
     except (KeyError, TypeError, AttributeError, re.error) as exc:
-        return [("Antigravity hook", False, "invalid hook definition: {}".format(exc))]
+        return [("Antigravity hook", left, "invalid hook definition: {}".format(exc))]
+    if not any(matcher.fullmatch("write_file") for matcher, _command in commands):
+        return [("Antigravity hook", left, "an entry of an older version, which setup left as it is because it was changed: "
+                 "review .agents/hooks.json, then run bash setup.sh --agent antigravity")]
 
     def ask(tool, args):
         payload = {"cwd": str(root), "workspacePaths": [str(root)], "conversationId": "update-canary",
@@ -345,11 +359,11 @@ def main(argv=None):
     shell = bash()
     checks = claude_checks(root, shell) + codex_checks(root, shell) + opencode_checks(root) + antigravity_checks(root)
     for label, ok, detail in checks:
-        print("{}  {}{}".format("ok  " if ok else "FAIL", label, "  ({})".format(detail) if detail else ""))
-    if not checks:
+        print("{}  {}{}".format({True: "ok  ", None: "WARN"}.get(ok, "FAIL"), label, "  ({})".format(detail) if detail else ""))
+    if all(ok is None for _label, ok, _detail in checks):
         print("FAIL  no guard hook of any agent is configured here, so nothing could be checked")
         return 1
-    return 0 if all(ok for _label, ok, _detail in checks) else 1
+    return 1 if any(ok is False for _label, ok, _detail in checks) else 0
 
 
 if __name__ == "__main__":

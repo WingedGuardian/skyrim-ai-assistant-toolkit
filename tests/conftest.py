@@ -564,4 +564,6 @@ def an_empty_system_temp_for_housekeep(request, tmp_path_factory, monkeypatch):
     minutes, and what lies there is other people's."""
     if "housekeep" in request.module.__name__:
         import tempfile
-        monkeypatch.setattr(tempfile, "gettempdir", lambda path=str(tmp_path_factory.mktemp("system-temp")): path)
+        # The variable and not gettempdir(): a test that sets its own folder this way has to get it. With the function
+        # replaced, a check for links left in "the temp folder" looked at an empty one and could not fail (CI 53158901667).
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path_factory.mktemp("system-temp")))

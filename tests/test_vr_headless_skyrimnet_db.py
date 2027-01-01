@@ -489,3 +489,205 @@ def test_an_applied_answer_whose_state_write_fails_says_so_and_vr_goes_back(net,
     out, err = capsys.readouterr()
     assert "the answer was applied" in err and "kept as it is" in out
     assert not (net["tmp"] / "state" / mod.DB_PENDING).exists() and mod.load_state() is None
+
+
+# --- a test keeps nothing; the mods built on SkyrimNet and the settings a game rewrites -------------------------------
+
+@pytest.fixture
+def addons(net):
+    """The files of the mods built on SkyrimNet, and what a mod install puts beside them."""
+    plugins = net["tmp"] / "game" / "Data" / "SKSE" / "Plugins"
+    covered = {"IntelEngine/data/intel-1.db": b"intel", "IntelEngine/political_state.json": b"{}",
+               "RumourEngine/data/RumourEngine-1.db": b"rumours", "STFU/data/stfu.db": b"quiet",
+               "SkyrimNet/config/SkyrimNet.yaml": b"logLevel: info\n",
+               "SkyrimNet/config/plugins/IntelEngine/settings.yaml": b"mine: 1\n"}
+    installed = {"IntelEngine/IntelEngine.toml": b"v1", "SkyrimNet/config/Providers.yaml": b"provider",
+                 "SkyrimNet/config/plugins/IntelEngine/manifest.yaml": b"v1"}
+    for name, data in {**covered, **installed}.items():
+        (plugins / name).parent.mkdir(parents=True, exist_ok=True)
+        (plugins / name).write_bytes(data)
+    return dict(net, plugins=plugins, covered=covered, installed=installed)
+
+
+def test_a_test_never_keeps_its_history_even_when_asked(net, capsys):
+    mod = net["mod"]
+    mod.main(["on"])
+    play(net)
+    assert mod.main(["off", "--skyrimnet-db", "keep"]) == 0
+    assert files(net["db"]) == net["before"]
+    assert "never keeps" in capsys.readouterr().err
+
+
+def test_a_forced_keep_never_answers_the_hold_it_caused(net, capsys):
+    mod = net["mod"]
+    mod.main(["on"])
+    repair_vr_by_hand(net)
+    play(net, late=True)
+    assert mod.main(["off", "--skyrimnet-db", "keep"]) == 4
+    assert (net["tmp"] / "state" / "skyrimnet-db-pending.json").exists()
+    assert mod.main(["on"]) != 0
+
+
+def test_the_add_ons_files_and_skyrimnets_settings_come_back(addons):
+    mod = addons["mod"]
+    mod.main(["on"])
+    for name in {**addons["covered"], **addons["installed"]}:
+        (addons["plugins"] / name).write_bytes(b"changed while the test ran")
+    (addons["plugins"] / "RumourEngine/data/RumourEngine-1.db-wal").write_bytes(b"left by the test")
+    assert mod.main(["off"]) == 0
+    for name, data in addons["covered"].items():
+        assert (addons["plugins"] / name).read_bytes() == data, name
+    for name in addons["installed"]:                    # a mod's own files, which an update may have replaced
+        assert (addons["plugins"] / name).read_bytes() == b"changed while the test ran", name
+    assert not (addons["plugins"] / "RumourEngine/data/RumourEngine-1.db-wal").exists()
+    kept = next((addons["tmp"] / "state").rglob("skyrimnet-db-after-*"))
+    assert (kept / "RumourEngine/data/RumourEngine-1.db-wal").read_bytes() == b"left by the test"
+    assert (kept / "SkyrimNet/config/SkyrimNet.yaml").read_bytes() == b"changed while the test ran"
+
+
+def test_a_late_change_to_an_add_ons_file_is_held(addons, capsys):
+    mod = addons["mod"]
+    mod.main(["on"])
+    repair_vr_by_hand(addons)
+    rumours = addons["plugins"] / "RumourEngine/data/RumourEngine-1.db"
+    rumours.write_bytes(b"the player's own play")
+    os.utime(rumours, (time.time() + 100000,) * 2)
+    assert mod.main(["off"]) == 4
+    assert "RumourEngine/data/RumourEngine-1.db" in capsys.readouterr().err
+    assert rumours.read_bytes() == b"the player's own play"
+
+
+def test_a_staged_settings_copy_left_beside_restored_settings_is_cleared(addons):
+    guard = _guard(addons)
+    record = guard.take(addons["tmp"] / "game", addons["tmp"] / "store", lambda: None)
+    settings = addons["plugins"] / "SkyrimNet/config/SkyrimNet.yaml"
+    part = settings.with_name(settings.name + guard.PART)
+    part.write_bytes(b"staged earlier")
+    assert guard.restore(record, addons["tmp"] / "kept", lambda: None)["restored"]
+    assert settings.read_bytes() == b"logLevel: info\n" and not part.exists()
+
+
+def test_a_record_from_before_the_add_ons_were_covered_still_restores(addons):
+    guard = _guard(addons)
+    record = guard.take(addons["tmp"] / "game", addons["tmp"] / "store", lambda: None)
+    del record["more"]
+    play(addons)
+    assert guard.restore(record, addons["tmp"] / "kept", lambda: None)["changed"] == ["SkyrimNet-111.db"]
+    assert files(addons["db"]) == addons["before"]
+
+
+def test_a_pending_decision_cannot_name_an_add_on_folder_elsewhere(addons, capsys):
+    mod = addons["mod"]
+    mod.main(["on"])
+    repair_vr_by_hand(addons)
+    play(addons, late=True)
+    mod.main(["off"])
+    pending = addons["tmp"] / "state" / "skyrimnet-db-pending.json"
+    data = json.loads(pending.read_text(encoding="utf-8"))
+    data["record"]["more"][0]["folder"] = str(addons["tmp"] / "elsewhere")
+    pending.write_text(json.dumps(data), encoding="utf-8")
+    assert mod.main(["off", "--skyrimnet-db", "restore"]) == 2
+    assert "names another folder" in capsys.readouterr().err
+
+
+def test_every_file_put_back_is_named_and_an_edited_settings_file_says_where_its_edit_is(addons, capsys):
+    """Anyone can edit a settings file while a test runs; only its version from before the run goes back."""
+    mod = addons["mod"]
+    mod.main(["on"])
+    play(addons)
+    (addons["plugins"] / "SkyrimNet/config/SkyrimNet.yaml").write_bytes(b"logLevel: debug\n")
+    assert mod.main(["off"]) == 0
+    said = capsys.readouterr()
+    assert "SkyrimNet-111.db" in said.out
+    line = next(line for line in said.err.splitlines() if line.startswith("RESET: "))
+    kept = Path(line.rpartition(" is kept at ")[2])
+    assert "SkyrimNet/config/SkyrimNet.yaml" in line and kept.read_bytes() == b"logLevel: debug\n"
+
+
+def test_a_settings_edit_long_after_the_run_is_held_also_while_the_headless_setup_is_in_place(addons, capsys):
+    """After a hard kill the setup stays for days. It rules out play, not an edit with a text editor."""
+    mod = addons["mod"]
+    mod.main(["on"])
+    settings = addons["plugins"] / "SkyrimNet/config/SkyrimNet.yaml"
+    settings.write_bytes(b"logLevel: mine\n")
+    os.utime(settings, (time.time() + 100000,) * 2)
+    assert mod.main(["off"]) == 4
+    assert "SkyrimNet/config/SkyrimNet.yaml" in capsys.readouterr().err and settings.read_bytes() == b"logLevel: mine\n"
+
+
+def test_an_add_ons_folder_that_the_test_created_is_emptied(net, capsys):
+    mod = net["mod"]
+    mod.main(["on"])
+    made = net["tmp"] / "game/Data/SKSE/Plugins/RumourEngine/data"
+    made.mkdir(parents=True)
+    (made / "RumourEngine-1.db").write_bytes(b"rumours of the test")
+    assert mod.main(["off"]) == 0
+    assert not list(made.iterdir()) and "RumourEngine/data/RumourEngine-1.db" in capsys.readouterr().out
+
+
+def test_databases_of_a_skyrimnet_that_had_none_before_the_test_are_taken_out(tree):  # noqa: F811
+    mod, game = tree["mod"], tree["tmp"] / "game"
+    (game / "Data/SKSE/Plugins/SkyrimNet/config").mkdir(parents=True)
+    mod.main(["on"])
+    data = game.joinpath(*DB)
+    data.mkdir()
+    (data / "SkyrimNet-111.db").write_bytes(b"memories of the test")
+    assert mod.main(["off"]) == 0 and not list(data.iterdir())
+
+
+def test_what_a_turn_lists_goes_back_to_the_turns_original(addons, tmp_path):
+    """At `on` a listed file holds the test's version already. The game then writes to it too, and the turn alone would
+    keep what it finds: neither its original nor what the test had put there."""
+    guard = _guard(addons)
+    memories, rumours = addons["db"] / "SkyrimNet-111.db", addons["plugins"] / "RumourEngine/data/made.db"
+    original = tmp_path / "0000.original"
+    original.write_bytes(memories.read_bytes())
+    memories.write_bytes(b"seeded by the test")
+    rumours.write_bytes(b"made by the test")
+    record = guard.take(addons["tmp"] / "game", addons["tmp"] / "store", lambda: None,
+                        originals={str(memories): original, str(rumours): None})
+    memories.write_bytes(b"and the game's scenes")
+    result = guard.restore(record, addons["tmp"] / "kept", lambda: None, force=True)
+    assert files(addons["db"]) == addons["before"] and not rumours.exists()
+    assert result["changed"] == ["SkyrimNet-111.db"] and result["moved_aside"] == ["RumourEngine/data/made.db"]
+
+
+def test_on_takes_the_originals_of_its_turn(addons, monkeypatch, tmp_path):
+    mod, settings = addons["mod"], addons["plugins"] / "SkyrimNet/config/SkyrimNet.yaml"
+    original = tmp_path / "0000.original"
+    original.write_bytes(settings.read_bytes())
+    settings.write_bytes(b"logLevel: of the test\n")
+    monkeypatch.setattr(mod, "turn_originals", lambda owner: {str(settings): original})
+    assert mod.main(["on"]) == 0 and mod.main(["off"]) == 0
+    assert settings.read_bytes() == b"logLevel: info\n"
+
+
+def test_a_listed_database_the_game_wrote_to_is_the_players_again_after_both_restores(tmp_path, monkeypatch):
+    import shared_claims as sc
+    monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "claims.json"))
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    mod, data = load(), tmp_path.joinpath("game", *DB)
+    data.mkdir(parents=True)
+    listed, made, game = data / "SkyrimNet-1.db", data / "new.db", tmp_path / "b.yaml"
+    listed.write_bytes(b"\x00the player's"), game.write_text("y")
+    assert mod.turn_originals("t") == {} == mod.turn_originals(None)
+    sc.enqueue("t", "test", os.getpid(), "background", files=[str(listed), str(made)], game_files=[str(game)])
+    assert sc.take_turn("t", games=lambda: [])["turn"]
+    listed.write_bytes(b"\x00the test's"), made.write_bytes(b"\x00the test's")
+    record = mod.skyrimnet_db_guard.take(tmp_path / "game", tmp_path / "store", lambda: None, originals=mod.turn_originals("t"))
+    mod.seal_test_files("t")
+    listed.write_bytes(b"\x00the test's and the game's")
+    mod.skyrimnet_db_guard.restore(record, tmp_path / "kept", lambda: None, force=True)
+    assert mod.restore_test_files("t") is True
+    assert files(data) == {"SkyrimNet-1.db": b"\x00the player's"}
+    assert mod.turn_originals("t") == {}                        # restored: the files are what they were, for a next run too
+
+
+def test_a_settings_file_the_run_deleted_is_put_back_and_said(addons, capsys):
+    mod = addons["mod"]
+    mod.main(["on"])
+    settings = addons["plugins"] / "SkyrimNet/config/SkyrimNet.yaml"
+    settings.unlink()
+    assert mod.main(["off"]) == 0 and settings.read_bytes() == b"logLevel: info\n"
+    line = next(line for line in capsys.readouterr().err.splitlines() if line.startswith("RESET: "))
+    assert "was gone after the run" in line and "is kept at" not in line

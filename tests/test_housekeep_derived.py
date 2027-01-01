@@ -212,8 +212,7 @@ def test_a_new_empty_subdirectory_keeps_staging_active(tmp_path):
 
 def test_a_nested_git_checkout_is_never_staging_cleanup(tmp_path):
     old, _new, cfg = stage_tree(tmp_path)
-    subprocess.run(["git", "init", "-q", str(old)], check=True)
-    subprocess.run(["git", "-C", str(old), "add", "payload.txt"], check=True)
+    subprocess.run(["git", "init", "-q", str(old)], check=True)             # and nothing added: a tracked file would stay anyway
     age(old, 50)
     os.utime(old, (time.time() - 50 * DAY,) * 2)
     assert key(old) not in planned(hk.plan(cfg), "superseded")

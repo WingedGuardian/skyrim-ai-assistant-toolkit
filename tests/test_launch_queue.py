@@ -531,6 +531,7 @@ def test_game_files_are_reset_after_the_run_and_their_live_copy_kept(L, tmp_path
     assert turn["game_files"] == [str(settings.resolve())] and turn["context"]
     vrh.seal_test_files("g")
     settings.write_bytes(b"model: rewritten by the game\n")
+    capsys.readouterr()                                    # what the queue said before the run
     vrh.restore_test_files("g")
     assert settings.read_bytes() == b"model: a\n"
     err = capsys.readouterr().err
@@ -838,6 +839,31 @@ def test_a_parents_turn_carries_one_run_at_a_time(L, tmp_path):
         first.wait()
     assert "refused" not in _launcher_child("--parent-turn")                  # the first run ended: the next may join
     assert config.read_bytes() == b"a: TEST\n" and _held_by(L) == {slot: ("t", ME) for slot in sc.SLOTS}
+
+
+def test_the_next_session_in_the_queue_gets_its_turn_only_once_the_parent_has_released(L, tmp_path):
+    """Issue #95, seen in a real run on 2026-12-27: the turn listed no files, the child freed the slots as the game closed,
+    and a waiting session took them while the parent still had its staged plugin installed."""
+    _parent_turn(L, tmp_path, files=False)
+    sc.enqueue("next", "another test", ME, "background", files=[])
+    child = _launcher_child("--parent-turn")
+    assert "refused" not in child and child["finished"] is True, child
+    assert not sc.take_turn("next", games=none).get("turn"), "the parent has not finished cleaning up"
+    for slot in sc.SLOTS:
+        sc.release(slot, "t")
+    assert sc.take_turn("next", games=none).get("turn")
+
+
+def test_a_run_after_hold_puts_the_staged_files_back_before_it_frees_the_slots(L, tmp_path):
+    """`--queue --hold`, then the runner stages, then `run`: no live process holds that turn, so the run itself must
+    restore what was listed. The next session in the queue may never start among the staged files (issue #95)."""
+    config = _parent_turn(L, tmp_path, pid=ME + 100000, start="gone")      # the --hold process has exited
+    sc.enqueue("next", "another test", ME, "background", files=[])
+    assert not sc.take_turn("next", games=none).get("turn")
+    child = _launcher_child()
+    assert child.get("finished") is True, child
+    assert config.read_bytes() == b"a: 1\n"
+    assert sc.take_turn("next", games=none).get("turn")
 
 
 def test_a_refused_run_never_releases_the_turn_of_the_running_process_that_holds_it(L, tmp_path):

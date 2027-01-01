@@ -38,6 +38,7 @@ def windows(tmp_path, monkeypatch):
             del known[name]
         return SimpleNamespace(returncode=0, stdout=known.get(name, ""), stderr="")
     monkeypatch.setattr(task, "schtasks", schtasks)
+    monkeypatch.setenv("USERNAME", "somebody")              # the task's name has it, and the breakage checks run without one
     monkeypatch.setattr(task, "possible", lambda root: True)
     monkeypatch.setattr(task.sys, "executable", str(python))
     return SimpleNamespace(root=root, known=known, calls=calls)
@@ -72,10 +73,9 @@ def test_without_a_yes_to_cleaning_there_is_no_task_and_an_old_one_goes(windows,
 
 
 def test_a_yes_from_before_it_could_run_without_a_session_does_not_cover_that(windows, monkeypatch):
-    monkeypatch.setattr(consent, "KINDS", {kind: names for kind, names in consent.KINDS.items() if kind != "unattended"})
-    consent.record(windows.root, "clean")
-    monkeypatch.undo()
-    monkeypatch.setattr(task, "possible", lambda root: True)
+    with monkeypatch.context() as before:
+        before.setattr(consent, "KINDS", {kind: names for kind, names in consent.KINDS.items() if kind != "unattended"})
+        consent.record(windows.root, "clean")
     monkeypatch.setattr(task, "schtasks", lambda *args: pytest.fail("touched the Task Scheduler") if args[0] == "/Create"
                         else SimpleNamespace(returncode=1, stdout="", stderr=""))
     task.keep(windows.root, NOW, session=True)
@@ -457,7 +457,7 @@ def test_old_builds_wait(quiet_hour, monkeypatch, why):
     if why == "no daily run":
         quiet_hour.cfg["daily_enabled"] = False
     if why == "a compiler":
-        monkeypatch.setattr(hd, "running_games", lambda names, **kw: [n for n in names if n == "ninja.exe"])
+        monkeypatch.setattr(hd, "running_games", lambda names, **kw: [n for n in names if n.startswith("ninja")])
     if why == "a list of other code":
         quiet_hour.write(by="0" * 64)
     if why == "a folder never listed":

@@ -41,14 +41,17 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, unescape
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -245,8 +248,12 @@ class Vault:
                                reserve=int(reserve_gb * 1024 ** 3))
         self.state_path = self.root / "status" / "state.json"      # soft: settle clocks, misses, failures
         self.kept_path = self.root / "status" / "kept.json"        # authority: what is kept (under capture.lock)
-        self.state = self._load_json(self.state_path, {"v": 1, "seen": {}, "misses": {}, "fails": {}})
         self._busy = None
+
+    @cached_property
+    def state(self):
+        """Read at first use: the watcher builds a vault beside the one that is sweeping and writing this file."""
+        return self._load_json(self.state_path, {"v": 1, "seen": {}, "misses": {}, "fails": {}})
 
     # ---- files
     @staticmethod
@@ -930,8 +937,43 @@ class Vault:
 # --------------------------------------------------------------------------- liveness, watcher, task
 
 TASK = "SkyrimSaveVault"
+WATCH_LOG_MAX = 64 * 1024   # status/watch.log: one line per watcher start or stop, trimmed to its newest half past this
+WATCH_LOCK_WAIT_S = 2.0     # a status probe holds watch.lock for a moment; a starting watcher waits it out, not exits
 START_HINT = ("start it: python tools/save_vault.py watch (or, with the Windows logon task installed: "
               "schtasks /Run /TN " + TASK + ")")
+
+
+def record_watch(log, text):
+    """Append one dated line (plus indented detail) to the watcher's record. Never raises: the record explains a stop,
+    and must not cause one. The watcher runs windowless (pythonw), so without it a crash leaves no trace."""
+    if log is None:
+        return
+    try:
+        log = Path(log)
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a", encoding="utf-8") as f:
+            f.write("{} {}\n".format(datetime.now().astimezone().isoformat(timespec="seconds"), text))
+        if log.stat().st_size > WATCH_LOG_MAX:
+            tail = log.read_text(encoding="utf-8", errors="replace")[-(WATCH_LOG_MAX // 2):]
+            _atomic_text(log, tail[tail.find("\n") + 1:])
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _one_line(text, cap=2000):
+    return " ".join(str(text).split())[:cap]
+
+
+def _last_watch_record(root):
+    """The newest dated line of status/watch.log, said for a stopped watcher; "" when there is none."""
+    try:
+        lines = (Path(root) / "status" / "watch.log").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    last = next((line for line in reversed(lines) if line and not line[0].isspace()), "")
+    if " started (pid " in last and "; not started: " not in last:
+        return "; last record: {} and no stop record (ended by a shutdown or from outside)".format(last[:200])
+    return "; last record: {}".format(last[:300]) if last else ""
 
 
 def watcher_status(root=None, now=None):
@@ -955,7 +997,7 @@ def watcher_status(root=None, now=None):
         if held:
             label = "WAITING FOR FIRST SWEEP" if age is None else "STALLED"
             return False, "save vault: {} (watcher lock held, {})".format(label, detail)
-        return False, "save vault: NOT RUNNING ({}); {}".format(detail, START_HINT)
+        return False, "save vault: NOT RUNNING ({}{}); {}".format(detail, _last_watch_record(root), START_HINT)
     if not beat.get("watched"):
         return False, "save vault: running but WATCHING NO SAVE FOLDER; check discovery (status --folders)"
     tail = "" if beat.get("ok") else "; PROBLEM: " + str(beat.get("error"))[:300]
@@ -966,69 +1008,118 @@ def watcher_status(root=None, now=None):
         beat.get("watched"), age, beat.get("pending"), tail)
 
 
-def watch(vault_factory, stop=None, *more_factories):
+def watch(vault_factory, stop=None, *more_factories, log=None):
     """One watcher for every vault (saves, and the config INIs). Each vault's own watch.lock is held, so a second
-    watcher on any of them exits. A vault that fails to build or to refresh never stops the others."""
+    watcher on any of them exits. A vault that fails to build or to refresh never stops the others. log: the record
+    (record_watch) of when this watcher started and why it stopped; a refused second watcher writes nothing to it."""
     import contextlib
     lower_priority()
     factories = (vault_factory,) + tuple(more_factories)
-    vaults = []
+    vaults, failures = [], []
     for f in factories:
         try:
             vaults.append(f())
         except Exception as exc:  # e.g. Documents briefly unreachable: the other vaults still run
-            print("save vault: one vault could not start: {}: {}".format(type(exc).__name__, exc))
+            failures.append(_one_line("{}: {}".format(type(exc).__name__, exc), 500))
+            print("save vault: one vault could not start: " + failures[-1])
             vaults.append(None)
     if all(v is None for v in vaults):
+        record_watch(log, "stopped: no vault could start ({})".format("; ".join(failures))[:2000])
         raise SystemExit("save vault: no vault could start")
     with contextlib.ExitStack() as locks:
         try:
             for vault in vaults:
                 if vault is not None:
-                    locks.enter_context(exclusive(vault.root / "status" / "watch.lock", 0))
+                    locks.enter_context(exclusive(vault.root / "status" / "watch.lock", WATCH_LOCK_WAIT_S))
         except TimeoutError:
             print("save vault: a watcher is already running")
             return 0
-        for vault in vaults:
-            if vault is not None:
-                vault.clean_staging()
-        refreshed = time.monotonic()
-        while not (stop and stop()):
-            if time.monotonic() - refreshed > FOLDER_REFRESH_S:
-                refreshed = time.monotonic()
-                for i, f in enumerate(factories):
-                    try:
-                        fresh = f()
-                    except Exception:
-                        continue                                   # keep the last good instance
-                    if vaults[i] is None:
-                        try:                                       # recovered: it gets its lock like the others
-                            locks.enter_context(exclusive(fresh.root / "status" / "watch.lock", 0))
-                        except TimeoutError:
-                            continue                               # another watcher owns it
-                        fresh.clean_staging()
-                        vaults[i] = fresh
-                    elif fresh.root == vaults[i].root:
-                        vaults[i] = fresh
-            for vault in vaults:
-                if vault is None:
-                    continue
-                try:
-                    vault.sweep()
-                except Exception as exc:  # the watcher must outlive one bad pass; the heartbeat says what failed
-                    try:
-                        vault.heartbeat(False, -1, "{}: {}".format(type(exc).__name__, exc)[:2000])
-                    except OSError:
-                        pass
-            time.sleep(POLL_S)
+        record_watch(log, "started (pid {}){}".format(
+            os.getpid(), "; not started: " + "; ".join(failures) if failures else ""))
+        try:
+            _watch_loop(vaults, factories, locks, stop)
+        except BaseException as exc:  # recorded, then raised as before
+            try:
+                import traceback
+                detail = "".join("    " + line[:500] + "\n" for line in traceback.format_exc().splitlines()[-30:])
+                record_watch(log, "stopped: {}\n{}".format(_one_line("{}: {}".format(type(exc).__name__, exc)),
+                                                           detail).rstrip("\n"))
+            except Exception:  # noqa: BLE001 - the original exception is the one to raise
+                pass
+            raise
     return 0
 
 
-def task_xml(python, script, args, user):
+class _FolderSearch(threading.Thread):
+    """Builds every vault anew with the folders found now, beside the sweeps. The search walks the install, and this
+    process has background disk priority: under load it can take minutes, in which no save may go unkept."""
+
+    def __init__(self, factories):
+        super().__init__(daemon=True)
+        self.factories, self.found = factories, [None] * len(factories)
+
+    def run(self):
+        for i, factory in enumerate(self.factories):
+            try:
+                self.found[i] = factory()
+            except Exception:  # silent-ok: the watcher keeps the last good vault and searches again
+                pass
+
+
+def _watch_loop(vaults, factories, locks, stop):
+    """The watcher's passes, from its first cleanup on, until stop() says so."""
+    for vault in vaults:
+        if vault is not None:
+            vault.clean_staging()
+    refreshed, search = time.monotonic(), None
+    while not (stop and stop()):
+        if search is None and time.monotonic() - refreshed > FOLDER_REFRESH_S:
+            search = _FolderSearch(factories)
+            search.start()
+        elif search is not None and not search.is_alive():
+            found, search, refreshed = search.found, None, time.monotonic()
+            for i, fresh in enumerate(found):
+                if fresh is None:
+                    continue                                   # keep the last good instance
+                if vaults[i] is None:
+                    try:                                       # recovered: it gets its lock like the others
+                        locks.enter_context(exclusive(fresh.root / "status" / "watch.lock", WATCH_LOCK_WAIT_S))
+                    except TimeoutError:
+                        continue                               # another watcher owns it
+                    fresh.clean_staging()
+                    vaults[i] = fresh
+                elif fresh.root == vaults[i].root:
+                    fresh.state = vaults[i].state              # its clocks went on during the search
+                    vaults[i] = fresh
+        for vault in vaults:
+            if vault is None:
+                continue
+            try:
+                vault.sweep()
+            except Exception as exc:  # the watcher must outlive one bad pass; the heartbeat says what failed
+                try:
+                    vault.heartbeat(False, -1, "{}: {}".format(type(exc).__name__, exc)[:2000])
+                except OSError:
+                    pass
+        time.sleep(POLL_S)
+
+
+def task_xml(python, script, args, user, retry=True):
+    """The logon task. Its time trigger retries every ten minutes with no end, so a watcher that did not start at logon
+    or died later is back within ten minutes (MEASURED 2026-12: one install's watcher did not come up after a logon and
+    stayed down six hours). IgnoreNew keeps a retry from starting while the task's own watcher runs; beside a watcher
+    started another way, the retry finds the watch lock held and exits before any folder search. retry=False (no
+    pythonw.exe) leaves the retry out: python.exe would open a console window every ten minutes."""
+    timer = ("""
+    <TimeTrigger><Enabled>true</Enabled><StartBoundary>2026-01-01T00:00:00</StartBoundary>
+      <Repetition><Interval>PT10M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>"""
+             if retry else "")
     return """<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>Keeps every version of every Skyrim save (save_vault.py watch).</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Triggers>
+    <LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger>{timer}
+  </Triggers>
   <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
@@ -1041,11 +1132,20 @@ def task_xml(python, script, args, user):
   </Settings>
   <Actions Context="Author"><Exec><Command>{py}</Command><Arguments>-I "{script}" {args}watch</Arguments></Exec></Actions>
 </Task>
-""".format(user=escape(user), py=escape(python), script=escape(script), args=escape(args))
+""".format(user=escape(user), py=escape(python), script=escape(script), args=escape(args), timer=timer)
 
 
 def task_command(*args, **options):
     return subprocess.run(["schtasks", *args], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **options)
+
+
+def task_folders() -> list:
+    """The `--folder` options of the task as it is registered now: nothing else holds them."""
+    try:
+        made = task_command("/Query", "/TN", TASK, "/XML", capture_output=True, text=True, encoding="oem", errors="replace")
+    except (OSError, LookupError):
+        return []
+    return re.findall(r'--folder "([^"]+)"', unescape(made.stdout or "")) if made.returncode == 0 else []
 
 
 def install_task(args_text):
@@ -1056,7 +1156,10 @@ def install_task(args_text):
     py = Path(sys.executable)
     pyw = py.with_name("pythonw.exe")
     user = (os.environ.get("USERDOMAIN", "") + "\\" if os.environ.get("USERDOMAIN") else "") + getpass.getuser()
-    xml = task_xml(str(pyw if pyw.exists() else py), str(Path(__file__).resolve()), args_text, user)
+    xml = task_xml(str(pyw if pyw.exists() else py), str(Path(__file__).resolve()), args_text, user, retry=pyw.exists())
+    if not pyw.exists():
+        print("save vault: no pythonw.exe beside {}; the task starts the watcher at sign-in only (a ten-minute retry "
+              "would open a console window).".format(py))
     path = default_root() / "status" / "task.xml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(xml, encoding="utf-16")
@@ -1100,12 +1203,27 @@ def main(argv=None):
 
     make = make_inis if a.config else make_saves
     if a.cmd == "watch":
-        return watch(make_saves, None, make_inis)
+        try:
+            from skyguard.vault_watch import watcher_holds_lock
+            running = watcher_holds_lock(save_root)
+        except Exception:  # noqa: BLE001 - a probe that cannot run must not stop a watcher from starting
+            running = None
+        if running:                            # the ten-minute retry beside a running watcher: no search, no record
+            return 0
+        return watch(make_saves, None, make_inis, log=save_root / "status" / "watch.log")
     if a.cmd == "install-task":
         if a.vault and canonical(Path(a.vault)) != canonical(default_root()):
             print("save vault: --vault {} is not SAVE_VAULT_DIR: the guard will not protect it and the session line "
                   "will not see its watcher. Set SAVE_VAULT_DIR to that folder instead.".format(a.vault), file=sys.stderr)
-        extra = "".join('--folder "{}" '.format(f) for f in a.folder)
+        kept = [f for f in task_folders() if f not in a.folder] if os.name == "nt" else []
+        if any("?" in f or "\ufffd" in f for f in kept):
+            raise SystemExit("save vault: the registered task watches a folder whose name cannot be read here. Nothing was "
+                             "changed. To register it again, run these two, the second with one --folder for EVERY folder in this "
+                             "list: {}\n  python tools/save_vault.py uninstall-task\n  python tools/save_vault.py --folder "
+                             "\"FULL PATH\" install-task".format(", ".join(a.folder + kept)))
+        if kept:
+            print("save vault: the task goes on watching {} (uninstall-task first to drop it)".format(", ".join(kept)))
+        extra = "".join('--folder "{}" '.format(f) for f in a.folder + kept)
         return install_task('--project "{}" {}{}'.format(a.project, '--vault "{}" '.format(save_root) if a.vault else "", extra))
     if a.cmd == "uninstall-task":
         return task_command("/Delete", "/TN", TASK, "/F").returncode

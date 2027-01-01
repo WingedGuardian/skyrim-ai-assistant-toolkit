@@ -156,7 +156,10 @@ def test_claude_code_refuses_through_its_own_hooks(tmp_path, queue):
 
 
 def test_the_queue_module_it_reads_is_a_guard_file():
-    """Review A-M2: held_files trusts tools/shared_claims.py, so it is hashed and self-protected like the guard."""
+    """Review A-M2: held_files trusts the queue's entry point and its code, so both are hashed and self-protected like the
+    guard."""
     from skyguard import self_rules
-    assert self_rules.install_kind(["tools", "shared_claims.py"]) == self_rules.GUARD
-    assert "tools/shared_claims.py" in (REPO / "GUARD-FILES.sha256").read_text(encoding="utf-8")
+    hashed = {line.split("  ", 1)[1] for line in (REPO / "GUARD-FILES.sha256").read_text(encoding="utf-8").splitlines() if "  " in line}
+    for rel in ("tools/shared_claims.py", "tools/modding_harness/shared_claims.py"):
+        assert self_rules.install_kind(rel.split("/")) == self_rules.GUARD
+        assert rel in hashed

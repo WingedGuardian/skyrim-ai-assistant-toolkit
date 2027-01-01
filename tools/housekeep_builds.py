@@ -215,7 +215,7 @@ def _logged_by_ninja(build):
 
 def _linked_on_purpose(path, info) -> bool:
     """Read-only and with a second name: housekeep linked it to another copy. Deleting one name frees nothing."""
-    return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY) and os.lstat(path).st_nlink > 1
+    return not info.st_mode & stat.S_IWRITE and os.lstat(path).st_nlink > 1
 
 
 def _study(build, root, check=lambda: None) -> dict:

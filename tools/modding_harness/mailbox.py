@@ -19,6 +19,7 @@ Store (per user, outside every install; MODDING_HARNESS_MAILBOX_DIR overrides it
         read/<name>/*.json      read messages, deleted READ_KEEP_DAYS after reading
         unreadable/<name>/      message files that could not be parsed, set aside by `read` (kept)
         handed/<name>/*.json    messages handed to a host that has not shown them yet
+        hosts/<pid>-<pid>.json  the sessions open in one OpenCode window (opencode_sessions), while its plugin runs
         wake/<name>.json        when mail was handed to that session (the limits);
                                 .lock guards it, .waiter is held by the one process waiting for its mail,
                                 .turn names the newest turn's waiter; wake/OFF turns this off for everyone
@@ -27,8 +28,9 @@ deleted after READ_KEEP_DAYS, and a stopped session's record with no unread mail
 joined or stopped (BARE_KEEP_DAYS for one nobody can have meant: see prune). Unread mail is kept.
 
 The per-prompt notice (`notice`, run from a host's prompt hook) finds the hook's own session by the host's id for
-the conversation (Claude Code: CLAUDE_CODE_SESSION_ID; Codex and Antigravity: the id in every tool call's _meta), else
-by the host process both share. One Codex or Antigravity process can host many conversations, so a session recorded
+the conversation (Claude Code: CLAUDE_CODE_SESSION_ID; Codex and Antigravity: the id in every tool call's _meta;
+OpenCode: an argument its plugin adds), else by the host process both share. One Codex, Antigravity or OpenCode process
+can host many conversations, so a session recorded
 under another conversation is never matched by process.
 
 How a message reaches a session, by host:
@@ -37,6 +39,7 @@ How a message reaches a session, by host:
 - Claude Code: `wait --deliver`, started by a turn-end hook, prints it (exit WAKE_EXIT), which starts a turn or reaches
   the running one.
 - Antigravity: a command the agent runs in the background (`wait-as`) sends it with Antigravity's own `agentapi`.
+- OpenCode: a plugin inside it (agent_mailbox.mjs) starts `carry`, which hands each open session its mail.
 - Any other host is told at its next turn that it has mail.
 At most WAKE_CAP deliveries per window and WAKE_DAY_CAP per day to one session, so two agents cannot answer each other
 without end. `mailbox.py wake off` (the file wake/OFF) or MODDING_HARNESS_MAILBOX_WAKE=off turns delivery off.
@@ -44,6 +47,7 @@ without end. `mailbox.py wake off` (the file wake/OFF) or MODDING_HARNESS_MAILBO
 from __future__ import annotations
 
 import datetime
+import io
 import json
 import os
 import re
@@ -56,10 +60,10 @@ import uuid
 from pathlib import Path
 
 if __package__:
-    from . import codex_sessions, durable, locking, processes
+    from . import codex_sessions, durable, locking, opencode_sessions, processes
 else:                                                   # run as a file from a vendored copy
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from modding_harness import codex_sessions, durable, locking, processes
+    from modding_harness import codex_sessions, durable, locking, opencode_sessions, processes
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}\Z")        # \Z: `$` would also match before a final line break
 MAX_TEXT = 8192                    # bytes of one message, UTF-8
@@ -73,17 +77,21 @@ RESUME_WAIT_S = 2.0                # how long a returning conversation waits for
 TAKE_BACK_TRIES = 20               # tool calls over which a Codex server keeps trying to take its old name back
 NO_MAIL = "No unread messages."
 # Handing mail to a session starts it, with nobody watching. So there is a limit per session, and a switch the user can
-# set to "off". The limits stop a loop, not work: 14 messages in an hour and 25 in a day were real use (2026-12-26).
+# set to "off". The limits stop a loop, not work: 19 messages in an hour and 100 in a day were real use (2026-12-29).
 WAKE_ENV = "MODDING_HARNESS_MAILBOX_WAKE"
 WAKE_OFF_FILE = "OFF"              # <store>/wake/OFF: off for every process at once, whatever its environment
-WAKE_CAP = 20                      # deliveries one session gets per WAKE_WINDOW_S; past it mail waits
+WAKE_CAP = 60                      # deliveries one session gets per WAKE_WINDOW_S; past it mail waits
 WAKE_WINDOW_S = 3600
-WAKE_DAY_CAP = 100                 # and per 24 hours
+WAKE_DAY_CAP = 500                 # and per 24 hours
 WAKE_POLL_S = 2.0
 DELIVERY_BYTES = 24000             # characters handed over at once, quoted: a Windows command line ends at 32,767
+NOTHING_WAITS = "it is idle and nothing waits for its mail, as after a turn that its user interrupted"
 SEND_WAIT_S = 5.0                  # how long `send` looks whether a waiting session has taken the message
 HANDED_S = 60                      # open and idle for this long without a message on its way: it was lost
 SWEEP_S = 15.0                     # how often a Codex server looks for mail that waited for a closed conversation
+WAKE_LEAST_S = 3.0                 # a waiter hands nothing over before this: Claude Code drops the wake of a hook that
+#                                    ends quickly for the ninth time in a row, and the message would count as read
+#                                    (measured on 2.1.358: 0.3 s apart it did, 2 s apart it did not)
 WAIT_MAX_S = 6 * 3600              # one waiter's life, counted from its own turn end; the hook timeout must be longer
 WAKE_EXIT = 10                     # `wait` exits with this to say "wake". Never 2: Python itself exits 2 when it
 #                                    cannot open the script or parse its arguments, and a hook that passed that
@@ -438,6 +446,27 @@ class Mailbox:
         except OSError:
             pass
 
+    def bind(self, process, session_id) -> None:
+        """The OpenCode window PROCESS has a mailbox server under a name whose session is not known yet: from now on it
+        stands for SESSION_ID, the one in use there, unless that one runs under a name of its own. Bound once: a name
+        that followed whichever session was used last would give one session's mail to another."""
+        if any(live for _, live in self.conversation("opencode", session_id)):
+            return
+        for path in (self.base / "sessions").glob("*.json"):
+            rec = _read_json(path) or {}
+            if rec.get("host") == "opencode" and not rec.get("session_id") and rec.get("left") is not True \
+                    and rec.get("host_process") == process \
+                    and self.live(path.stem):
+                rec["session_id"] = session_id
+                _write_json(path, rec)
+                return
+
+    def _carried(self, rec) -> bool:
+        """An OpenCode session that is open in a window whose plugin hands its mail over. Its window's one mailbox server
+        holds only the name of the session that called last, so the lock on a name does not tell."""
+        return rec.get("host") == "opencode" and isinstance(rec.get("session_id"), str) and \
+            rec["session_id"] in opencode_sessions.open_sessions(self.base)
+
     def join(self, name, host, project, about="", host_process=None, session_id=None) -> "Session":
         check_name(name)
         self._ensure()
@@ -472,8 +501,10 @@ class Mailbox:
 
     def directory(self) -> list:
         """`sessions` with what each session is called on screen and what it is doing: `title`, `state` and `open`. An
-        open Codex conversation that never joined is listed too, with no `name` and its conversation as `thread`."""
+        open Codex or OpenCode conversation that never joined is listed too, with no `name` and its conversation as
+        `thread`."""
         rows, claude, titles = self.sessions(), claude_sessions(), codex_sessions.titles()
+        opencode = opencode_sessions.open_sessions(self.base)
         by_name = {row["name"]: row for row in rows}
         for row in rows:
             rec = self.record(row["name"]) or {}
@@ -483,26 +514,30 @@ class Mailbox:
                        title=one_line(told.get("title") or (titles.get(sid) if row["host"] == "codex" else ""), 80))
             if row["host"] == "codex" and sid:
                 row["open"] = False                         # its conversation says so, not its mailbox server
+
+        def show(host, thread, names, state, title):
+            running = [name for name in names if by_name.get(name, {}).get("live")]
+            if names:
+                row = by_name[(running or names)[0]]
+            else:
+                row = {"name": "", "live": False, "host": host, "project": "", "about": "", "joined": "",
+                       "unread": 0, "renamed_to": "", "stand_in": False}
+                rows.append(row)
+            row.update(open=True, thread=thread, state=state, title=one_line(title, 80))
         for found in codex_sessions.conversations():
             names = [name for name, _ in self.conversation("codex", found.thread)]
             if not names:                                   # known by its window's process, before any mailbox call
                 names = [row["name"] for row in rows if row["live"] and row["host"] == "codex" and not found.shared
                          and not (self.record(row["name"]) or {}).get("session_id")
                          and ((self.record(row["name"]) or {}).get("host_process") or {}).get("pid") == found.pid]
-            running = [name for name in names if by_name.get(name, {}).get("live")]
-            if names:
-                row = by_name[(running or names)[0]]
-            else:
-                row = {"name": "", "live": False, "host": "codex", "project": "", "about": "", "joined": "",
-                       "unread": 0, "renamed_to": "", "stand_in": False}
-                rows.append(row)
-            row.update(open=True, thread=found.thread, state=found.state(),
-                       title=one_line(titles.get(found.thread), 80))
+            show("codex", found.thread, names, found.state(), titles.get(found.thread))
+        for sid, told in opencode.items():
+            show("opencode", sid, [name for name, _ in self.conversation("opencode", sid)], told["state"], told["title"])
         return rows
 
     def address(self, to):
         """(name, its record) of the session TO stands for: a name, or the title or conversation id of one open
-        session. The record was read before anything asked whether its session runs. An open Codex conversation without
+        session. The record was read before anything asked whether its session runs. An open conversation without
         a name gets one here, and takes it over at its first mailbox call. Raises Refused."""
         try:
             if self.record(check_name(to)) is not None:     # checked first: no file is opened for a name that is none
@@ -542,15 +577,15 @@ class Mailbox:
         return name, rec
 
     def _name_conversation(self, row) -> str:
-        base = "codex-" + (slug(row["title"])[:30].strip("-") if re.search("[a-z0-9]", row["title"], re.I) else
-                           row["thread"][-8:])
+        base = row["host"] + "-" + (slug(row["title"])[:30].strip("-") if re.search("[a-z0-9]", row["title"], re.I) else
+                           row["thread"][-8:].lower())      # an OpenCode id has capitals, a name has none
         for number in range(1, 100):
             name = base if number == 1 else "{}-{}".format(base, number)
             try:
                 with locking.exclusive(self._lock_path(name), wait=0.2):
                     if self.record(name) is None:
                         _write_json(self._dir("sessions") / (name + ".json"), {
-                            "host": "codex", "project": "", "about": "", "joined": _now(), "pid": None,
+                            "host": row["host"], "project": "", "about": "", "joined": _now(), "pid": None,
                             "host_process": None, "session_id": row["thread"], "token": uuid.uuid4().hex,
                             "since_ns": time.time_ns(), "used": True})
                         return name
@@ -578,9 +613,15 @@ class Mailbox:
             if ended > WAIT_MAX_S:
                 return "its last turn ended over {} hours ago, and it no longer waits for mail".format(
                     WAIT_MAX_S // 3600)
+            if wake_switch({}, self.base) == "on" and not self.waiting(name) and \
+                    claude_sessions().get(rec.get("session_id") or "", {}).get("state") == "idle":
+                return NOTHING_WAITS
         elif host == "antigravity":
             if not self.waiting(name):
                 return "its agent has not started the command that waits for its mail"
+        elif host == "opencode":
+            if not self._carried(rec):
+                return "the mailbox plugin does not run in its window, or it had no turn there yet"
         else:
             return "the mailbox has no way to start a session of host {}".format(json.dumps(host, ensure_ascii=False))
         switch = wake_switch({}, self.base)                 # the file only: this process's environment is not its
@@ -590,8 +631,15 @@ class Mailbox:
             times = self._wake_times(name)
         except OSError:
             return "its delivery history cannot be read"
-        return "it reached the limit of {} messages an hour or {} a day".format(WAKE_CAP, WAKE_DAY_CAP) \
-            if self._capped(times, time.time()) else ""
+        now = time.time()
+        limit, until = self._limit(times, now)
+        if not limit:
+            return ""
+        alone = host != "claude" or until < now - ended + WAIT_MAX_S     # else its waiter has ended before the limit
+        until = datetime.datetime.fromtimestamp(until + 60)     # in whole minutes, and never too early
+        today = until.date() == datetime.datetime.fromtimestamp(now).date()
+        return "it reached the limit of {}; the next one goes {} {}. If that is too late, tell your user".format(
+            limit, "at" if alone else "when it ends a turn after", until.strftime("%H:%M" if today else "%Y-%m-%d %H:%M"))
 
     @staticmethod
     def _codex_thread(rec) -> str:
@@ -665,7 +713,7 @@ class Mailbox:
         sender_rec = self.record(sender) or {}
         token = to_rec.get("token")
         codex = to_rec.get("host") == "codex"
-        live = self.live(to)
+        live = self.live(to) or self._carried(to_rec)
         # Not running: still the membership the name last had. The same conversation coming back takes that token
         # again and reads the mail as its own; anyone else under the name reads it as an earlier session's.
         _write_json(inbox / (stamp + ".json"), {"from": sender, "to": to, "sent": _now(), "text": body,
@@ -684,10 +732,13 @@ class Mailbox:
                 return self._handed_answer(to, outcome, why)
         elif live:
             why, until = self.unreachable(to), time.monotonic() + SEND_WAIT_S
-            while not why and time.monotonic() < until:
-                if not (inbox / (stamp + ".json")).exists():
+            # Its turn may have ended this instant, and its waiter be starting: that is looked at again below.
+            while (not why or why == NOTHING_WAITS) and time.monotonic() < until:
+                # Not "gone from the inbox": it is out of there while it is being given, and may come back.
+                if (self.base / "read" / to / (stamp + ".json")).exists():
                     return "Delivered to {0}: it is working on it now. Its answer comes to you as a message.".format(to)
                 time.sleep(0.1)
+            why = self.unreachable(to)
             return ("Sent to {}: it is in that session's inbox and not read yet. {} Report it as sent, not as read, "
                     "until it answers; `sessions` shows how many of your messages it has not read.".format(
                         to, "It cannot be started for it now: {}. It sees the message at its next turn; ask the user "
@@ -737,7 +788,7 @@ class Mailbox:
         try:
             with locking.exclusive(self._dir("wake") / (name + ".lock"), wait=2.0):
                 times = self._wake_times(name)
-                if self._capped(times, now):                # before any other file is opened
+                if self._limit(times, now)[0]:              # before any other file is opened
                     return None
                 holder = (self.record(name) or {}).get("token")
                 if token is not None and holder != token:
@@ -1005,11 +1056,12 @@ class Mailbox:
         return removed
 
     # -- the per-prompt notice
-    def notice(self, ancestors, session_id=None) -> str:
+    def notice(self, ancestors, session_id=None, only=None) -> str:
         """MAILBOX line(s) for the caller's own session: the one whose host session id equals the caller's, else the
         one whose host process is the caller's NEAREST matching ancestor (Claude Code's /clear starts a new session
         id in the same process). Only inboxes with a pending marker are looked at, and at most a few files per inbox
-        are opened."""
+        are opened. ONLY: as in `own_session`."""
+        allowed = (only.get("pid"), only.get("start")) if isinstance(only, dict) else None
         pending = self.base / "pending"
         names = sorted(p.name for p in pending.iterdir() if NAME_RE.match(p.name)) if pending.is_dir() else []
         order = {(p.get("pid"), p.get("start")): i for i, p in enumerate(ancestors or ()) if isinstance(p, dict)}
@@ -1026,10 +1078,13 @@ class Mailbox:
             host = rec.get("host_process") if isinstance(rec.get("host_process"), dict) else {}
             if sid and session_id and sid == session_id:
                 rank = -1                                   # the host's own session id: the surest match
-            elif sid and session_id and rec.get("host") in MANY_PER_PROCESS:
+            elif session_id and rec.get("host") in MANY_PER_PROCESS and (
+                    sid or self.conversation(rec["host"], session_id)):
                 continue                                    # another conversation under the same host process
             else:                                           # by host process (also after /clear gave a new id)
-                rank = order.get((host.get("pid"), host.get("start"))) if host.get("pid") else None
+                key = (host.get("pid"), host.get("start"))
+                near = only is not False and (allowed is None or key == allowed)
+                rank = order.get(key) if near and host.get("pid") else None
             if rank is None or not self.unread(name) or not self.live(name):
                 continue
             if best is None or rank < best:
@@ -1108,10 +1163,14 @@ class Mailbox:
                 and abs(t) < 1e12] if isinstance(times, list) else []
 
     @staticmethod
-    def _capped(times, now) -> bool:
-        since = [now - t for t in times if now - t >= 0]     # a time in the future is no history
-        return sum(1 for age in since if age < WAKE_WINDOW_S) >= WAKE_CAP or \
-            sum(1 for age in since if age < 86400) >= WAKE_DAY_CAP
+    def _limit(times, now) -> tuple:
+        """(the limit that is reached, when the next delivery is free); ("", 0.0) below both. The one that lasts longer."""
+        newest = sorted((t for t in times if t <= now), reverse=True)     # a time in the future is no history
+        reached = [(newest[cap - 1] + span, "{} deliveries in {}".format(cap, words))
+                   for cap, span, words in ((WAKE_CAP, WAKE_WINDOW_S, "an hour"), (WAKE_DAY_CAP, 86400, "24 hours"))
+                   if len(newest) >= cap and now - newest[cap - 1] < span]
+        until, words = max(reached, default=(0.0, ""))
+        return words, until
 
 
 def claude_sessions() -> dict:
@@ -1198,7 +1257,7 @@ def _newer_waiter(turn: Path, mine: str) -> bool:
 
 
 def wait_for_mail(raw: bytes, box=None, max_seconds=WAIT_MAX_S, poll=WAKE_POLL_S, sleep=time.sleep,
-                  clock=time.monotonic, environ=None, chain=None, show=None):
+                  clock=time.monotonic, environ=None, chain=None, show=None, least=WAKE_LEAST_S):
     """What a turn-end hook runs in the background (Claude Code: a Stop hook marked asyncRewake). `raw` is the
     hook's JSON payload. Returns (WAKE_EXIT, the messages) when this Claude Code session has mail, which is read then;
     else (0, ""): delivery is off, the session is not in the mailbox, it ended or its name changed hands, a newer turn's
@@ -1237,7 +1296,8 @@ def wait_for_mail(raw: bytes, box=None, max_seconds=WAIT_MAX_S, poll=WAKE_POLL_S
         mine = uuid.uuid4().hex
         turn = box._dir("wake") / (name + ".turn")
         _write_json(turn, {"waiter": mine})
-        deadline, held = clock() + max_seconds, None
+        began, held = clock(), None
+        deadline = began + max_seconds
         while clock() < deadline:
             attempt = locking.exclusive(box._dir("wake") / (name + ".waiter"), wait=0)
             try:
@@ -1266,6 +1326,9 @@ def wait_for_mail(raw: bytes, box=None, max_seconds=WAIT_MAX_S, poll=WAKE_POLL_S
                     record = box.record(name)
                     if record is not None and record.get("token") != token:
                         break                               # another session holds the name now
+                if mail and clock() - began < least:
+                    sleep(min(poll, 0.5))
+                    continue
                 if mail:
                     claimed = box.claim(name, token=token, environ=environ)
                     if claimed:
@@ -1372,6 +1435,9 @@ class Session:
         # Codex or Antigravity process can host several conversations.
         prev = self.box.record(name) or {}
         sid = meta.get("session_id")
+        if prev.get("session_id") != sid and self.box._carried(prev):
+            stack.__exit__(None, None, None)                # its lock is free, but the session is open and gets its mail
+            raise Refused("{} is the name of a session that is open; pick another name".format(name))
         same = bool(sid) and prev.get("session_id") == sid and prev.get("host") == str(meta.get("host") or "")
         about = one_line(meta.get("about") or (prev.get("about") if same else ""), MAX_ABOUT)
         token = (prev.get("token") if same and isinstance(prev.get("token"), str) else None) \
@@ -1525,10 +1591,13 @@ TOOLS = [
 # refused unless the sender says it cannot be done.
 # Hosts of which one process can run several conversations: there a process never identifies a session whose
 # conversation is known to be another one.
-MANY_PER_PROCESS = ("codex", "antigravity")
+MANY_PER_PROCESS = ("codex", "antigravity", "opencode")
 # Where Antigravity names the conversation in a tool call's `_meta` (measured, CLI 1.6.4). The root one comes first: a
 # subagent's call belongs to the conversation that started it.
 ANTIGRAVITY_IDS = ("antigravity.google/root_conversation_id", "antigravity.google/conversation_id")
+# The argument the OpenCode plugin adds to each call of a mailbox tool (OpenCode itself names no session there); it is
+# taken out before the tool sees it.
+OPENCODE_ID = "_session"
 NATIVE_MESSAGING = {"claude": ("ListAgents, then SendMessage",
                                "ListAgents lists this computer's Claude Code sessions by title")}
 
@@ -1623,8 +1692,8 @@ class Server:
             self._gather_names()
             return
         meta = meta if isinstance(meta, dict) else {}
-        if self.host == "antigravity":
-            self._note_antigravity(meta)
+        if self.host in ("antigravity", "opencode"):
+            self._note_named(meta)
             return
         turn = meta.get("x-codex-turn-metadata")
         turn = turn if isinstance(turn, dict) else None
@@ -1650,14 +1719,16 @@ class Server:
         self._gather_names()
         self._start_waker()
 
-    def _note_antigravity(self, meta) -> None:
-        """The conversation this Antigravity tool call belongs to. Raises only Refused: see `_note_conversation`."""
-        thread = next((meta[key] for key in ANTIGRAVITY_IDS
+    def _note_named(self, meta) -> None:
+        """The conversation this Antigravity or OpenCode tool call belongs to. Raises only Refused: see
+        `_note_conversation`."""
+        thread = next((meta[key] for key in ANTIGRAVITY_IDS + (OPENCODE_ID,)
                        if isinstance(meta.get(key), str) and _THREAD_RE.match(meta[key])), None)
-        known = self.session._meta.get("session_id")
+        learned = self.session._meta.get("session_id")
+        known = (self.box.record(self.session.name) or {}).get("session_id") or learned     # see `Mailbox.bind`
         if thread and known and thread != known:
             self._serve_another_conversation(thread)
-        elif thread and not known:
+        elif thread and thread != learned:
             try:
                 self.session.set_session_id(thread)
                 self._take_back, self._take_back_tries, self._gather = thread, 0, True
@@ -1788,7 +1859,13 @@ class Server:
     def call(self, tool, args, meta=None) -> str:
         if self.session is None:
             raise Refused("the mailbox could not join a name for this session; see `sessions`")
-        args = args or {}
+        args = dict(args or {})
+        named = args.pop(OPENCODE_ID, None)
+        if self.host == "opencode":
+            if named == "":                                 # see `root` in agent_mailbox.mjs
+                raise Refused("the mailbox could not tell which conversation this call belongs to; nothing was read or "
+                              "sent. Call again.")
+            meta = {OPENCODE_ID: named}
         with self._naming:
             self._note_conversation(meta)
         notice, self._notice = self._notice, ""              # said once, with this call's answer or its refusal
@@ -1907,7 +1984,8 @@ def notice_from_hook(raw: bytes, box=None) -> str:
         box = box or Mailbox()
         if not (box.base / "pending").is_dir() or not any((box.base / "pending").iterdir()):
             return ""
-        return box.notice(processes.ancestors(), session_id=sid if isinstance(sid, str) else None)
+        return box.notice(processes.ancestors(), session_id=sid if isinstance(sid, str) else None,
+                          only=processes.host_process() or False)
     except Exception:                                       # noqa: BLE001 -- never fail the prompt
         return ""
 
@@ -1928,6 +2006,7 @@ def main(argv=None) -> int:
     a = sub.add_parser("wait-as", help="give the Antigravity session NAME its mail as it comes, for as long as it runs; "
                                        "its agent starts this once as a background command")
     a.add_argument("name")
+    sub.add_parser("carry", help="hand the mail of one OpenCode window's sessions to its plugin (JSON lines)")
     k = sub.add_parser("wake", help="turn waking idle sessions on or off for this computer, or say which it is")
     k.add_argument("state", choices=("on", "off", "status"))
     sub.add_parser("status", help="list sessions and unread counts")
@@ -1946,6 +2025,10 @@ def main(argv=None) -> int:
             sys.stdout.buffer.write((text + "\n").encode("utf-8", "replace"))
             sys.stdout.buffer.flush()
         return wait_for_mail(sys.stdin.buffer.read(1024 * 1024), max_seconds=args.max_seconds, show=show)[0]
+    if args.command == "carry":
+        window = processes.host_process()
+        lines = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace")
+        return opencode_sessions.carry(Mailbox(), window, lines, sys.stdout) if window else 1
     if args.command == "wait-as":
         try:
             line = wait_in_background(args.name)

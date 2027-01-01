@@ -116,8 +116,12 @@ def test_what_cannot_be_deleted_is_left_and_said(install, monkeypatch):
     cfg, task, _ = install
     cfg["after_archive"] = "delete"
 
-    def locked(path, *args, **kwargs):
-        raise PermissionError("in use")
+    real, work = os.unlink, {os.path.normcase(str(path)) for path in task.rglob("*")}
+
+    def locked(path, *args, **kwargs):                      # only the work: housekeep's own temporary files still go
+        if os.path.normcase(str(path)) in work:
+            raise PermissionError("in use")
+        return real(path, *args, **kwargs)
     monkeypatch.setattr(h.os, "unlink", locked)
     assert run(cfg)["failed"] == 1
     assert "in use" in (task / "ARCHIVED.md").read_text(encoding="utf-8")

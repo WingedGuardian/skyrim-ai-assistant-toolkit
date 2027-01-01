@@ -13,6 +13,9 @@ not physical usage, and must not receive a percentage reserve.
 - Games are exempt from resource wrapping and these floors. Explicitly user-directed work is exempt
   from these admission limits, but its emergency floors remain. Validation or installation does
   not by itself make an explicitly directed job self-started.
+- Posting text (an issue, a pull request text, a comment or a review) is not local work. Its checks still run, but they
+  never wait for a game to close or for the RAM reserve; only the floors above can stop them. This covers the text of the
+  post, not a scan of a mod, a build or a repository before a release.
 - System disk free space stays at least min(pagefile size, 50 GiB); other drives min(5%, 50 GiB).
 - Raise a resource concern only when the job could feasibly reach a floor. Never terminate another
   session's processes. Heavy self-started work waits or runs at idle while the user plays.
@@ -22,3 +25,5 @@ reserve and multi-GiB commit stops.
 
 User ruling, 2026-11-02: shares between jobs (40% CPU, 25% RAM) and the standing 20% RAM reserve are gone.
 The stop floors and disk limits are unchanged.
+
+User ruling, 2026-12-26: posting an issue must not require a closed game.

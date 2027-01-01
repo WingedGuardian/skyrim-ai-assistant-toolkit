@@ -731,6 +731,7 @@ class Deleting(Base):
     def test_a_folder_that_cannot_be_read_could_hold_a_build_that_uses_an_object(self):
         (self.top / "shut").mkdir()
         with self.closed(self.top / "shut"):
+            self.assertEqual(self.plan()["clean"], [], "the list promises nothing either")
             done = self.apply()
             self.assertEqual(done["files"], 0)
             self.assertIn(str(self.top / "shut"), done["left"][0][1])
@@ -783,20 +784,19 @@ class Deleting(Base):
     def test_a_mark_set_right_after_a_file_went_saves_the_next_one_beside_it(self):
         """With the intervals housekeep really has."""
         for where in ("CMakeFiles/core.dir", "CMakeFiles", ".", ".."):
-            with self.subTest(where=where):
-                name = "old " + str(len(where))
-                build = self.tree(name, 12, files={"CMakeFiles/core.dir/%d.obj" % n: "o" for n in range(4)})
-                real, gone = hb.housekeep_delete.delete, []
+            name = "old " + str(len(where))
+            build = self.tree(name, 12, files={"CMakeFiles/core.dir/%d.obj" % n: "o" for n in range(4)})
+            real, gone = hb.housekeep_delete.delete, []
 
-                def delete(path, *args):
-                    if str(build / "CMakeFiles") in path and not gone:
-                        gone.append(path)
-                        (build / where / PIN).write_text("")
-                    real(path, *args)
-                with mock.patch.object(hb.housekeep_delete, "delete", delete):
-                    hb.apply(self.plan(), self.cfg, now=NOW)
-                self.assertEqual(len(list((build / "CMakeFiles/core.dir").glob("*.obj"))) +
-                                 len(list((build / "CMakeFiles/core.dir").glob("*.pch"))), 5)
+            def delete(path, *args):
+                if str(build / "CMakeFiles") in path and not gone:
+                    gone.append(path)
+                    (build / where / PIN).write_text("")
+                real(path, *args)
+            with mock.patch.object(hb.housekeep_delete, "delete", delete):
+                hb.apply(self.plan(), self.cfg, now=NOW)
+            self.assertEqual(len(list((build / "CMakeFiles/core.dir").glob("*.obj"))) +
+                             len(list((build / "CMakeFiles/core.dir").glob("*.pch"))), 5, where)
 
     def test_a_mark_inside_the_build_set_during_the_deletion_counts(self):
         asked = []

@@ -29,8 +29,9 @@ ASK_PREFIX = ("NEEDS YOUR CONFIRMATION -- this adapter uses a refusal for confir
 # Every Antigravity tool that writes a file or runs a command (docs "Supported tools"), by its own name.
 CLI_WRITE_TOOLS = ("write_file", "edit_file")
 WRITE_TOOLS = ("write_to_file", "replace_file_content", "multi_replace_file_content", *CLI_WRITE_TOOLS)
-SHELL_TOOLS = ("run_command", "manage_task")
+SHELL_TOOLS = ("run_command", "manage_task", "run_workflow")
 MCP_TOOL = "call_mcp_tool"
+_WF_MAX = 256 * 1024     # shellparse.MAX_INPUT_CHARS: a longer command is not read, so a longer script is refused here
 # The argument names this adapter reads. A host that matches names without regard to case or separators could act on
 # another spelling (`path`, `tool_name`) that the adapter never judged, so a second spelling of one is refused. A
 # non-ASCII name is refused outright: Go's JSON decoder also folds the long s to s and the Kelvin sign to k.
@@ -38,7 +39,7 @@ MCP_TOOL = "call_mcp_tool"
 # types into a running task; the others start nothing. Any other action is refused rather than allowed unjudged.
 TASK_ACTIONS = ("send_input", "list", "kill", "status")
 READ_KEYS = ("Path", "TargetFile", "Overwrite", "Append", "Action", "Input", "CommandLine", "Cwd",
-             "ServerName", "ToolName", "Arguments")
+             "ServerName", "ToolName", "Arguments", "Script", "ScriptPath", "Args")
 
 
 def _folded(key):
@@ -53,8 +54,36 @@ def _same_folder(a, b):
     return norm(a) == norm(b)
 
 
+def _workflow_command(args, cwd):
+    """The script of a run_workflow call as the `python -c` command the engine reads. The engine decides what to do with
+    code it cannot parse. Raises (a refusal) when it is not clear which script runs, or it is too long to be read."""
+    script, path = args.get("Script"), args.get("ScriptPath")
+    if bool(script) == bool(path) or not isinstance(script or path, str):
+        raise ValueError("run_workflow needs either Script or ScriptPath")
+    if path:
+        if not os.path.isabs(path) and not cwd:
+            raise ValueError("a relative ScriptPath without a folder")
+        path = os.path.join(cwd, path)
+        if not os.path.isfile(path):                    # a pipe would keep the hook waiting until the host gives up on it
+            raise ValueError("there is no file at ScriptPath")
+        with open(path, "rb") as stream:                # not seen: a change between this and the run
+            script = stream.read(_WF_MAX + 1)
+        if len(script) > _WF_MAX:
+            raise ValueError("a run_workflow script too long for the guard to read")
+        script = script.decode("utf-8-sig")
+    if not script.strip() or "\x00" in script:
+        raise ValueError("an empty run_workflow script, or one with a NUL byte")
+    if args.get("Args"):
+        # A comment, so that a protected folder handed over in Args is seen beside the delete in the script.
+        script = "# wf_args=" + json.dumps(args["Args"], ensure_ascii=False) + "\n" + script
+    command = "python -c '" + script.replace("'", "'\"'\"'") + "'"
+    if len(command) > _WF_MAX:
+        raise ValueError("a run_workflow script too long for the guard to read")
+    return command
+
+
 def map_payload(raw):
-    d = json.loads(raw.decode("utf-8"))
+    d = json.loads(raw.decode("utf-8-sig"))
     call = d["toolCall"]
     tool, args = call["name"], call.get("args") or {}
     if any(key not in READ_KEYS and _folded(key) in map(_folded, READ_KEYS) for key in args):
@@ -93,6 +122,9 @@ def map_payload(raw):
         if action != "send_input":
             return dict(base, kind="other")
         return dict(base, kind="shell", shell=None, command=args["Input"], execution_cwd_known=False)
+    if tool == "run_workflow":
+        # The script runs Python of its own, which no other hook call shows.
+        return dict(base, kind="shell", shell="bash", command=_workflow_command(args, cwd))
     if tool in SHELL_TOOLS:
         # The hook launcher shell is separate from the tool's shell. Let the engine infer the command dialect.
         return dict(base, kind="shell", shell=None, command=args["CommandLine"])

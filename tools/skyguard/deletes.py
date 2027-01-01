@@ -23,8 +23,9 @@ CLAUSES, in priority order (a deny from an earlier clause wins):
       reaches one), and is not scratch (R8) -> S-DEL-INSTALL / S-DEL-CONFIG / S-DEL-MO2. Interpreter code that
       matches the delete regex AND names a protected root counts here too.
   (b) an operand is UNRESOLVED (a variable, a glob in a directory component, an 8.3 name, pipeline input to xargs
-      rm / Remove-Item, a relative word with no usable cwd) AND either the command's text names a protected root
-      or the raw word itself glob/short-name-matches one -> S-DEL-UNRESOLVED. The text is the whole command, not
+      rm / Remove-Item, a relative word with no usable cwd) AND the command's text names a protected root, or the raw
+      word itself glob/short-name-matches one, or the word spells out a protected folder before its first unknown name
+      (`rm "Data/$f"`: with_a_name) -> S-DEL-UNRESOLVED. The text is the whole command, not
       the simple command: `G=<install>; rm -rf "$G/Data"` names the root in a different statement.
   (c) the parser could not be sure what runs -> S-DEL-FALLBACK:
       (c1) ok=False (R4) and the legacy DESTROYER + root test over the whole command;
@@ -52,8 +53,9 @@ KNOWN LIMITS (fix round 1, recorded, not handled):
   - shred, `rsync --delete`, `git checkout -- .`, `git reset --hard`, `git stash -u` are not delete primitives;
   - a per-install user folder such as `_CLAUDE_OUTPUT` is protected like the rest of the install; a configurable
     allowlist (beside SCRATCH_GLOBS) is a follow-up idea, not built;
-  - an unresolved delete operand run from inside a protected folder is not flagged (ruling, fix round 1:
-    measured 75 occurrences, 0 real, in 61,935 items);
+  - an unresolved delete operand that names no folder, run from inside a protected one (`rm "$f"`, `./$f`, `ls | while
+    read f; do rm "$f"; done`), is not flagged (ruling, fix round 1: measured 75 occurrences, 0 real, in 61,935 items).
+    The words a `for` loop spells out are known: loops.py writes the loop out and each one is judged;
   - `CMD="rm -rf <install>"; $CMD`: an assignment value is not an exec, so no delete rule sees it; the unnamed
     program asks instead (shell_rules S-OPAQUE-PROTECTED, user ruling 2026-10-20). PS5 Remove-Item -Recurse follows
     junctions;
@@ -78,7 +80,7 @@ import re
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import List, Mapping, NamedTuple, Optional, Tuple
 
-from . import paths, targets
+from . import loops, paths, targets
 from .grep import _compile, grep
 from .shellparse import _ListItem, ps_param
 
@@ -719,16 +721,44 @@ def raw_reaches(word: str, base: Optional[str], dialect: str, roots) -> bool:
     root, an ancestor of one, or a path inside one (Task 6 carry: `C:/*/The Elder*/Data` never names the root)."""
     if _ROOT_VAR.search(word):
         return True
-    pc = _reach_comps(word, base, dialect)
-    if not pc:
-        return False
-    for root in tuple(roots.install_dirs) + tuple(roots.config_dirs) + tuple(roots.mo2_dirs):
+    return _reaches_one_of(tuple(roots.install_dirs) + tuple(roots.config_dirs) + tuple(roots.mo2_dirs),
+                           _reach_comps(word, base, dialect))
+
+
+def _reaches_one_of(folders, pc, inside=True) -> bool:
+    """The components PC can name one of FOLDERS or an ancestor of it, or, with INSIDE, a path in one."""
+    for root in folders if pc else ():
         rc = targets._split(root.lower())
         n = min(len(pc), len(rc))
-        if n > (pc[0] == _ANY_DRIVE) and all(
+        if (inside or len(pc) <= len(rc)) and n > (pc[0] == _ANY_DRIVE) and all(
                 (a == _ANY_DRIVE and b.endswith(":")) or _comp_reaches(a, b) for a, b in zip(pc[:n], rc[:n])):
             return True
     return False
+
+
+def _can_be_protected_folder(word: str, base: Optional[str], dialect: str, roots) -> bool:
+    """WORD, read literally, can be a protected folder itself, its `Data` or `Saves`, or a folder that holds one."""
+    folders = tuple(roots.install_dirs) + tuple(roots.config_dirs) + tuple(roots.mo2_dirs)
+    folders += tuple(d.rstrip("/") + "/Data" for d in roots.install_dirs)
+    folders += tuple(d.rstrip("/") + "/Saves" for d in roots.config_dirs)
+    return _reaches_one_of(folders, _reach_comps(word, base, dialect), inside=False)
+
+
+def _same_glob_folder(src: str, dst: str) -> bool:
+    """`mv "Data/meshes/*/old.nif" "Data/meshes/*/new.nif"`: a new name in the same folders, whichever the glob finds."""
+    a, b = (word.replace("\\", "/").rpartition("/")[0].lower() for word in (src, dst))
+    return a == b and any(c in a for c in "*?[") and ".." not in a and not _EXPANSION.search(src + " " + dst)
+
+
+_EXPANSION = re.compile(r"\$\{[^}]*\}|\$\([^)]*\)|\$(?:env:)?\w+|\$[@*]|%[A-Za-z_]\w*%", re.IGNORECASE)
+
+
+def with_a_name(word: str) -> str:
+    """WORD with a plain letter for each expansion, when it spells out the folder before the first: `Data/$f.esp` ->
+    `Data/x.esp`. "" for any other word: `$X`, `./$f` and `$D/a` say nothing about where the file is."""
+    m = _EXPANSION.search(word)
+    folder = re.split(r"[/\\][^/\\]*$", word[:m.start()])[0] if m and re.search(r"[/\\]", word[:m.start()]) else ""
+    return _EXPANSION.sub("x", word) if folder.strip("./\\") else ""
 
 
 # ------------------------------------------------------------------------------------------- the rules
@@ -978,6 +1008,24 @@ def scan(command: str, parsed, roots, cwd: str = "", env: Optional[Mapping[str, 
                     return True
         return False
 
+    spelled = None
+
+    def in_known_folder(e, word: str) -> bool:
+        """`rm "Data/$f"`: whatever $f is, it goes from a protected folder that the command names. Not for the name of a
+        loop whose words the command gives: those are judged one by one (loops.py)."""
+        nonlocal spelled
+        plain = with_a_name(word)
+        a = targets.resolve_operand(e, plain, cwd, env) if plain else None
+        if a is None:
+            return False
+        kind, b = place(a)
+        if not kind or is_save(b, roots):
+            return False
+        if spelled is None:
+            spelled = loops.spelled_names(command) if e.dialect == "bash" else set()
+        names = set(re.findall(r"\$\{?(\w+)", word))
+        return not (names and names <= spelled)
+
     literal_moves = {id(original): literal for original, literal in
                      getattr(parsed, "literal_move_splats", ())} if parsed.ok else {}
     for i, e in enumerate(parsed.execs):
@@ -1039,14 +1087,15 @@ def scan(command: str, parsed, roots, cwd: str = "", env: Optional[Mapping[str, 
                 if x is not None and x != src:
                     a = targets.resolve_operand(e, x, cwd, env)
                 if a is None:
-                    if dz in RULE_OF:
+                    if dz in RULE_OF or src is not UNRESOLVED and _same_glob_folder(src, dst) and not (
+                            _can_be_protected_folder(src, mcwd, e.dialect, roots)):
                         continue
                     unresolved_any = True                     # with a protected root named: S-DEL-UNRESOLVED
                     if unresolved_reach is not None:
                         continue
                     if (src is UNRESOLVED or e.stdin_from == "pipe") and piped_reach(i):
                         unresolved_reach = Hit("S-DEL-UNRESOLVED", "")
-                    elif src is not UNRESOLVED and raw_reaches(src, mcwd, e.dialect, roots):
+                    elif src is not UNRESOLVED and (raw_reaches(src, mcwd, e.dialect, roots) or in_known_folder(e, src)):
                         unresolved_reach = Hit("S-DEL-UNRESOLVED", "")
                     continue
                 kind, b = place(a)
@@ -1101,7 +1150,7 @@ def scan(command: str, parsed, roots, cwd: str = "", env: Optional[Mapping[str, 
                     unresolved_reach = Hit("S-DEL-UNRESOLVED", "")
             if w is UNRESOLVED:
                 continue
-            if raw_reaches(w, lit_base, e.dialect, roots) and unresolved_reach is None:
+            if unresolved_reach is None and (raw_reaches(w, lit_base, e.dialect, roots) or in_known_folder(e, w)):
                 unresolved_reach = Hit("S-DEL-UNRESOLVED", "")
             if cd_lost and unknown_dir is None and _everything(w):
                 unknown_dir = Hit("S-DEL-UNKNOWN-DIR", "")

@@ -36,6 +36,8 @@ def with_charter(text, project, session_id):
                  "open ledger yourself.".format(session_id))
         try:
             from modding_harness import ledger
+            if not ledger.load(ledger.path_for(project, session_id), project).mission:
+                extra += " " + ledger.REQUIRED
             extra += " " + ledger.commands(project, session_id)
         except Exception:                     # noqa: BLE001
             pass
@@ -113,8 +115,8 @@ def _mailbox_drift(project):
     """"" or one banner: an agent-mailbox MCP entry in this install is not what tools/agent-mailbox.py writes now, or is
     back after `remove`. Claude Code pre-approves the server by NAME (settings.local.json) and Codex auto-approves its
     tools, so whatever program an entry names runs with those approvals; neither .mcp.json nor the Codex block's `args`
-    is in GUARD-FILES.sha256. Each host with an entry in THIS project's .mcp.json, .codex/config.toml or
-    .agents/mcp_config.json (Antigravity) is checked, whoever wrote it. The JSON files are PARSED (a JSON escape such as `agent\u002dmailbox` names the same server; one that
+    is in GUARD-FILES.sha256. Each host with an entry in THIS project's .mcp.json, .codex/config.toml,
+    .agents/mcp_config.json (Antigravity) or .opencode/opencode.json is checked, whoever wrote it. The JSON files are PARSED (a JSON escape such as `agent\u002dmailbox` names the same server; one that
     does not parse starts no server in Claude Code either, unless it names the server: then it is "not checked"). config.toml is matched as text: any edit outside the trailing block is
     already a guard-file difference. Not checked: Claude Code's ~/.claude.json (user and local scope; a local entry
     for this project overrides .mcp.json) and Codex's ~/.codex/config.toml, which can also define a server of that
@@ -123,13 +125,14 @@ def _mailbox_drift(project):
     import json
     root = Path(project)
     mentions = []
-    for host, rel in (("claude", ".mcp.json"), ("antigravity", ".agents/mcp_config.json")):
+    for host, rel in (("claude", ".mcp.json"), ("antigravity", ".agents/mcp_config.json"),
+                      ("opencode", ".opencode/opencode.json")):
         try:
             raw = (root / rel).read_bytes()
         except OSError:
             continue
         try:
-            servers = json.loads(raw.decode("utf-8-sig")).get("mcpServers")
+            servers = json.loads(raw.decode("utf-8-sig")).get("mcp" if host == "opencode" else "mcpServers")
             if isinstance(servers, dict) and "agent-mailbox" in servers:
                 mentions.append(host)
         except (ValueError, AttributeError, RecursionError):

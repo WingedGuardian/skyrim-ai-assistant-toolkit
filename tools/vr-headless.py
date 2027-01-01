@@ -46,6 +46,9 @@ only for Skyrim VR and SteamVR. Managed tests need a verified turn in the pinned
 activity at startup and again at game exit. When restoration remains unresolved, the run keeps its claims.
 DevBench callers use tools/devbench_own.py to check their ownership.
 
+`launch` and `run` wait 300 s for the main menu. For a larger load order, or shaders that compile first, set
+VR_HEADLESS_MENU_TIMEOUT_S (whole seconds, 60 to 3600).
+
 What `on` changes, and nothing else:
   * <Steam>/config/steamvr.vrsettings: the null driver is enabled and forced, the HMD requirement dropped,
     every other driver disabled, and compositor standby turned off (a null HMD never reports a wearer, so SteamVR
@@ -54,10 +57,15 @@ What `on` changes, and nothing else:
     by SteamVR's own openvr_api.dll. A Valve openvr_api.dll is left alone.
   * --park: OpenComposite's own SKSE plugins (Data/SKSE/Plugins/OCUnleashedSKSE.dll, OpenCompositeInput.dll),
     which expect OpenComposite, are moved into the run's backup folder for the session.
-  * Nothing of SkyrimNet's is changed, but when it is installed its database folder is COPIED (never opened) into
-    <state>/skyrimnet-db-store (content-addressed; it grows by one copy of each database the user changed between
-    runs, and nothing prunes it), so `off` can put the test's changes back. A change made after the test game was
-    last seen running is held for the user (`off --skyrimnet-db restore|keep`; exit 4). A manual on / launch / off
+  * Nothing of SkyrimNet's is changed, but when it is installed its database folder, SkyrimNet.yaml and the state files of
+    IntelEngine, RumourEngine and STFU are COPIED (never opened) into
+    <state>/skyrimnet-db-store (content-addressed; it grows by one copy of each file the user changed between
+    runs, and nothing prunes it), so `off` can put the test's changes back; a test never keeps them. An edit you make to
+    one of those settings files while the test runs is put back with them, and `off` names it and where your version is.
+    For a file the turn lists (`--test-file`, `--game-file`) the turn's own original is what goes back, after every
+    run: a runner that starts a second one under its turn (`--parent-turn`) sets its version again first. List a database
+    together with the `-wal`, `-shm` and `-journal` files beside it. A change made after
+    the test game was last seen running is held for the user (`off --skyrimnet-db restore|keep`; exit 4). A manual on / launch / off
     records no sightings, so any SkyrimNet write more than 2 min after `on` is held for that decision.
 After the queue turn, `on` captures the ordinary inputs and records the journal before changing them.
 It refuses a configuration that already enables the null driver. Immediately before starting SteamVR
@@ -187,7 +195,7 @@ QUIT_WAIT = 120.0         # how long `stop` waits for a quit-safe (advancing, no
 HUNG_WINDOW = 180.0
 HUNG_SAMPLE_EVERY = 5.0
 HUNG_MIN_SAMPLES = 3         # readings, spanning the whole window: one slow reading must never cover it alone
-STARTUP_WAIT = 180.0         # `launch` waits this long for DevBench at the main menu
+STARTUP_WAIT = 300           # `launch` waits this long for DevBench at the main menu (VR_HEADLESS_MENU_TIMEOUT_S)
 PROBE_TIMEOUT = 10.0      # DevBench gives up on a main-thread task after 5 s (504); more than that is no answer
 LOADING_LIFECYCLES = ("preLoadGame",)
 IS_WINDOWS = os.name == "nt"
@@ -207,6 +215,17 @@ def sha(p: Path) -> str:
         for c in iter(lambda: f.read(1 << 20), b""):
             h.update(c)
     return h.hexdigest()
+
+
+def startup_wait() -> int:
+    """Seconds to wait for the main menu. A large load order, or shaders that compile first, can need more than the
+    default; a value that makes no sense refuses instead of being guessed."""
+    text = os.environ.get("VR_HEADLESS_MENU_TIMEOUT_S", "").strip()
+    if not text:
+        return STARTUP_WAIT
+    if not text.isdigit() or not 60 <= int(text) <= 3600:
+        raise Refused("VR_HEADLESS_MENU_TIMEOUT_S must be whole seconds from 60 to 3600, not {!r}".format(text))
+    return int(text)
 
 
 def state_dir() -> Path:
@@ -411,7 +430,9 @@ def read_process_tree():
                                text=True, check=True, timeout=8,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             value = json.loads(r.stdout)
-            return value if isinstance(value, list) else [value]
+            # A process that is exiting right now is listed without its path: that row identifies nobody, and it must not
+            # hide what a retained launcher handle proves (vrstartup exits while the others start, 2026-12-29).
+            return [p for p in (value if isinstance(value, list) else [value]) if p.get("Path")]
         except (OSError, subprocess.SubprocessError, ValueError) as e:
             failure = e
     raise ProcessReadError("process ancestry is unreadable: {}".format(failure)) from failure
@@ -884,7 +905,7 @@ def require_context_turn(owner, *, cold=False):
 
     # The pinned ledger when this machine has a pin, otherwise the queue's own resolved ledger: a pin is optional, and
     # without one every user's `on`/`run` used to refuse (4.5.0 review B1).
-    ledger, _ = launch_ledger()
+    ledger, _ = launch_ledger(owner)
     if not owner:
         raise Refused("a VR test context needs an owner and a turn in the launch queue (--queue --owner NAME)")
     book = sc.Ledger(ledger)
@@ -931,8 +952,10 @@ def restore_authority(context, owner):
         except Refused as error:
             lost = error
         import shared_claims as sc
-        book = sc.Ledger(launch_ledger()[0])
-        foreign = sorted({book.value.get(slot) for slot in sc.SLOTS} - {None, owner})
+        ledger, configured = launch_ledger()
+        book = sc.Ledger(ledger)
+        foreign = sorted({book.value.get(slot) for slot in sc.SLOTS} - {None, owner}) + (
+            [] if configured else sc.older_claims(except_for=owner))
         if foreign:
             raise Refused("{}; another owner ({}) holds a slot now, so this run's files are not restored under "
                           "it. Run `off` again once that turn ends".format(lost, ", ".join(foreign)))
@@ -1113,26 +1136,18 @@ def skyrimnet_db_step(st, choice=None):
         return result
     if not db or "skyrimnet_db_result" in st:
         return cached
-    if choice == "keep" and st.get("skyrimnet_db_restoring"):
-        # A result, not a refusal: the VR files are restored whatever happens here (release review).
-        result = {"held": True, "reason": "an earlier restore of SkyrimNet's database was interrupted, so its files "
-                  "may not belong together; run `off --skyrimnet-db restore`"}
-        _write_db_pending(st, result["reason"], True)
-        st["skyrimnet_db_result"] = result
-        save_state(st)
-        return result
+    # Test scenes kept this way became memories in a real playthrough (2026-12-22). `keep` answers a held restore only,
+    # when the user's own play may be in the files.
+    keep_refused = choice == "keep"
     kept = state_dir() / st["since"] / ("skyrimnet-db-after-" + _stamp())
 
     def mark():
         st["skyrimnet_db_restoring"] = True
         save_state(st)
     try:
-        if choice == "keep":
-            result = skyrimnet_db_guard.keep(db, kept, game_idle)
-        else:
-            result = skyrimnet_db_guard.restore(db, kept, game_idle, last_seen=game_last_seen(st),
-                                                force=(choice == "restore"), session_intact=session_intact(st),
-                                                on_first_change=mark)
+        result = skyrimnet_db_guard.restore(db, kept, game_idle, last_seen=game_last_seen(st),
+                                            force=(choice == "restore"), session_intact=session_intact(st),
+                                            on_first_change=mark)
     except skyrimnet_db_guard.Held as held:
         result = {"held": True, "reason": str(held), "late": held.late}
         _write_db_pending(st, str(held), st.get("skyrimnet_db_restoring"))
@@ -1140,6 +1155,8 @@ def skyrimnet_db_step(st, choice=None):
         reason = "SkyrimNet's database was not put back ({}: {})".format(type(e).__name__, e)
         result = {"held": True, "failed": True, "reason": reason}
         _write_db_pending(st, reason, st.get("skyrimnet_db_restoring"))
+    if keep_refused:
+        result["keep_refused"] = True
     st.pop("skyrimnet_db_restoring", None)
     st["skyrimnet_db_result"] = result
     save_state(st)
@@ -1150,6 +1167,10 @@ def _check_record(record):
     """A pending record may only name this install's SkyrimNet folder and this tool's own backup store."""
     if Path(record["folder"]).resolve() != (paths()["game"] / skyrimnet_db_guard.DB_DIR).resolve():
         raise Refused("the pending SkyrimNet decision names another folder: {}".format(record["folder"]))
+    for group in record.get("more", []):
+        if (group["label"] not in {label for label, _ in skyrimnet_db_guard.ADDON_DIRS} or Path(group["folder"]).resolve()
+                != (paths()["game"] / skyrimnet_db_guard.PLUGINS_DIR / group["label"]).resolve()):
+            raise Refused("the pending SkyrimNet decision names another folder: {}".format(group["folder"]))
     store = Path(record["store"]).resolve()
     if store != (state_dir() / "skyrimnet-db-store").resolve():
         raise Refused("the pending SkyrimNet decision names another backup store: {}".format(record["store"]))
@@ -1208,6 +1229,9 @@ def report_db(result) -> int:
     """Print what happened to SkyrimNet's database; 4 when a decision is waiting for the user, else 0."""
     if not result:
         return 0
+    if result.get("keep_refused"):
+        print("`--skyrimnet-db keep` was not followed: a test never keeps what it wrote to SkyrimNet. It answers only a "
+              "restore that is held because your own play may be in the files.", file=sys.stderr)
     if result.get("held"):
         print("SKYRIMNET DATABASE NOT RESTORED: {}\nVR is back to normal. Decide with `vr-headless off "
               "--skyrimnet-db restore` (put the pre-run copy back) or `--skyrimnet-db keep` (keep it as it is); "
@@ -1219,13 +1243,38 @@ def report_db(result) -> int:
         print("SkyrimNet database: kept as it is (a copy of what differs from the pre-run backup is in {})".format(
             result.get("copy")))
     elif result.get("restored"):
-        print("SkyrimNet database: pre-run copy put back; what the run left is kept in {}".format(result.get("kept")))
+        for name in result.get("changed", []):
+            if skyrimnet_db_guard._settings(name):
+                kept = Path(result["kept"]) / name
+                print("RESET: {} {}".format(name, "changed during the run and was put back to its version from before. The "
+                      "version the run left (including any edit made to it during the run) is kept at {}".format(kept)
+                      if kept.is_file() else "was gone after the run and was put back"), file=sys.stderr)
+        print("SkyrimNet database: pre-run copy put back ({}); what the run left is kept in {}".format(
+            ", ".join(result.get("changed", []) + result.get("moved_aside", [])), result.get("kept")))
     elif result.get("result"):
         return report_db(result["result"])
     return 0
 
 
 # --------------------------------------------------------------------------- commands
+
+def turn_originals(owner) -> dict:
+    """{path: the copy OWNER's queue turn made of it, or None when it did not exist} for the files the turn lists
+    (`--test-file`, `--game-file`). {} once they have been put back."""
+    if not owner:
+        return {}
+    import shared_claims
+    path = str(shared_claims.write_ledger_path(owner=owner))
+    try:
+        held = shared_claims.test_files(owner, path=path)
+        if held is None or held["restored"]:
+            return {}
+        context = shared_claims._owned_context(owner, path)
+        return {row["path"]: None if row["original"] is None else context._journal(index, "original", row["original"])
+                for index, row in enumerate(context.manifest()["files"])}
+    except (OSError, ValueError, shared_claims.Refused) as e:
+        raise Refused("the files of {}'s turn cannot be read ({}); not starting".format(owner, e))
+
 
 def cmd_on(force=False, park=False) -> int:
     p = paths()
@@ -1254,7 +1303,8 @@ def cmd_on(force=False, park=False) -> int:
                       "forcedDriver entries), then run `on`.".format(p["vrsettings"]))
     # Before any change: a test game can add or delete the player's SkyrimNet memories. A failed backup, or a game
     # that is running, raises here, so nothing starts. None when SkyrimNet is not installed.
-    skyrimnet_db = skyrimnet_db_guard.take(p["game"], state_dir() / "skyrimnet-db-store", game_idle)
+    skyrimnet_db = skyrimnet_db_guard.take(p["game"], state_dir() / "skyrimnet-db-store", game_idle,
+                                           originals=turn_originals(owner))
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
     swap = is_opencomposite(p["live_dll"])
     controls = devkit_controls()
@@ -1286,7 +1336,7 @@ def cmd_on(force=False, park=False) -> int:
     # without this mark another session could release its turn as stale while VR stays headless (4.5.0 review B2).
     # The mark lapses by itself once `off` closes state.json.
     import shared_claims
-    shared_claims.mark_restore_pending(owner, state_dir() / "state.json", path=str(launch_ledger()[0]))
+    shared_claims.mark_restore_pending(owner, state_dir() / "state.json", path=str(launch_ledger(owner)[0]))
     save_state(state)                              # recorded BEFORE the first change
     try:
         context.publish(baseline, payloads, authority)
@@ -1515,32 +1565,29 @@ def pinned_ledger():
     return Path(named.strip())
 
 
-def launch_ledger():
-    """(path, configured): the pinned ledger when this machine has a pin, so every claim `run` makes, touches or
+def launch_ledger(owner=None):
+    """(path, configured) for OWNER: the pinned ledger when this machine has a pin, so every claim `run` makes, touches or
     releases lands where require_held_turn looks (review 2026-12-08: they went to $SHARED_CLAIMS_LEDGER or a conf
     file instead); otherwise shared_claims' own choice."""
     import shared_claims
     pinned = pinned_ledger()
-    return (pinned, True) if pinned is not None else shared_claims.resolve_ledger()
+    return (pinned, True) if pinned is not None else shared_claims.resolve_ledger(owner=owner)
 
 
 def refuse_foreign_claims(owner) -> None:
     """Refuse while a shared slot is held by anyone but `owner`. A configured ledger that is missing or unreadable
-    refuses: it proves nothing. With no ledger configured at all, say that the launch is not coordinated."""
+    refuses: it proves nothing. This PC's own default ledger is made by the first claim: without it nobody holds one."""
     import shared_claims
     try:
         ledger, configured = launch_ledger()
-        if not ledger.exists():
-            if configured:
-                raise Refused("the configured shared-claims ledger {} does not exist; not launching".format(ledger))
-            print("note: no shared-claims ledger is configured (tools/shared_claims.py); this launch is not "
-                  "coordinated with other sessions", file=sys.stderr)
-            return
+        if configured and not ledger.exists():
+            raise Refused("the configured shared-claims ledger {} does not exist; not launching".format(ledger))
         value = shared_claims.Ledger(ledger).value
+        held = ["{} = {!r}".format(slot, value.get(slot)) for slot in shared_claims.SLOTS
+                if value.get(slot) not in (None, owner)]
+        held += [] if configured else shared_claims.older_claims()
     except (OSError, ValueError) as e:
         raise Refused("the shared-claims ledger cannot be read ({}); not launching".format(e))
-    held = ["{} = {!r}".format(slot, value.get(slot)) for slot in shared_claims.SLOTS
-            if value.get(slot) not in (None, owner)]
     if held:
         raise Refused("a shared slot is held by another session ({}). Never clear someone else's claim: check "
                       "`python tools/shared_claims.py status` and ask its owner".format("; ".join(held)))
@@ -1573,14 +1620,23 @@ TURN_STAYS_HELD = ("This run changed nothing and {0}'s turn stays held: once not
                    "tools/shared_claims.py restore --owner {0}` (if the turn listed files), then release each slot")
 
 
-def claim_live_test(owner):
-    """`run` holds the live-test slot for its own process while it runs. Returns the owner it claimed for, or None
-    when there is no ledger, or the slot was already this owner's (then that claim is only touched, never released)."""
+def say_private_ledger() -> None:
+    """Tell the caller when other toolkits on this PC may start a game beside this launch (shared_claims decides)."""
     import shared_claims
-    ledger, configured = launch_ledger()
-    if not configured and not ledger.exists():
-        return None
+    note = shared_claims.private_ledger_note()
+    if note:
+        print("WARNING: " + note, file=sys.stderr, flush=True)
+
+
+def claim_live_test(owner):
+    """`run` holds the live-test slot for its own process while it runs. Returns the owner it claimed for, or None when
+    the slot was already this owner's (then that claim is only touched, never released)."""
+    import shared_claims
     name = owner or "vr-headless"
+    ledger, configured = launch_ledger(name)
+    older = [] if configured else shared_claims.older_claims()
+    if older:
+        raise Refused("cannot start from a turn that other toolkits do not see: " + "; ".join(older))
     slot = shared_claims.SLOTS[1]
     held = False
     try:
@@ -1619,6 +1675,7 @@ def claim_live_test(owner):
             return None
         shared_claims.claim(slot, name, "vr-headless run", pid=os.getpid(), also_free=shared_claims.SLOTS,
                             path=str(ledger))
+        say_private_ledger()
     except shared_claims.Refused as e:
         raise Refused("cannot claim the live-test slot: {}".format(e) + (
             ". " + TURN_STAYS_HELD.format(name) if PARENT_TURN and held else ""))
@@ -1651,7 +1708,7 @@ def keep_claims_for_restore(owner) -> None:
     if owner:
         import shared_claims
         try:
-            shared_claims.mark_restore_pending(owner, state_dir() / "state.json", path=str(launch_ledger()[0]))
+            shared_claims.mark_restore_pending(owner, state_dir() / "state.json", path=str(launch_ledger(owner)[0]))
         except (Refused, shared_claims.Refused, OSError, ValueError) as e:
             print("WARNING: the kept claims could not be marked ({}); after 30 quiet minutes another session may "
                   "release them".format(e), file=sys.stderr)
@@ -1673,7 +1730,7 @@ def release_live_test(name) -> None:
         return
     import shared_claims
     try:
-        shared_claims.release(shared_claims.SLOTS[1], name, path=str(launch_ledger()[0]))
+        shared_claims.release(shared_claims.SLOTS[1], name, path=str(launch_ledger(name)[0]))
     except (Refused, shared_claims.Refused, OSError, ValueError) as e:
         print("WARNING: the live-test slot was not released ({}); release it with tools/shared_claims.py".format(e),
               file=sys.stderr)
@@ -1685,7 +1742,7 @@ def touch_claim(owner) -> None:
         return
     import shared_claims
     try:
-        ledger = launch_ledger()[0]
+        ledger = launch_ledger(owner)[0]
         if not ledger.exists():           # no ledger: nothing to touch, and no lock file left beside nothing
             return
         shared_claims.touch(owner, path=str(ledger))
@@ -1712,6 +1769,7 @@ def wait_for_turn(owner, desktop, reason, approved_at, timeout_min, poll=10.0, s
                                        files=[str(Path(f).resolve()) for f in files],
                                        game_files=[str(Path(f).resolve()) for f in game_files],
                                        honors_holds=True)     # this install's declared launch holds are about Skyrim
+        say_private_ledger()
     except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
         raise Refused("could not join the launch queue: {}".format(e))
     print(json.dumps({"queued": ticket}), flush=True)
@@ -1750,9 +1808,9 @@ def seal_test_files(owner) -> None:
     if not owner:
         return
     import shared_claims
-    held = shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path()))
+    held = shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path(owner=owner)))
     if held and not held["sealed"]:
-        path = str(shared_claims.write_ledger_path())
+        path = str(shared_claims.write_ledger_path(owner=owner))
         rows = shared_claims.seal(owner, path=path)
         print(json.dumps({"test_files_sealed": held["folder"]}), flush=True)
         # Only what the test writes between its turn and this seal is undone afterwards: an edit made before queueing
@@ -1779,7 +1837,7 @@ def restore_test_files(owner) -> bool:
         return True
     import shared_claims
     try:
-        path = str(shared_claims.write_ledger_path())
+        path = str(shared_claims.write_ledger_path(owner=owner))
         held = shared_claims.test_files(owner, path=path)
         if not held or held["restored"]:
             return True
@@ -1810,7 +1868,7 @@ def parent_owned_turn(owner, ledger=None):
         return None
     import shared_claims
     try:
-        return shared_claims.turn_parent(owner, path=str(ledger or shared_claims.write_ledger_path()))
+        return shared_claims.turn_parent(owner, path=str(ledger or shared_claims.write_ledger_path(owner=owner)))
     except (Refused, shared_claims.Refused, shared_claims.Unknown, OSError, ValueError):
         return None
 
@@ -1835,7 +1893,7 @@ def leave_parent_turn(owner) -> None:
     record lapses with this process."""
     import shared_claims
     try:
-        shared_claims.leave_parent_turn(owner, os.getpid(), path=str(shared_claims.write_ledger_path()))
+        shared_claims.leave_parent_turn(owner, os.getpid(), path=str(shared_claims.write_ledger_path(owner=owner)))
     except (Refused, shared_claims.Refused, shared_claims.Unknown, OSError, ValueError) as e:
         print("note: this run's record was not taken off {}'s turn ({}); it lapses when this process exits".format(
             owner, e), file=sys.stderr)
@@ -1894,7 +1952,7 @@ def release_queued_claims(owner) -> None:
         return
     import shared_claims
     try:
-        path = shared_claims.write_ledger_path()      # where the turn was taken (the pinned ledger under a pin)
+        path = shared_claims.write_ledger_path(owner=owner)      # where the turn was taken (the pinned ledger under a pin)
         ledger = shared_claims.Ledger(path)
         for slot in shared_claims.SLOTS:
             details = ledger.details(slot) or {}
@@ -1923,7 +1981,7 @@ def cmd_launch(desktop) -> dict:
     from vr_background_desktop import parse_start
     if not IS_WINDOWS:
         raise Refused("`launch`/`run` start processes on a Windows desktop; this is not Windows")
-    p = paths()
+    p, wait = paths(), startup_wait()
     st = load_state()
     if not st or st.get("mode") != "on":
         raise Refused("enable a headless session first (`on`)")
@@ -1967,7 +2025,8 @@ def cmd_launch(desktop) -> dict:
     desk = make_desktop(desktop)
     session = {"ownership_version": 1, "creator_pid": os.getpid(), "desktop_mode": desktop, "desktop": desk.name, "processes": [],
                "steam_policy": "keep-running", "preexisting_steam": prior_steam, "port": devbench_port(p["game"]),
-               "preexisting_vr": busy, "steamvr_root": str(p["steamvr"]), "observed_runtime": []}
+               "preexisting_vr": busy, "steamvr_root": str(p["steamvr"]), "observed_runtime": [],
+               "startup_wait": wait}
     st["session"] = session
     save_state(st)
 
@@ -1992,7 +2051,10 @@ def cmd_launch(desktop) -> dict:
                 # Independent snapshots can straddle any short-lived runtime child.
                 # Only native proof that this exact generation ended permits ignoring it.
                 try:
-                    alive = process_alive(x["Id"], x["StartTime"])
+                    alive, settled = process_alive(x["Id"], x["StartTime"]), time.monotonic() + 3
+                    while alive is True and time.monotonic() < settled:      # listed without a path: it is exiting
+                        time.sleep(0.2)
+                        alive = process_alive(x["Id"], x["StartTime"])
                 except (ProcessReadError, OSError, ValueError, RuntimeError):
                     session["ownership_refused"] = True
                     save_state(st)
@@ -2051,7 +2113,7 @@ def cmd_launch(desktop) -> dict:
         _, child = desk.start([p["loader"]], p["game"])
         session["game_launch"] = child
         save_state(st)
-        deadline = time.monotonic() + 180
+        deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
             games = [x for x in record() if x["ProcessName"] == "SkyrimVR"]
             health = devbench_health(session["port"])
@@ -2062,8 +2124,8 @@ def cmd_launch(desktop) -> dict:
                 save_state(st)
                 return {"started": True, "health": health, "save_loaded": False}
             time.sleep(2)
-        raise Refused("the main menu was not reached (DevBench health for the owned game) within 180 s; the session "
-                      "is kept for `stop`")
+        raise Refused("the main menu was not reached (DevBench health for the owned game) within {} s; the session is "
+                      "kept for `stop`. VR_HEADLESS_MENU_TIMEOUT_S allows a slow start more time".format(wait))
     except LaunchIdentityError as exc:
         session["ownership_refused"] = True
         save_state(st)
@@ -2136,7 +2198,8 @@ def end_hung_game(st, skyrim, port) -> None:
     # Silence is proof only where no orderly exit was possible: DevBench never answered and the startup wait is over
     # (#87; a `stop` racing a launch still in progress must not end a game that is merely starting), or the game took
     # the quit command and DevBench went with the shutdown.
-    silence_counts = ((not session.get("startup_health") and game_age_s(skyrim[0]) > STARTUP_WAIT + 30)
+    silence_counts = ((not session.get("startup_health") and game_age_s(skyrim[0]) >
+                       max(session.get("startup_wait", STARTUP_WAIT), STARTUP_WAIT) + 30)
                       or bool(session.get("exit_response")))
     evidence = hung_evidence(skyrim[0], port, silence_counts)
     st["session"]["forced_stop"] = evidence
@@ -2426,6 +2489,8 @@ def main(argv) -> int:
             return cmd_stop(force_hung=len(args) == 2)
         if args[0] == "emu" and len(args) == 2:
             return cmd_emu(args[1])
+        if args[0] in ("run", "launch"):
+            startup_wait()                        # a bad value is told now, not after hours in the queue
         queue = None
         if args[0] == "run" and ("--queue" in args or "--hold" in args):
             queue = {"hold": "--hold" in args, "approved_at": None, "reason": "headless run", "timeout": 240,

@@ -250,6 +250,7 @@ def test_the_list_says_since_when_a_folder_is_on_it(install):
     assert since() == 0                                                     # the approval comes after this list
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="it names drives by their letters")
 def test_another_drive_that_is_nearly_full_changes_nothing_here(monkeypatch):
     monkeypatch.setattr(hd.housekeep_space, "system_files", lambda drive: 40 * h_GIB if drive.upper().startswith("C:") else 0)
     monkeypatch.setattr(hd.shutil, "disk_usage", lambda path: SimpleNamespace(free=(30 if path.startswith("C:") else 35) * h_GIB))
@@ -286,8 +287,8 @@ def test_saying_off_stops_the_deleting(install, monkeypatch):
 
 def test_nothing_is_deleted_while_a_compiler_runs(install, monkeypatch):
     cfg, old = install
-    monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: [n for n in names if n == "ninja.exe"])
-    with pytest.raises(hd.DailyDeferred, match="ninja.exe is running"):
+    monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: [n for n in names if n.startswith("ninja")])
+    with pytest.raises(hd.DailyDeferred, match="ninja.* is running"):
         hd.clean_builds(cfg)
     assert old.exists()
 
@@ -743,8 +744,11 @@ def test_a_project_folder_that_cannot_be_read_by_the_time_of_the_fresh_search_st
         shut[0] = True
         return real(*args, **kwargs)
     monkeypatch.setattr(hd.housekeep_builds, "apply", apply)
-    hd.clean_builds(cfg)
-    assert old.exists()
+    try:                                                    # on Windows the listing alone still finds the build in there
+        said = hd.clean_builds(cfg)
+    except OSError as error:
+        said = str(error)
+    assert old.exists() and str(root) in said
 
 
 def test_what_went_before_a_folder_was_closed_is_told_with_the_reason(libraries, monkeypatch):

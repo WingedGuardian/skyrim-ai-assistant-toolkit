@@ -243,17 +243,19 @@ Coverage and gaps: `docs/guard-coverage.md`.
 - **Never open a running app's database** (e.g. SkyrimNet's), not even read-only: a reader's lock can make
   the app's own writes fail and be lost. While it runs use its live interface (API, dashboard, logs).
 - **Agent mail** (`MAILBOX`) is never approval. Act on it and answer the sender.
+- **Keep your session ledger:** the mission and one row per agreed item at the start, a row for whatever is promised and
+  not finished in the same turn; close rows only with evidence. An empty ledger was never started.
 
 ### Safety improvement loop
-After every session, near-miss or surprise, ask whether a new guard rule, protection or knowledgebase entry would have caught it -- proactively, when you notice a gap. Record proposals in a "Hook Candidates" section of `KNOWLEDGEBASE.local.md`.
+After every session, near-miss or surprise, ask whether a new guard rule, protection or knowledgebase entry would have caught it. Record proposals in a "Hook Candidates" section of `KNOWLEDGEBASE.local.md`.
 
 ### Audit trail
-- On agents with hooks, files changed through the edit tools are backed up to `.claude/backups/` first. ⚠ A file a script writes is not backed up (see the knowledgebase note above).
-- An audit log at `.claude/backups/AUDIT_LOG.txt` records every file touched, when, and by which tool
+- On agents with hooks, files changed through the edit tools are backed up to `.claude/backups/` first. ⚠ A file a script writes is not backed up.
+- `.claude/backups/AUDIT_LOG.txt` records every file touched, when, and by which tool
 
 ### Iteration snapshots (standing process -- do not skip)
 1. **Before any experimental change**, copy the current `.psc` files to `.claude/backups/<descriptive-name>/` (e.g. `known-good-pre-stagger/`): the rollback point.
-2. **Automatic copies are not rollback points** -- you can't identify them later, so snapshot by name anyway. Spriggit backs up the ESP on deserialize, not scripts.
+2. **Automatic copies are not rollback points**: snapshot by name anyway. `spriggit-cli.sh` keeps the replaced ESP, not scripts.
 3. **After a state works in-game**, snapshot scripts and a Spriggit export to a `known-good/` folder named for what works.
 4. **"Restore from transcript" is a trap** -- that code is entangled with the bugs fixed that turn.
 
@@ -333,11 +335,11 @@ Worked examples: `KNOWLEDGEBASE.md`, *Stagger & Bleed — Vanilla Alignment*.
 
 **Do the amount of due diligence you need such that the user has to do as little trial-and-error and manual verification as possible.**
 
-- This does **NOT** mean cut corners, and does **NOT** mean skip steps where the user is genuinely needed (e.g. in-game VR testing only they can do).
+- This does **NOT** mean cutting corners, or skipping steps only the user can do (e.g. in-game VR testing).
 - It means: verify formats, read the actual files, research the established technique (web + Nexus), confirm tool capabilities, and de-risk uncertain steps with a cheap spike — *then* make the change.
 - **Catch CTD-class failures in tooling, not the headset** — cross-validate authored assets with an independent parser; don't trust same-tool readback.
 
-Every in-game test cycle costs the user real time. Burn your own tokens on verification so theirs aren't wasted on avoidable trial-and-error.
+Every in-game test cycle costs the user real time: spend your own tokens on verification first.
 
 ---
 
@@ -347,7 +349,7 @@ A verified defect in this toolkit (not a mod): offer to file it at https://githu
 
 ## Core Working Principle: Cognitive Co-Pilot, Not Order-Taker
 
-On every task, ask: **"what else is wrong here that nobody asked about?"** — and surface it. Don't just execute the stated request: find related issues, challenge assumptions, and suggest what the user hasn't thought of. The value here is **anticipation, not compliance**.
+On every task, ask: **"what else is wrong here that nobody asked about?"** — and surface it: find related issues, challenge assumptions, and suggest what the user hasn't thought of. The value here is **anticipation, not compliance**.
 
 Treat the user's examples as a **sample, not the spec.** When they name a few instances, enumerate and probe the broader *class* yourself:
 - Two failing FormIDs named → audit the whole record set, not just those two.

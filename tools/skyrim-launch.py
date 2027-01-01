@@ -259,7 +259,7 @@ def holds_queued_turn(owner) -> bool:
     """True when `owner` holds both shared slots from a queue turn (a `--hold` that the user reconfirmed)."""
     import shared_claims
     try:
-        ledger = shared_claims.Ledger(shared_claims.write_ledger_path())
+        ledger = shared_claims.Ledger(shared_claims.write_ledger_path(owner=owner))
     except (shared_claims.Refused, OSError, ValueError) as e:
         raise Refused("the launch ledger cannot be read ({}); not launching".format(e))
     return all(ledger.value.get(slot) == owner
@@ -377,7 +377,7 @@ def turn_lists_files(owner) -> bool:
     """True when the turn backed up listed files (or that cannot be read: `restore` then says so itself)."""
     import shared_claims
     try:
-        return bool(shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path())))
+        return bool(shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path(owner=owner))))
     except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError):
         return True
 
@@ -386,7 +386,7 @@ def test_files_restored(owner) -> bool:
     """True when the turn holds no listed files, or their restore finished."""
     import shared_claims
     try:
-        held = shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path()))
+        held = shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path(owner=owner)))
     except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError):
         return False
     return not held or bool(held.get("restored"))

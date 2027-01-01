@@ -69,6 +69,7 @@ def tree(tmp_path, monkeypatch):
     monkeypatch.setenv("SKYRIM_GAME_ROOT", str(game))
     monkeypatch.setenv("VR_HEADLESS_DIR", str(tmp_path / "state"))
     monkeypatch.delenv("DEVBENCH_PORT", raising=False)
+    monkeypatch.delenv("VR_HEADLESS_MENU_TIMEOUT_S", raising=False)
     mod = load()
     if os.name != "nt":
         pytest.skip("the VR publication backend is qualified on Windows NTFS")
@@ -227,7 +228,7 @@ def test_the_reconfirmed_run_rebinds_its_turn(tree, monkeypatch, tmp_path):
     import shared_claims
     calls = []
     monkeypatch.setattr(shared_claims, "rebind_turn", lambda owner, pid, path=None: calls.append((owner, pid)) or [])
-    monkeypatch.setattr(fresh, "launch_ledger", lambda: (tmp_path / "test-queue.json", True))
+    monkeypatch.setattr(fresh, "launch_ledger", lambda *_: (tmp_path / "test-queue.json", True))
     monkeypatch.setattr(fresh, "touch_claim", lambda owner: None)
     assert fresh.claim_live_test("test-turn") is None
     assert calls == [("test-turn", os.getpid())]
@@ -1044,6 +1045,53 @@ def without_devbench(world, mod):
     mod.make_desktop = no_devbench
 
 
+def _menu_after(world, mod, monkeypatch, seconds):
+    """DevBench answers only once the game has been starting for SECONDS."""
+    health, first = mod.devbench_health, []
+
+    def late(port):
+        first.append(world.clock.now)
+        return health(port) if world.clock.now - first[0] >= seconds else None
+    monkeypatch.setattr(mod, "devbench_health", late)
+
+
+@pytest.mark.parametrize("setting, menu_at, reached", [(None, 250, True), (None, 320, False), ("600", 375, True), ("60", 90, False)])
+def test_the_wait_for_the_main_menu_fits_a_slow_start(tree, world, monkeypatch, capsys, setting, menu_at, reached):
+    """A large load order needed 375 s on 2026-12-28; the wait was a fixed 180 s."""
+    mod = tree["mod"]
+    if setting:
+        monkeypatch.setenv("VR_HEADLESS_MENU_TIMEOUT_S", setting)
+    assert mod.main(["on"]) == 0
+    _menu_after(world, mod, monkeypatch, menu_at)
+    if reached:
+        assert mod.cmd_launch("background")["started"]
+    else:
+        with pytest.raises(mod.Refused, match="within {} s.*VR_HEADLESS_MENU_TIMEOUT_S".format(setting or 300)):
+            mod.cmd_launch("background")
+        assert mod.load_state()["session"]["startup_wait"] == int(setting or 300)   # `stop --force-hung` goes by it
+
+
+@pytest.mark.parametrize("setting", ["59", "3601", "5 min", "-300"])
+def test_a_wait_for_the_main_menu_that_makes_no_sense_is_refused_before_the_queue_and_any_change(monkeypatch, capsys, setting):
+    mod, reached = load(), []
+    for step in ("wait_for_turn", "cmd_run", "cmd_launch"):
+        monkeypatch.setattr(mod, step, lambda *a, _step=step, **k: reached.append(_step) or 0)
+    monkeypatch.setenv("VR_HEADLESS_MENU_TIMEOUT_S", setting)
+    for command in (["run", "--desktop", "background", "--owner", "t", "--queue"], ["run", "--desktop", "background"],
+                    ["launch", "--desktop", "background"]):
+        assert mod.main(command) == 2
+        assert "VR_HEADLESS_MENU_TIMEOUT_S must be whole seconds from 60 to 3600" in capsys.readouterr().err
+    assert reached == []
+
+
+def test_putting_things_back_never_depends_on_the_menu_wait_setting(tree, world, monkeypatch):
+    before, mod = snapshot(tree), tree["mod"]
+    assert mod.main(["on"]) == 0
+    monkeypatch.setenv("VR_HEADLESS_MENU_TIMEOUT_S", "soon")
+    assert mod.main(["status"]) == 0 and mod.main(["off"]) == 0
+    assert snapshot(tree) == before
+
+
 def test_force_hung_ends_an_owned_game_whose_devbench_never_started(tree, world):
     """Issue #87: the launch timed out before DevBench answered, so no orderly quit is possible."""
     before = snapshot(tree)
@@ -1354,6 +1402,19 @@ def test_force_hung_does_not_end_a_game_still_inside_its_startup_window_on_silen
     refused_force(tree, world, capsys, "answered at startup")
 
 
+@pytest.mark.parametrize("setting, age", [("600", 400.0), ("60", 200.0)])
+def test_force_hung_gives_a_starting_game_the_whole_wait_it_was_set(tree, world, monkeypatch, capsys, setting, age):
+    """The session remembers its wait. A short one ends the waiting early; it does not make a slow start a hung game."""
+    mod = tree["mod"]
+    without_devbench(world, mod)
+    monkeypatch.setenv("VR_HEADLESS_MENU_TIMEOUT_S", setting)
+    assert mod.main(["run", "--desktop", "background"]) == 2
+    capsys.readouterr()
+    monkeypatch.delenv("VR_HEADLESS_MENU_TIMEOUT_S")
+    mod.game_age_s = lambda game: age
+    refused_force(tree, world, capsys, "answered at startup")
+
+
 def mod_quit_wait(tree):
     return tree["mod"].QUIT_WAIT
 
@@ -1404,7 +1465,7 @@ def test_run_restores_through_stop_when_startup_times_out(tree, world):
         d.start = start_without_health
         return d
     mod.make_desktop = no_devbench
-    world.events.append((250, world.game_exits))       # the stuck game is closed by hand, during stop's wait
+    world.events.append((370, world.game_exits))       # the stuck game is closed by hand, during stop's wait
     assert mod.main(["run", "--desktop", "background"]) == 2
     assert world.quits == [], "DevBench never named the game: no quit may be sent"
     assert snapshot(tree) == before and mod.load_state() is None
@@ -1666,7 +1727,7 @@ def test_launch_refuses_a_new_turn_with_the_same_owner_name(tree, world, monkeyp
     assert world.started == []
 
 
-@pytest.mark.parametrize("case", ["exited", "live", "unknown", "owned-unknown", "unreadable", "reused", "parent", "ghost-server"])
+@pytest.mark.parametrize("case", ["exited", "live", "unknown", "owned-unknown", "unreadable", "reused", "parent", "ghost-server", "exiting"])
 def test_launch_missing_census_candidate_requires_exact_exit(tree, world, monkeypatch, case):
     """Independent snapshots cannot excuse a candidate without native generation proof."""
     mod = tree["mod"]
@@ -1708,12 +1769,14 @@ def test_launch_missing_census_candidate_requires_exact_exit(tree, world, monkey
             return pid == replacement["Id"] and parse_start(start) == parse_start(replacement["StartTime"])
         if case in ("unknown", "owned-unknown"):
             return None
+        if case == "exiting":                    # still winding down at the first looks
+            return len(checks) < 4
         return case in ("live", "parent")
 
     monkeypatch.setattr(mod, "read_processes", read)
     monkeypatch.setattr(mod, "read_process_tree", census)
     monkeypatch.setattr(mod, "process_alive", alive)
-    if case in ("exited", "reused"):
+    if case in ("exited", "reused", "exiting"):
         assert launch_session(tree, world)["started"]
         assert checks and all(x == (14, ghost["StartTime"]) for x in checks)
     else:
@@ -1821,8 +1884,68 @@ def test_the_claims_check_passes_its_own_owner_and_a_free_ledger(tmp_path, monke
     import shared_claims
     monkeypatch.delenv("SHARED_CLAIMS_LEDGER")
     monkeypatch.setattr(shared_claims, "CONF", tmp_path / "no.conf")
-    monkeypatch.setattr(shared_claims, "DEFAULT_LEDGER", tmp_path / "absent.json")
-    mod.refuse_foreign_claims(None)                      # nothing configured: the launch is not coordinated
+    monkeypatch.setattr(shared_claims, "OWN_LEDGER", tmp_path / "absent.json")
+    mod.refuse_foreign_claims(None)                      # nobody on this PC has claimed anything yet
+    shared_claims.claim(shared_claims.SLOTS[1], "x4", "a test", session="s", pid=None)
+    assert shared_claims.machine_ledger().is_file()
+    with pytest.raises(mod.Refused, match="'x4'"):       # nothing configured, and an X4 session's claim still counts
+        mod.refuse_foreign_claims("souls")
+
+
+def _fresh_pc(tmp_path, monkeypatch):
+    """No pin, no conf, no ledger anywhere: a PC on which nobody has set anything up."""
+    import shared_claims
+    monkeypatch.delenv("SHARED_CLAIMS_LEDGER", raising=False)
+    monkeypatch.setattr(shared_claims, "CONF", tmp_path / "no.conf")
+    monkeypatch.setattr(shared_claims, "OWN_LEDGER", tmp_path / "own" / "shared-claims.json")
+    return shared_claims
+
+
+def test_a_start_without_a_queue_turn_is_seen_by_other_toolkits_on_a_fresh_pc(tmp_path, monkeypatch):
+    sc = _fresh_pc(tmp_path, monkeypatch)
+    mod = load()
+    assert mod.claim_live_test("souls") == "souls"
+    assert sc.Ledger(sc.machine_ledger()).value[sc.SLOTS[1]] == "souls"
+    mod.release_live_test("souls")
+    assert sc.Ledger(sc.machine_ledger()).value[sc.SLOTS[1]] is None
+
+
+@pytest.mark.parametrize("private", [False, True], ids=["pc-ledger", "named-ledger"])
+def test_a_launch_says_when_other_toolkits_may_not_see_its_queue_file(tmp_path, monkeypatch, capsys, private):
+    """Both ways to start: waiting for a turn (the flat launcher uses the same function) and without the queue."""
+    sc = _fresh_pc(tmp_path, monkeypatch)
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    mod = load()
+    if private:
+        monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "named.json"))
+    mod.wait_for_turn("souls", "background", "a test", None, 1, sleep=lambda s: None)
+    assert ("named by $SHARED_CLAIMS_LEDGER" in capsys.readouterr().err) is private
+    mod.release_queued_claims("souls")
+    assert mod.claim_live_test("souls") == "souls"
+    assert ("named by $SHARED_CLAIMS_LEDGER" in capsys.readouterr().err) is private
+
+
+def test_a_run_from_before_the_update_is_ended_in_its_own_ledger_by_the_launcher(tmp_path, monkeypatch):
+    """Its turn and its listed files are only in the toolkit's older ledger: looking in the PC's one would report
+    "nothing listed", leave the test's edit in place and call the run a success."""
+    sc = _fresh_pc(tmp_path, monkeypatch)
+    mod = load()
+    listed, own = tmp_path / "test.ini", sc.OWN_LEDGER
+    listed.write_text("original", encoding="utf-8")
+    sc.enqueue("old", "test", os.getpid(), "background", files=[str(listed)], path=str(own))
+    assert sc.take_turn("old", path=str(own), games=lambda: [])["turn"]
+    listed.write_text("changed", encoding="utf-8")
+    with pytest.raises(mod.Refused, match="older ledger"):
+        mod.refuse_foreign_claims("new")
+    for start in (mod.refuse_foreign_claims, mod.claim_live_test):       # a turn kept with --hold: X4 cannot see it there
+        with pytest.raises(mod.Refused, match="older ledger"):
+            start("old")
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    mod.seal_test_files("old")
+    assert mod.restore_test_files("old") is True and listed.read_text(encoding="utf-8") == "original"
+    mod.release_queued_claims("old")
+    assert sc.older_claims() == []
+    mod.refuse_foreign_claims("new")
 
 
 def test_an_unreadable_claims_ledger_refuses(tmp_path, monkeypatch):

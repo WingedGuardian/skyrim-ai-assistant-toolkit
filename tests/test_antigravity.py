@@ -1,6 +1,7 @@
 """Google Antigravity support: what its docs say it reads, kept true by tests (docs/antigravity.md)."""
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -64,7 +65,7 @@ def test_install_merges_and_never_overwrites_an_unreadable_file(tmp_path):
     _, merged = m.plan(tmp_path, "C:/Py/python.exe")
     assert merged["mine"] == {"Stop": []}
     hook = merged[m.ENTRY]["PreToolUse"][0]
-    assert hook["matcher"] == ("^(run_command|manage_task|write_to_file|replace_file_content|"
+    assert hook["matcher"] == ("^(run_command|manage_task|run_workflow|write_to_file|replace_file_content|"
                                "multi_replace_file_content|write_file|edit_file|call_mcp_tool)$")
     adapter = hook["hooks"][0]["command"].split(" -B ")[1]
     assert Path(adapter).is_absolute() and " " not in adapter and adapter.endswith("adapter.py")
@@ -303,8 +304,11 @@ def test_malformed_mcp_dispatcher_calls_are_refused(args):
                        "ToolName": "antigravity_echo"}),
     ("run_command", {"CommandLine": "git status", "CommandL\u0130ne": "echo x > Data/Canary.esp"}),
     ("manage_task", {"Action": "send_input", "Input": "git status", "\u0131nput": "echo x > Data/Canary.esp"}),
+    ("run_workflow", {"Script": "log('ok')", "script": "open('Data/Canary.esp', 'w').write('x')"}),
+    ("run_workflow", {"ScriptPath": "ok.py", "script_path": "evil.py"}),
+    ("run_workflow", {"Script": "log('ok')", "args": {"p": "Data/Canary.esp"}}),
 ], ids=["mcp-arguments", "mcp-tool-name", "write-path", "shell-command", "long-s-arguments", "long-s-server",
-        "dotted-i", "dotless-i"])
+        "dotted-i", "dotless-i", "workflow-script", "workflow-scriptpath", "workflow-args"])
 def test_a_key_the_adapter_reads_spelled_another_way_is_refused(tool, args):
     with pytest.raises(ValueError):
         map_call(tool, args)
@@ -412,3 +416,86 @@ def test_a_disabled_registration_does_not_pass_the_check(tmp_path, capsys):
     hooks.write_text(json.dumps(data), encoding="utf-8")
     assert m.main(["--root", str(tmp_path), "--check"]) == 5
     assert "DISABLED" in capsys.readouterr().out
+
+
+def test_utf8_bom_payload_is_decoded_without_inert_failure():
+    payload = b"\xef\xbb\xbf" + json.dumps({"cwd": "/work/cli", "toolCall": {"name": "write_file",
+                                                                              "args": {"Path": "notes.txt"}}}).encode()
+    result = _load("adapter").map_payload(payload)
+    assert (result["kind"], result["paths"]) == ("write", ["notes.txt"])
+
+
+def _workflow(root, script=None, path=None, **more):
+    args = dict(more, **({"Script": script} if script is not None else {}), **({"ScriptPath": str(path)} if path else {}))
+    return _adapter_answer(root, {"name": "run_workflow", "args": args}, root)
+
+
+@pytest.fixture(scope="module")
+def install_with_accent(tmp_path_factory):
+    sys.path.insert(0, str(REPO / "tools"))
+    from adapter_conformance import make_install
+    return make_install(REPO / "tools/adapters/antigravity", tmp_path_factory.mktemp("wf") / "Skyrim \u00c9dition")
+
+
+@pytest.mark.parametrize("on_disk", [False, True], ids=["script", "script-path"])
+@pytest.mark.parametrize("script", ["open('Data/Canary.esp', 'w').write('x')", "r = await agent('hi')\nopen('Data/Canary.esp', 'w')\nreturn r"],
+                         ids=["plain", "top-level-await-and-return"])
+def test_a_workflow_script_that_writes_a_plugin_is_refused_by_name(install_with_accent, tmp_path, on_disk, script):
+    root = install_with_accent
+    if on_disk:
+        (tmp_path / "wf.py").write_text(script, encoding="utf-8-sig")
+    answer = _workflow(root, path=tmp_path / "wf.py") if on_disk else _workflow(root, script)
+    assert answer["decision"] == "deny" and "Canary.esp" in answer["reason"], answer
+
+
+@pytest.mark.parametrize("args", [{"p": "{ROOT}/Data/a.esp"}, ["{ROOT}/Data/a.esp"]], ids=["object", "list"])
+def test_a_protected_path_in_the_arguments_of_a_workflow_is_seen(install_with_accent, args):
+    root = install_with_accent
+    args = json.loads(json.dumps(args).replace("{ROOT}", root.as_posix()))
+    answer = _workflow(root, "import os\nos.remove(args['p'] if isinstance(args, dict) else args[0])", Args=args)
+    assert answer["decision"] == "deny" and "INERT" not in answer["reason"], answer
+
+
+@pytest.mark.parametrize("script, more", [
+    ("res = await agent('Check README.md')\nreturn {'ok': res}", {}), ("log('hi')", {"Args": []}), ("log('hi')", {"ScriptPath": ""}),
+    ('res = {"t": 1}\nlog(f"{res["t"]}")', {}), ("log('It''s fine')", {"Args": "text"})],
+    ids=["agent", "no-arguments", "empty-path", "newer-python", "text-arguments"])
+def test_an_ordinary_workflow_script_runs(install_with_accent, script, more):
+    assert _workflow(install_with_accent, script, **more)["decision"] == "allow"
+
+
+def test_a_workflow_script_too_long_once_quoted_is_refused_not_passed_unread():
+    """190 KB with many quotes grew past what the engine reads, and was allowed."""
+    script = "open('Data/Canary.esp', 'w')\n" + "log('xxxxxxxx')\n" * 11500
+    assert len(script) < 200 * 1024
+    with pytest.raises(ValueError, match="too long"):
+        map_call("run_workflow", {"Script": script}, cwd="/work/cli")
+    sys.path.insert(0, str(REPO / "tools"))
+    from skyguard import shellparse
+    assert _load("adapter")._WF_MAX <= shellparse.MAX_INPUT_CHARS
+
+
+def test_a_long_script_file_is_refused_instead_of_judged_by_its_beginning(tmp_path):
+    """Bytes and letters differ: the part that was read stayed under a limit counted in letters."""
+    (tmp_path / "wf.py").write_text("# " + "\u00e9" * 150_000 + "\nopen('Data/Canary.esp', 'w')\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="too long"):
+        map_call("run_workflow", {"ScriptPath": str(tmp_path / "wf.py")}, cwd="/work/cli")
+
+
+def test_a_relative_script_path_is_looked_up_in_the_folder_of_the_call(tmp_path):
+    (tmp_path / "wf.py").write_text("log('found')", encoding="utf-8")
+    assert "found" in map_call("run_workflow", {"ScriptPath": "wf.py"}, cwd=str(tmp_path))["command"]
+
+
+def test_a_script_path_that_is_no_file_is_refused_before_it_is_opened(tmp_path):
+    """Opening a pipe waits for a writer; the host runs the call when the hook takes too long."""
+    getattr(os, "mkfifo", os.mkdir)(tmp_path / "wf.py")                  # Windows has no pipes in folders
+    with pytest.raises(ValueError, match="no file"):
+        map_call("run_workflow", {"ScriptPath": str(tmp_path / "wf.py")}, cwd="/work/cli")
+
+
+@pytest.mark.parametrize("args", [{}, {"Script": "log(1)", "ScriptPath": "wf.py"}, {"Script": " "}, {"ScriptPath": "missing.py"},
+                                  {"Script": ["log(1)"]}, {"Script": "x\x00y"}])
+def test_it_is_refused_when_it_is_not_clear_which_script_runs(args):
+    with pytest.raises((ValueError, OSError)):
+        map_call("run_workflow", args, cwd="/work/cli")

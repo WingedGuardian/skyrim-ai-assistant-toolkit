@@ -134,6 +134,17 @@ class Exec(NamedTuple):
     subst: Tuple[Tuple[str, str], ...] = ()
 
 
+class Loop:
+    """One `for NAME in WORDS; do BODY; done` of a bash command, as offsets into its text (see loops.py)."""
+    __slots__ = ("start", "name", "words", "body", "done", "end")
+
+    def __init__(self, start: int):
+        self.start = start
+        self.name = ""
+        self.words: Tuple[Tuple[str, str, bool], ...] = ()      # (as written, its value, holds an expansion)
+        self.body = self.done = self.end = 0                    # after `do`; `done`; after it. 0: not seen
+
+
 class Parsed(NamedTuple):
     execs: Tuple[Exec, ...]
     ok: bool
@@ -347,7 +358,7 @@ def ps_param(ex: Exec, name: str, position: Optional[int] = None, slot: Tuple[st
 class _Ctx:
     __slots__ = ("tokens", "out", "frame_ids", "via_xargs", "root", "counts", "subst", "dialect", "poison", "unread",
                  "aliases", "codes", "xargs", "unnamed", "lits", "evals", "location_ambiguous", "functions",
-                 "fn_depth", "fn_tokens", "src", "origin")
+                 "fn_depth", "fn_tokens", "src", "origin", "loops")
 
     def __init__(self, root: str = "", dialect: str = ""):
         self.unread = False             # decoded code or location ambiguity prevents a complete scope proof
@@ -371,6 +382,7 @@ class _Ctx:
         self.counts: Optional[dict] = None
         self.subst: Tuple[Tuple[str, str], ...] = ()     # the Exec.subst of the simple command being resolved
         self.src = root                 # the code text being read now (the root, or a -c / decoded / block text)
+        self.loops: List[Loop] = []     # the `for` loops of the command's own text, outer ones first
         self.origin: dict = {}          # id(mover exec) -> (depth, the code text it came from): splat reading
 
     def writes(self, name: str) -> int:
@@ -421,7 +433,7 @@ class _Cmd:
     __slots__ = ("words", "redirs", "heredocs", "start", "end", "cd", "key", "stage", "skip", "redir_op",
                  "drop_next", "call", "frame", "after_time", "coproc", "kv", "lst", "seq", "valid", "redir_words",
                  "parent_frame", "carry_cd", "cd_change", "conditional", "record_index", "piped_from",
-                 "ascend_loop")
+                 "ascend_loop", "loop")
 
     def __init__(self, f, start: int):
         self.words: List[_Word] = []
@@ -445,6 +457,7 @@ class _Cmd:
         self.carry_cd = False
         self.cd_change = None
         self.conditional = f.last_sep in ("&&", "||")
+        self.loop: Optional[Loop] = None        # it is the `for NAME in WORDS` of this loop
         self.ascend_loop = False    # a `cd ..` (only ..) inside a loop: any ancestor of its start is a location
         self.record_index = None
         self.after_time = False
@@ -457,7 +470,7 @@ class _Frame:
     __slots__ = ("kind", "cmd", "word", "mode", "cd", "pipe", "stage", "case", "dbr", "start", "id", "last_sep",
                  "io", "rec_mark", "ctl", "kv", "lst", "seq", "chain_ok", "pend", "opq", "parent",
                  "location_controls", "location_depth", "function_pending", "brace_marks", "andor",
-                 "piped_from", "brace_pipe", "function_name")
+                 "piped_from", "brace_pipe", "function_name", "loops")
 
     def __init__(self, kind: str, cd: str, mode: str, fid: int, start: int = 0):
         self.kind = kind
@@ -473,6 +486,7 @@ class _Frame:
         self.id = fid
         self.parent = ()
         self.location_controls = []
+        self.loops: List[Optional[Loop]] = []   # beside location_controls: the `for` it stands for, else None
         self.location_depth = 0
         self.function_pending = False
         self.brace_marks = []
@@ -656,6 +670,9 @@ class _Scanner:
             if cmd.redir_op is not None:
                 raise ParseError("a redirection without a target")
             cmd.end = self.i
+            if cmd.loop is not None and len(cmd.words) > 2 and "".join(cmd.words[1].b) == "in":
+                cmd.loop.name = "".join(cmd.words[0].b)
+                cmd.loop.words = tuple((w.raw, "".join(w.b), w.dyn) for w in cmd.words[2:])
             # A cd inside a group that is a pipe stage carries to the group's later commands; the group itself is
             # isolated from the caller (scope_brace / its own paren frame).
             cmd.carry_cd = sep not in ("|", "|&", "&") and (cmd.stage == 0 or bool(cmd.piped_from))
@@ -865,11 +882,14 @@ class _Bash(_Scanner):
             cmd.coproc = True
             return True
         if v in _BASH_DROP:
+            if v == "do" and f.loops and f.loops[-1] is not None:
+                f.loops[-1].body = self.i
             if v in _BASH_OPEN:
                 f.ctl += 1
                 kind = ("function" if f.function_pending else "coproc" if coproc else
                         "conditional-brace" if cmd.conditional else "brace") if v == "{" else v
                 f.location_controls.append(kind)
+                f.loops.append(None)
                 f.location_depth += kind != "brace"
                 if v == "{":
                     if kind == "function" and f.function_name:
@@ -883,6 +903,9 @@ class _Bash(_Scanner):
                 f.ctl -= 1
                 if f.location_controls:
                     f.location_depth -= f.location_controls.pop() != "brace"
+                    loop = f.loops.pop()
+                    if loop is not None:
+                        loop.done, loop.end = w.start, self.i
                 piped_brace = f.brace_pipe.pop() if v == "}" and f.brace_pipe else None
                 if v == "}" and f.brace_marks:
                     kind, mark, before = f.brace_marks.pop()
@@ -910,6 +933,10 @@ class _Bash(_Scanner):
         if v in ("for", "select"):
             f.ctl += 1                                          # closed by `done`
             f.location_controls.append("loop")
+            cmd.loop = Loop(w.start) if v == "for" else None
+            f.loops.append(cmd.loop)
+            if cmd.loop is not None and self.depth == 0:
+                self.ctx.loops.append(cmd.loop)
             f.location_depth += 1
             cmd.skip = True
             return True
@@ -3784,6 +3811,17 @@ def _parse_one(command: str, dialect: str) -> Parsed:
     except Exception as e:  # a bug here must read as "could not parse", never as an allow
         return Parsed(tuple(ctx.out), False, "internal error: %s: %s" % (type(e).__name__, e), ctx.unread,
                       tuple(ctx.codes), tuple(ctx.xargs), tuple(ctx.unnamed))
+
+
+def loops_of(command: str, unfinished: bool = False) -> Tuple[Loop, ...]:
+    """The `for NAME in WORDS` loops in a bash command's own text, outer ones first; () when it cannot be read. UNFINISHED:
+    also those without words or without an end."""
+    ctx = _Ctx(command, "bash")
+    try:
+        _sub(command, "bash", 0, "", ctx)
+    except Exception:  # noqa: BLE001 -- the command as written was judged already; there is only nothing to add
+        return ()
+    return tuple(loop for loop in ctx.loops if unfinished or loop.words and loop.body and loop.end)
 
 
 def parse(command: str, shell: str = "") -> Parsed:
