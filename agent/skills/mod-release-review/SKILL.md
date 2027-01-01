@@ -76,6 +76,7 @@ Ask, in one short message:
 - which features they tested in game for this version, and what they did not
 - **which build they tested.** Is it byte-identical to what will be published? Testing a development
   plugin, or loose files that will ship packed in a BSA, does not test the published bytes
+- **which runtime they tested on** (SE 1.5.97, AE 1.6+ or VR), and which ones the release claims
 - anything they already know is rough
 
 Record the answer as the **author-tested set**. Tag each changed area tested or untested.
@@ -112,6 +113,7 @@ author (rule 2). Nothing is fixed because the tool flagged it, and a clean run d
 | Shipped `.pex` matches the `.psc` it claims to be | Champollion-decompile the shipped `.pex` and compare with the source |
 | Scripts compile | Caprica, with the command in the `skyrim-context` skill |
 | **Did the author's testing exercise THIS mod's record?** | `bash tools/skyrim-winner.sh winner <formid>` on the author's load order. If another plugin wins it, their test ran the other plugin's version |
+| **Every runtime the release claims: SE, AE and VR** | The author usually plays only one of them. For each claimed runtime they did not test, go through the changes and look for a concrete reason it could behave differently there: game addresses, offsets, hooks and struct layouts; SKSE functions or plugins one runtime lacks; anything that depends on the camera, the first-person body, hands and aiming, the skeleton, animations, menus or controls (flat screen against headset). Found one: a finding that names the runtime and the reason. Found none: tell the author what you searched. Don't let the release claim a runtime that was neither tested nor searched |
 | Dependencies another install may lack | the plugin's masters; `GetFormFromFile` on another mod's forms (returns `None` silently when that mod is absent); SKSE plugins and frameworks at a build for each runtime the release claims (VR / SE 1.5.97 / AE 1.6+) and a minimum version. **The author's own install has all of these, so their testing cannot catch this class** |
 | Properties | non-auto properties stay blank after load; added, removed or renamed properties against the plugin's VMAD |
 | Save compatibility for players mid-playthrough | new masters; removed scripts, forms or quests; changed property sets → verdict SAFE / RISKY / DON'T |
@@ -204,5 +206,6 @@ Skipping step 2 makes the next release's review start from a download or a full 
 - Two suspected findings in one question.
 - Treating the author's testing as cover for a dependency, packaging or save-compatibility finding.
   Their install is not a player's install.
+- "It works in the author's game" taken as an answer for SE, AE and VR alike.
 - Reviewing the whole mod without telling the author there was no baseline.
 - Calling something wrong on a code read when the author has seen it work in game.

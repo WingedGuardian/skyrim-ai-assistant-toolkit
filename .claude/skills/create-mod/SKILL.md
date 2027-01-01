@@ -9,6 +9,12 @@ argument-hint: "[mod description]"
 
 Build a mod step-by-step using the AutoMod CLI. Always use `--json` on all commands. Always use `--dry-run` first on write commands.
 
+## Before You Start: Which Skyrim?
+
+Ask which runtimes the mod is for: SE 1.5.97, AE 1.6+, VR, or all three. Plugins and Papyrus scripts usually work on all of
+them. An SKSE DLL needs a build for each one. Anything built on the camera, hands, menus or animations can play differently on a
+flat screen and in a headset, so decide early how it should work on each. Skills: `skyrim-context` (differences), `port-to-ae`, `port-to-vr`.
+
 ## Step 1: Create the Plugin
 
 ```bash
@@ -59,4 +65,4 @@ Review the record counts and verify everything was added correctly.
 - All effects on a spell must have the same casting type
 - Light-plugin (ESL) FormIDs: keep new records in xx000800-xx000FFF (header 1.70); IDs below 0x800 (header 1.71) depend on the runtime, so verify them on yours (KB *ESL rules*)
 - In scripts, use `GetFormFromFile()` on your OWN plugin's forms to minimize properties (never another mod's — see *Own Your Records*), and check the result for `None`, to avoid complex VMAD properties
-- Test in-game before distributing, and run the `mod-release-review` skill before every published version
+- Test in-game before distributing, and run the `mod-release-review` skill before every published version: it also checks SE, AE and VR for whichever you can't test yourself
