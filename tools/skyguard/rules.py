@@ -184,7 +184,7 @@ RULES = {
         "prefixes": [],
         "template": (
         'Blocked: this BodySlide batch build would write its meshes into {file}, over your mods\' files.' + '\n'
-        'Build into a scratch folder (--targetdir "<folder>" --quiet), then install that folder as a mod.'
+        'Build into a scratch folder (--targetdir "<folder>"; from BodySlide 6.1.0 also --quiet), then install that folder as a mod.'
     ),
     },
     # 4.3: a helper launched DETACHED (DETACHED_PROCESS) gives each console child it starts a visible window

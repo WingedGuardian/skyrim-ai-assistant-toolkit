@@ -6908,6 +6908,19 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
 ]]
 
 
+# An older BodySlide stops at an option it does not know, so neither the refusal nor the mesh skill may hand out --quiet
+# for every version.
+MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
+    ("tools/skyguard/rules.py", '(--targetdir "<folder>"; from BodySlide 6.1.0 also --quiet)',
+     '(--targetdir "<folder>" --quiet)',
+     "tests/test_bodyslide_guard.py::test_the_refusal_does_not_recommend_quiet_for_every_version",
+     "bs-refusal-quiet-only-from-its-version"),
+    ("agent/skills/skyrim-nif/SKILL.md", '--targetdir "<scratch folder>"', '--targetdir "<scratch folder>" --quiet',
+     "tests/test_mesh_skill_facts.py::test_the_example_command_works_on_the_oldest_version_named",
+     "bs-skill-example-runs-on-old-versions"),
+]]
+
+
 # Plan 6 Task 14: nested PSC/PEX snapshots without the 7-day window, content-addressed. One twin per clause.
 _SN = "tools/skyguard/snapshot.py"
 _SNT = "tests/test_snapshot_nested.py::"
