@@ -43,6 +43,11 @@ BLOCK = 1 << 20
 BAD_ZIP = (OSError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, KeyError)
 
 
+def _from_outside(error) -> bool:
+    """A reason of the caller to stop (a game began), which is a RuntimeError as well, and not one that zipfile raised."""
+    return isinstance(error, RuntimeError) and type(error) not in (RuntimeError, NotImplementedError)
+
+
 class Stays(Exception):
     """Why the folder stays as it is."""
 
@@ -164,6 +169,8 @@ def prove(folder, archives, check=lambda: None, protected=lambda path: "") -> di
                             digest = _same(path, stream, name)
                         proven[name] = [written.st_size, written.st_mtime_ns, digest, abi, member.filename]
             except BAD_ZIP as error:
+                if _from_outside(error):
+                    raise
                 raise Stays("{} in vcpkg's store cannot be read ({})".format(package, error)) from error
         lists = {}
         for name in sorted(set(files) - set(proven)):
@@ -270,19 +277,23 @@ def _all_there(bundles, record, check) -> None:
             raise OSError("{} is another one by now".format(name))
 
 
-def _still_ours(record, aside, files, folders, protected, roots) -> None:
-    """The folder that was set aside is the one of RECORD, in a place where housekeep may work, and nothing was added. Otherwise Stays:
-    somebody may have made something of it since a run was cut off."""
+def _is_ours(record, aside, roots) -> None:
+    """ASIDE is the folder of RECORD, reached through no link, in a place where housekeep may work. Otherwise NotOurs, and nothing at all is
+    done there, not even renamed back."""
     info = os.lstat(aside)
     if [info.st_dev, info.st_ino] != record["is"]:
         raise NotOurs("another folder has its name")
-    if os.path.lexists(record["folder"]):
-        raise Stays("there is a new {} beside it".format(Path(record["folder"]).name))
     here = os.path.normcase(os.path.realpath(aside))
     if here != os.path.normcase(str(aside)):
         raise NotOurs("it is reached through a link")
     if roots is not None and not any(here.startswith(os.path.normcase(os.path.realpath(root)) + os.sep) for root in roots):
         raise NotOurs("housekeep no longer works there; it is {} under another name".format(Path(record["folder"]).name))
+
+
+def _still_whole(record, aside, files, folders, protected) -> None:
+    """Nobody made something of the folder since it was set aside, and no rule speaks for a file in it. Otherwise Stays."""
+    if os.path.lexists(record["folder"]):
+        raise Stays("there is a new {} beside it".format(Path(record["folder"]).name))
     more = sorted((set(files) - set(_planned(record))) | (set(folders) - set(record["folders"])))
     if more:
         raise Stays("{} was put there meanwhile".format(more[0]))
@@ -290,6 +301,18 @@ def _still_ours(record, aside, files, folders, protected, roots) -> None:
         raise Stays("pinned ({})".format(PIN))
     _nothing_protected(aside, files, folders, protected)
     _nothing_protected(record["folder"], files, folders, protected)         # a rule or a note names it as it was called
+
+
+def _give_back(record, path, aside, roots) -> None:
+    """The folder gets its name back, if nothing of it is gone and nobody took the name."""
+    try:
+        _is_ours(record, aside, roots)
+        _unchanged(aside, record)
+        if not os.path.lexists(record["folder"]):
+            os.rename(aside, record["folder"])
+            path.unlink()
+    except (Stays, OSError):
+        pass                                                # begun, or no longer what it was: it stays under this name, and so does the record
 
 
 def _pinned(folder) -> bool:
@@ -306,13 +329,18 @@ def remove(path, stop=lambda: "", every=200, protected=lambda path: "", roots=No
     aside = Path(record["aside"])
     if not aside.is_dir():
         return done
+    try:
+        _is_ours(record, aside, roots)
+    except (NotOurs, OSError) as error:
+        return dict(done, stopped=str(error), left=[(str(aside), str(error))])
     planned, lists = _planned(record), {name: hashlib.sha256(base64.b64decode(row[2])).hexdigest() for name, row in record["lists"].items()}
     try:
         files, folders = _walk(aside, check)
-        _still_ours(record, aside, files, folders, protected, roots)
+        _still_whole(record, aside, files, folders, protected)
         with _held_open(record["zips"]) as bundles:
             _all_there(bundles, record, check)              # minutes, for 3 GiB: so the rest is asked again after it
-            _still_ours(record, aside, *_walk(aside, check), protected, roots)
+            _is_ours(record, aside, roots)
+            _still_whole(record, aside, *_walk(aside, check), protected)
             for number, (name, (file, _)) in enumerate(sorted(files.items())):
                 done["stopped"] = stop() if number % every == 0 else ""
                 if done["stopped"]:
@@ -328,21 +356,16 @@ def remove(path, stop=lambda: "", every=200, protected=lambda path: "", roots=No
                     continue
                 done["files"] += 1
                 done["bytes"] += size
-    except NotOurs as error:
-        return dict(done, stopped=str(error), left=[(str(aside), str(error))])
     except Stays as error:
         done["stopped"] = str(error)
     except BAD_ZIP as error:
-        done["stopped"] = "vcpkg's store does not hold all of it any more ({})".format(error)
+        if _from_outside(error):                            # put off: the caller has to hear it
+            _give_back(record, path, aside, roots)
+            raise
+        done["stopped"] = "vcpkg's store does not hold all of it any more, or the folder cannot be read ({})".format(error)
     if done["stopped"]:
         done["left"].append((str(aside), done["stopped"]))
-        try:
-            _unchanged(aside, record)
-            if not os.path.lexists(record["folder"]):
-                os.rename(aside, record["folder"])
-                path.unlink()
-        except (Stays, OSError):
-            pass                                            # begun, or no longer what it was: it stays under this name, and so does the record
+        _give_back(record, path, aside, roots)
         return done
     for name in sorted(record["folders"], key=len, reverse=True):
         try:

@@ -753,7 +753,7 @@ def build_settings(cfg) -> dict:
         raise ValueError('builds.mode is "off", "report" or "delete"')
     if out["libraries"] not in ("report", "delete"):
         raise ValueError('builds.libraries is "report" or "delete"')
-    for name in ("roots", "installed"):
+    for name in ("roots", "installed", "no_builds_in"):
         if not isinstance(out[name], list) or any(not isinstance(p, str) or not p for p in out[name]):
             raise ValueError("builds.{} must be a list of folders".format(name))
     for name, least in (("keep_newest", 1), ("idle_hours", 1), ("newest_idle_hours", 1)):
@@ -772,6 +772,7 @@ def build_settings(cfg) -> dict:
                 str(path).replace("/", "\\").startswith("\\\\") for path in (root, real)):     # typed, or behind a drive letter
             raise ValueError("builds.roots takes folders where builds are made, not {}: a drive, a home folder, the install "
                              "itself and a network share are too wide or too far".format(root))
+    out["no_builds_in"] = [str(housekeep._abs(cfg, p)) for p in out["no_builds_in"]]
     out["installed"] = [str(housekeep._abs(cfg, p)) for p in out["installed"]] or \
         [str(housekeep._abs(cfg, p) / "SKSE" / "Plugins") for p in cfg["live_roots"]]
     return out

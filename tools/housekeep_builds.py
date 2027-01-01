@@ -59,7 +59,7 @@ housekeep_delete = _beside("housekeep_delete")              # first: the other o
 housekeep_libraries = _beside("housekeep_libraries")
 
 DEFAULTS = {"mode": "report", "libraries": "report", "roots": [], "keep_newest": 2, "idle_hours": 48, "low_space_idle_hours": 6, "newest_idle_hours": 24,
-            "installed": []}
+            "installed": [], "no_builds_in": []}
 PIN = ".housekeep-keep"
 OBJECTS = {".obj", ".o", ".pch", ".gch", ".ifc", ".ilk", ".iobj", ".ipdb", ".tlog", ".idb"}
 NEVER = {".ess", ".skse", ".esp", ".esm", ".esl", ".bsa", ".ba2"}
@@ -98,7 +98,10 @@ def _entries(folder):
     dirs, files = [], []
     with os.scandir(folder) as listing:
         for entry in listing:
-            info = entry.stat(follow_symlinks=False)
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:                       # one file that vanished; the rest of the folder is still there
+                continue
             if _is_link(info):
                 continue
             if stat.S_ISDIR(info.st_mode):
@@ -131,8 +134,10 @@ def find(roots, check=lambda: None, closed=None) -> list:
         check()
         try:
             dirs, files = _entries(folder)
-        except OSError:                                     # a folder that vanished or is closed to us holds no build
-            if closed is not None and os.path.lexists(folder):
+        except (FileNotFoundError, NotADirectoryError):     # it vanished
+            return []
+        except OSError:
+            if closed is not None:
                 closed.append(str(folder))
             return []
         if any(name == "CMakeCache.txt" for name, _ in files):
@@ -326,8 +331,9 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
     `bytes`: what CMake and vcpkg make again. The libraries are candidates: their bytes are compared right before they go.
     PROTECTED(path) gives a reason to keep a build because of one of its folders or files, or "". CHECK() stops it by raising.
     PLACES: the builds, when they are known (among()); otherwise it searches for them, as apply() always does."""
-    cfg, now = dict(DEFAULTS, **cfg), time.time() if now is None else now
-    places = find(cfg["roots"], check) if places is None else places
+    cfg, now, closed = dict(DEFAULTS, **cfg), time.time() if now is None else now, []
+    places = find(cfg["roots"], check, closed) if places is None else places
+    unknown = _could_hold_builds(closed, cfg)
 
     def study(item):
         path, root = item
@@ -373,8 +379,8 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
         row = {"path": str(build["path"]), "root": str(build.get("root", "")), "size": build.get("size", 0)}
         if "unread" not in build and spare:
             row["spare"] = True
-        if why:
-            out["kept"].append(dict(row, bytes=whole, why=why))
+        if why or unknown:
+            out["kept"].append(dict(row, bytes=whole, why=why or unknown))
             continue
         if build["files"]:
             out["clean"].append(dict(row, bytes=sum(f[1] for f in build["files"]), files=build["files"], newest=newest))
@@ -384,6 +390,14 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
         spares = [row for row in out[name] if "spare" in row]
         out[name] = [row for row in out[name] if "spare" not in row] + spares[::-1]
     return out
+
+
+def _could_hold_builds(closed, cfg) -> str:
+    """Why nothing may go: a folder of CLOSED cannot be read, and a build in it could use any of them. The user can say that none is there."""
+    known = [os.path.realpath(path) for path in cfg["no_builds_in"]]
+    folder = next((path for path in sorted(closed) if not any(_key(path) == _key(top) or _inside(path, top) for top in known)), None)
+    return "{} cannot be read, and a build in it could use this one. If there is none, name it in builds.no_builds_in in " \
+        ".claude/housekeep.json".format(folder) if folder else ""
 
 
 def _spare(build, cfg, now) -> bool:
@@ -502,13 +516,13 @@ def clear_libraries(doc, cfg, archives, records, protected=lambda path: "", now=
                 raise housekeep_libraries.Stays(ended)
             if archives is None:
                 raise housekeep_libraries.Stays("vcpkg has no store of packages on this PC")
-            proof, closed = housekeep_libraries.prove(row["folder"], archives, check, protected), []
+            proof = housekeep_libraries.prove(row["folder"], archives, check, protected)
             # Comparing 3 GiB takes a while. Which builds there are, who uses what, which are the newest, marks and writing: as it is now.
-            places = find(settings["roots"], check, closed)
-            if closed:
-                raise housekeep_libraries.Stays("{} cannot be read, and a build in it could use them".format(closed[0]))
-            mine = next((new for new in plan(cfg, protected, now, check, places)["libraries"]
-                         if (new["folder"], new["path"]) == (row["folder"], row["path"])), None)
+            fresh = plan(cfg, protected, now, check)
+            mine = next((new for new in fresh["libraries"] if (new["folder"], new["path"]) == (row["folder"], row["path"])), None)
+            unread = next((new["why"] for new in fresh["kept"] if new["path"] == row["path"] and "cannot be read" in new["why"]), "")
+            if unread:
+                raise housekeep_libraries.Stays(unread)
             if mine is None or mine.get("spare") and not row.get("spare"):
                 raise housekeep_libraries.Stays("it is in use again, one of the newest, or marked to be kept")
             ended = stop()

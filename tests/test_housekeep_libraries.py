@@ -317,6 +317,40 @@ def test_a_rule_about_where_it_is_now_holds(libraries):
     assert content(aside) == before
 
 
+class PutOff(RuntimeError):
+    """As the daily run says that a game began."""
+
+
+@pytest.mark.parametrize("how", ["unreadable", "put off"])
+def test_outside_the_folders_nothing_is_renamed_whatever_goes_wrong_first(libraries, place, monkeypatch, how):
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store), records)
+    aside, before = next(iter(folder.parent.iterdir())), content(place)
+    if how == "unreadable":
+        monkeypatch.setattr(hl.os, "scandir", lambda path: (_ for _ in ()).throw(PermissionError("closed")))
+    done = hl.remove(record, roots=[str(place / "other")], check=lambda: (_ for _ in ()).throw(PutOff("a game")))
+    monkeypatch.undo()
+    assert "no longer works" in done["stopped"] and aside.is_dir() and not folder.exists() and record.exists() and content(place) == before
+
+
+def test_a_run_that_is_put_off_says_so_and_leaves_the_folder_as_it_was(libraries, place):
+    folder, store, records = libraries
+    before = content(folder)
+    record = hl.set_aside(hl.prove(folder, store), records)
+    with pytest.raises(PutOff):
+        hl.remove(record, roots=[str(place)], check=lambda: (_ for _ in ()).throw(PutOff("a game")))
+    assert content(folder) == before and not record.exists()
+
+
+def test_a_run_put_off_after_the_first_deletion_keeps_the_record(libraries, place):
+    folder, store, records = libraries
+    record = hl.set_aside(hl.prove(folder, store), records)
+    before = content(cut_off(record))
+    with pytest.raises(PutOff):
+        hl.remove(record, check=lambda: (_ for _ in ()).throw(PutOff("a game")))
+    assert record.exists() and not folder.exists() and content(next(iter(folder.parent.iterdir()))) == before
+
+
 def test_a_later_run_asks_the_rules_about_every_file_again(libraries):
     folder, store, records = libraries
     record = hl.set_aside(hl.prove(folder, store), records)

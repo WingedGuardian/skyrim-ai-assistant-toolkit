@@ -51,7 +51,8 @@
     "low_space_idle_hours": 6,
     "newest_idle_hours": 24,
     "libraries": "report",
-    "installed": []
+    "installed": [],
+    "no_builds_in": []
   },
   "watched": [],
   "limit_gib": 0,

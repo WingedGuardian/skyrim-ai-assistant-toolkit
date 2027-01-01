@@ -278,7 +278,7 @@ def test_growth_is_not_told_from_one_and_the_same_look():
 
 def test_old_builds_come_from_the_look_and_are_searched_for_again_before_anything_goes(monkeypatch, cfg, tmp_path):
     searched, plans = [], []
-    monkeypatch.setattr(hb, "find", lambda roots, check=None: searched.append(1) or [])
+    monkeypatch.setattr(hb, "find", lambda roots, check=None, closed=None: searched.append(1) or [])
     (tmp_path / "projects").mkdir()
     cfg = dict(cfg, builds={"mode": "delete", "roots": [str(tmp_path / "projects")]}, approved_sha256=hd.code_sha256())
     assert "first look" in hd.clean_builds(cfg) and not searched
@@ -329,7 +329,7 @@ def test_a_build_folder_that_does_not_exist_holds_nothing_up(monkeypatch, cfg, t
 
 def test_a_command_of_the_user_searches_now(monkeypatch, cfg, tmp_path):
     searched = []
-    monkeypatch.setattr(hb, "find", lambda roots, check=None: searched.append(1) or [])
+    monkeypatch.setattr(hb, "find", lambda roots, check=None, closed=None: searched.append(1) or [])
     (tmp_path / "projects").mkdir()
     hd.clean_builds(dict(cfg, builds={"roots": [str(tmp_path / "projects")]}), dry=True)
     assert searched

@@ -42,6 +42,26 @@ class Base(unittest.TestCase):
                        capture_output=True, **NO_WINDOW)
 
     @staticmethod
+    def closed(folder):
+        """FOLDER answers nobody, not even whether it is there."""
+        real, there = hb._entries, os.path.lexists
+
+        def entries(path):
+            if Path(path) == folder:
+                raise PermissionError("closed")
+            return real(path)
+        both = mock.patch.multiple(hb, _entries=entries)
+        also = mock.patch.object(hb.os.path, "lexists", lambda path: Path(path) != folder and there(path))
+
+        class Both:
+            def __enter__(self):
+                both.start(), also.start()
+
+            def __exit__(self, *_):
+                both.stop(), also.stop()
+        return Both()
+
+    @staticmethod
     def link(link, folder):
         if os.name == "nt":
             subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(folder)], check=True, capture_output=True, **NO_WINDOW)
@@ -574,16 +594,13 @@ class Libraries(Base):
 
     def test_a_folder_that_cannot_be_read_could_hold_a_build_that_uses_them(self):
         store = self.store()
-        doc, real, closed = hb.plan(self.cfg, now=NOW), hb._entries, self.top / "two"
-
-        def entries(folder):
-            if Path(folder) == closed:
-                raise PermissionError("closed")
-            return real(folder)
-        with mock.patch.object(hb, "_entries", entries):
+        doc, closed = hb.plan(self.cfg, now=NOW), self.top / "shut"
+        closed.mkdir()
+        with self.closed(closed):
             done = self.clear(store, doc)
-        self.assertEqual(done["bytes"], 0)
-        self.assertIn(str(closed), done["left"][0][1])
+            self.assertEqual(done["bytes"], 0)
+            self.assertIn(str(closed), done["left"][0][1])
+            self.assertEqual(self.clear(store, doc, no_builds_in=[str(closed)])["builds"], 1, "the user knows that none is there")
 
     def test_git_that_begins_to_track_them_while_they_are_compared_keeps_them(self):
         store = self.store()
@@ -710,6 +727,26 @@ class Deleting(Base):
                 return ""
             hb.apply(self.doc, self.cfg, now=NOW, stop=stop, record=lambda row, done: seen.append((row["path"], len(done))))
         self.assertEqual(seen, [(str(self.old), 2)])
+
+    def test_a_folder_that_cannot_be_read_could_hold_a_build_that_uses_an_object(self):
+        (self.top / "shut").mkdir()
+        with self.closed(self.top / "shut"):
+            done = self.apply()
+            self.assertEqual(done["files"], 0)
+            self.assertIn(str(self.top / "shut"), done["left"][0][1])
+            self.assertIn("no_builds_in", done["left"][0][1])
+            self.assertTrue(self.apply(no_builds_in=[str(self.top)])["files"], "named itself or by a folder above it")
+
+    def test_a_folder_that_vanished_holds_nothing_up(self):
+        real, gone = hb._entries, self.top / "gone"
+        gone.mkdir()
+
+        def entries(path):
+            if Path(path) == gone:
+                raise FileNotFoundError("gone")
+            return real(path)
+        with mock.patch.object(hb, "_entries", entries):
+            self.assertTrue(self.apply()["files"])
 
     def test_a_reason_to_stop_ends_the_run_between_files(self):
         reasons = iter(["", "", "a compiler is running"])

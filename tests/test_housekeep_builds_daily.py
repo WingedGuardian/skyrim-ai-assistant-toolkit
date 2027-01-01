@@ -367,7 +367,7 @@ def test_a_search_before_deleting_that_takes_hours_gives_up_and_deletes_nothing(
     clock, real = [0.0], hd.housekeep_builds.find
     monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: clock[0]))
 
-    def find(roots, check):
+    def find(roots, check, closed=None):
         clock[0] += 3 * 3600
         return real(roots, check)
     monkeypatch.setattr(hd.housekeep_builds, "find", find)
@@ -411,7 +411,7 @@ def test_a_command_of_the_user_has_no_time_limit(install, monkeypatch):
     cfg, _ = install
     clock, real = [0.0], hd.housekeep_builds.find
 
-    def find(roots, check):
+    def find(roots, check, closed=None):
         clock[0] += 9 * 3600
         return real(roots, check)
     monkeypatch.setattr(hd, "time", SimpleNamespace(time=lambda: NOW, monotonic=lambda: clock[0]))
