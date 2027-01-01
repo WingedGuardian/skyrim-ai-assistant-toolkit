@@ -322,9 +322,11 @@ def _built_with(path, build) -> bool:
     return not (shop.name == "blds" and len(parts) > 2 and parts[1] == "src")
 
 
-def _why_kept(build, cfg, protected, now, live, newest=False) -> str:
-    """NEWEST: one that is still in use, of which only vcpkg's workshop may go. Little free space does not shorten its time."""
+def _why_kept(build, cfg, protected, now, live, newest=False, spare=False) -> str:
+    """NEWEST: one that is still in use, of which only vcpkg's workshop may go. Little free space does not shorten its time.
+    SPARE: one of the newest that goes for lack of room, never before its own day of rest."""
     hours = cfg["hours"](str(build["root"])) if "hours" in cfg and not newest else cfg["idle_hours"]       # asked anew before each build
+    hours = max(hours, cfg["newest_idle_hours"]) if spare else hours
     if now - build["newest"] < hours * 3600:
         return "written to within {:g} hours".format(hours)
     if build["pinned"] or any(_pinned_above(folder) for folder in build["folders"]):
@@ -386,14 +388,14 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
             rank[build["project"]] = place = rank.get(build["project"], 0) + 1
             whole = sum(f[1] for f in build["files"])
             why, newest = "used by {}".format(build["user"]) if "user" in build else "", place <= cfg["keep_newest"]
-            spare = newest and _spare(build, cfg, now)
+            spare = newest and _spare(build, cfg)
             newest = newest and not spare
             if newest:
                 build["files"] = [f for f in build["files"] if _built_with(f[0], build)]
                 if not build["files"]:
                     why = "one of the newest {} of its project".format(cfg["keep_newest"])
             try:
-                why = why or _why_kept(build, cfg, protected, now, live, newest)
+                why = why or _why_kept(build, cfg, protected, now, live, newest, spare)
             except OSError as error:
                 why = "could not be read ({})".format(error)
         row = {"path": str(build["path"]), "root": str(build.get("root", "")), "size": build.get("size", 0)}
@@ -421,9 +423,9 @@ def _could_hold_builds(closed, cfg) -> str:
         ".claude/housekeep.json".format(folder) if folder else ""
 
 
-def _spare(build, cfg, now) -> bool:
-    """One of the newest that goes nevertheless: the drive has no room for the next build, and nobody compiled there for a day."""
-    return EXPANDED and "short" in cfg and now - build["newest"] >= cfg["newest_idle_hours"] * 3600 and cfg["short"](str(build["root"]))
+def _spare(build, cfg) -> bool:
+    """One of the newest that goes nevertheless, because the drive has no room for the next build. _why_kept gives it its day of rest."""
+    return EXPANDED and "short" in cfg and cfg["short"](str(build["root"]))
 
 
 def _room_again(row, cfg) -> str:
@@ -465,7 +467,7 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
                 build = _study(Path(row["path"]), Path(mine["root"]), check)
                 if row.get("newest"):                       # the rules are asked about what may go, as for the list
                     build["files"] = [f for f in build["files"] if _built_with(f[0], build)]
-                why = _why_kept(build, settings, protected, time.time() if now is None else now, live, mine["newest"])
+                why = _why_kept(build, settings, protected, time.time() if now is None else now, live, mine["newest"], mine.get("spare"))
             except (OSError, KeyError) as error:
                 why = "could not be read ({})".format(error)
             except gives_way as error:

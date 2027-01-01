@@ -311,6 +311,27 @@ class NewestBuilds(Base):
         self.assertEqual({path for path, _ in done["left"] if "build" == Path(path).name}, {str(one), str(two)})
         self.assertTrue(all((build / rel).exists() for build in (one, two) for rel in self.SHOP))
 
+    def test_one_that_goes_for_lack_of_room_goes_whole_after_a_day(self):
+        one, two = self.tree("one", 30 / 24, shop=True), self.tree("two", 31 / 24, shop=True)
+        full = {"hours": lambda root: 6, "short": lambda root: True}
+        for build in (one, two):
+            self.assertLess(self.SHOP | {"CMakeFiles/core.dir/a.obj"}, self.shop(build, **full))
+
+    def test_one_used_again_right_before_it_would_go_for_lack_of_room_stays(self):
+        """Something wrote there eight hours ago, seen only by the last look. The day of rest counts there as well, not the six hours of an old build."""
+        one, real, looks = self.tree("one", 30 / 24, shop=True), hb._study, []
+        full = dict(self.cfg, hours=lambda root: 6, short=lambda root: True)
+        doc = hb.plan(full, now=NOW)
+
+        def study(path, *args):
+            looks.append(path)
+            if len(looks) == 2:                             # the first is the one of the new plan
+                os.utime(one / "CMakeCache.txt", (NOW - 8 * 3600,) * 2)
+            return real(path, *args)
+        with mock.patch.object(hb, "_study", study):
+            done = hb.apply(doc, full, now=NOW)
+        self.assertEqual((len(looks), done["files"], done["left"]), (2, 0, [(str(one), "written to within 24 hours")]))
+
     def test_what_a_debugger_shows_of_the_libraries_stays(self):
         """Their objects point at the sources in blds, and some at a .pdb there: without them a crash shows no source."""
         kept = ("blds/zlib/src/v1-abc/z.c", "blds/zlib/x64-rel/z.pdb", "pkgs/zlib_x64/lib/z.PDB")

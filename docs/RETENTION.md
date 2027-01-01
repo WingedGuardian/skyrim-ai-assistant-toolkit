@@ -323,8 +323,8 @@ the largest build it has seen there. `free_goal_gib` sets your own number; `free
 old builds go after `low_space_idle_hours` (6). A project's newest builds lose their compiler files and libraries only when less is free than
 Windows' file and the largest build need together, or less than your floor, and nobody compiled there for `newest_idle_hours` (24).
 They go oldest first, after everything of the older builds, until there is room again. A smaller goal of your own limits this too,
-but never below your floor. What vcpkg built the libraries of a newest build with is no longer needed and goes after the
-normal `idle_hours` (48), however little is free. The goal decides how soon such files go. It never adds a kind of file: when nothing is left
+but never below your floor. As long as there is room, a newest build loses only what vcpkg built its libraries with, after the normal `idle_hours` (48)
+and not sooner below the goal. The goal decides how soon such files go. It never adds a kind of file: when nothing is left
 that may go, you are told which folders take the space and why each one stays. People who agreed to housekeep before it had
 a goal are asked again; until then the older rule holds, six hours once no more is free than the page file takes.
 

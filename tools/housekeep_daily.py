@@ -809,6 +809,9 @@ def short_of_space(cfg):
     return short
 
 
+NO_ROOM = ": one of the newest: less is free than Windows and the largest build need, or than your minimum"
+
+
 def out_of_room(cfg):
     """out(root): the drive of ROOT has no room left for what Windows may take and the largest build seen there, or less than the user's
     floor. Only then do a project's newest builds go as well. Below the goal alone they stay: a large drive can miss that for good, and
@@ -955,16 +958,17 @@ def clean_builds(cfg, dry=False) -> str:
     f(cfg, "BUILDS").parent.mkdir(parents=True, exist_ok=True)
     lines = ["# Old builds", "", "Files that CMake and vcpkg make again: all of them from older builds, and from the newest {} of a project only what "
              "vcpkg built its libraries with; not used for {:g} hours (the newest: {:g}), and not needed by anything "
-             "(tools/housekeep_builds.py).".format(settings["keep_newest"], shown_hours, settings["idle_hours"]),
+             "(tools/housekeep_builds.py). When space runs out, the newest go like an old build, after {:g} hours.".format(
+                 settings["keep_newest"], shown_hours, settings["idle_hours"], settings["newest_idle_hours"]),
              "Made {} by housekeep code {}.".format(datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M"), code_sha256()[:12]),
              "", "## Can go ({})".format(size(doc["clean"])), ""]
     lines += ["- {}  {}{}".format(size([row]), row["path"], ": one of the newest, only vcpkg's workshop" if row.get("newest") else
-                                   ": one of the newest: less is free than Windows and the largest build need, or than your minimum" if row.get("spare") else "")
+                                   NO_ROOM if row.get("spare") else "")
               for row in sorted(doc["clean"], key=lambda r: -r["bytes"])]
     lines += ["", "## Libraries of old builds ({})".format(size(doc["libraries"])), "",
               "What vcpkg installed for them. They go only if vcpkg's own store holds every byte: that is compared right before.{}".format(
                   "" if settings["libraries"] == "delete" else " Only listed (builds.libraries is \"report\")."), ""]
-    lines += ["- {}  {}".format(size([row]), row["folder"]) for row in sorted(doc["libraries"], key=lambda r: -r["bytes"])]
+    lines += ["- {}  {}{}".format(size([row]), row["folder"], NO_ROOM if row.get("spare") else "") for row in sorted(doc["libraries"], key=lambda r: -r["bytes"])]
     lines += ["", "## Kept whole ({})".format(size(doc["kept"])), ""]
     lines += ["- {}  {}: {}".format(size([row]), row["path"], row["why"]) for row in sorted(doc["kept"], key=lambda r: -r["bytes"])]
     lines += ["", "What was deleted, file by file: {}".format(f(cfg, "LOG").name) if act else "Nothing was deleted." + ask]
