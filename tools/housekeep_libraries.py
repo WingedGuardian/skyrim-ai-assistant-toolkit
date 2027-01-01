@@ -388,32 +388,63 @@ def _leave_lookup(record) -> None:
     folder = Path(record["folder"])
     if LOOKED_UP not in record["lists"] or os.path.lexists(folder):
         return
-    _, written, data = record["lists"][LOOKED_UP]
     part = folder.with_name(folder.name + ".restoring-" + uuid.uuid4().hex[:8])
-    path = _put(part, LOOKED_UP, base64.b64decode(data), written)
+    os.mkdir(part)                                          # new, and only where the build still is
     try:
+        os.mkdir(part / "vcpkg")
+        _, written, data = record["lists"][LOOKED_UP]
+        _put(part, LOOKED_UP, base64.b64decode(data), written)
         os.rename(part, folder)
     except OSError:
-        path.unlink()
-        path.parent.rmdir()
-        part.rmdir()
+        _drop_lookup(part, record)
         raise
 
 
 def _only_lookup(folder, record) -> bool:
-    """FOLDER holds what _leave_lookup() put there and nothing of anybody else."""
-    files, folders = _walk(folder, lambda: None)
-    size, written, data = record["lists"].get(LOOKED_UP, (0, 0, ""))
-    return set(files) == {LOOKED_UP} and set(folders) <= set(record["folders"]) and \
-        [files[LOOKED_UP][1].st_size, files[LOOKED_UP][1].st_mtime_ns] == [size, written] and \
-        Path(files[LOOKED_UP][0]).read_bytes() == base64.b64decode(data)
+    """FOLDER has nothing that the folder of RECORD has not: LOOKED_UP with the same bytes and time, and empty folders by the same
+    names, as _leave_lookup() and a build without a network leave them. So nothing is lost when the whole folder takes its place."""
+    try:
+        files, folders = _walk(folder, lambda: None)
+        size, written, data = record["lists"][LOOKED_UP]
+        return set(files) == {LOOKED_UP} and set(folders) <= set(record["folders"]) and \
+            [files[LOOKED_UP][1].st_size, files[LOOKED_UP][1].st_mtime_ns] == [size, written] and \
+            Path(files[LOOKED_UP][0]).read_bytes() == base64.b64decode(data)
+    except (Stays, OSError, KeyError):
+        return False
 
 
-def _take_lookup(folder, record) -> None:
+def _drop_lookup(aside, record) -> None:
+    """Delete what _only_lookup() saw in ASIDE, which has a name nobody else knows. What cannot go, stays."""
     size, written, data = record["lists"][LOOKED_UP]
-    housekeep_delete.delete(folder / LOOKED_UP, size, written, digest=hashlib.sha256(base64.b64decode(data)).hexdigest())
-    for here, _, _ in os.walk(folder, topdown=False):
-        os.rmdir(here)                                      # only an empty one goes
+    try:
+        if os.path.lexists(aside / LOOKED_UP):
+            housekeep_delete.delete(aside / LOOKED_UP, size, written, digest=hashlib.sha256(base64.b64decode(data)).hexdigest())
+        for name in sorted(record["folders"], key=len, reverse=True):
+            if os.path.isdir(aside / name):
+                os.rmdir(aside / name)                      # only an empty one goes
+        os.rmdir(aside)
+    except OSError:
+        pass
+
+
+def _take_the_place(part, goal, record) -> None:
+    """PART becomes GOAL, where only LOOKED_UP waits. That folder gets another name first and is looked at there: nobody can add to it
+    any more, and it gets its own name back when anything is wrong."""
+    aside = goal.with_name(goal.name + ".before-restore-" + uuid.uuid4().hex[:8])
+    os.rename(goal, aside)
+    try:
+        if not _only_lookup(aside, record):
+            raise OSError("something is there already: {}".format(goal))
+        os.rename(part, goal)
+    except BaseException as error:
+        try:
+            if os.path.lexists(goal):
+                raise OSError("something new is there")
+            os.rename(aside, goal)
+        except OSError:
+            raise OSError("{}; what was there before is now {}".format(error, aside)) from error
+        raise
+    _drop_lookup(aside, record)
 
 
 def folder_of(path) -> str:
@@ -437,16 +468,15 @@ def restore(path, to=None) -> Path:
     """Make the folder of the record at PATH again, at its old place or at TO. It appears complete or not at all, and replaces nothing."""
     record = _read(path)
     goal = Path(to or record["folder"])
-    try:
-        waiting = os.path.lexists(goal) and _only_lookup(goal, record)
-    except Stays:
-        waiting = False
+    waiting = goal == Path(record["folder"]) and os.path.lexists(goal) and _only_lookup(goal, record)
     if os.path.lexists(goal) and not waiting:
         raise OSError("something is there already: {}".format(goal))
     part = goal.with_name(goal.name + ".restoring-" + uuid.uuid4().hex[:8])
     part.mkdir(parents=True)
     made = []
     try:
+        for name in record["folders"]:
+            (part / name).mkdir(parents=True, exist_ok=True)
         bundles = {}
         try:
             for name, (size, written, digest, abi, member) in record["files"].items():
@@ -462,11 +492,10 @@ def restore(path, to=None) -> Path:
         for name, (size, written, data) in record["lists"].items():
             data = base64.b64decode(data)
             made.append((_put(part, name, data, written), size, written, hashlib.sha256(data).hexdigest()))
-        for name in record["folders"]:
-            (part / name).mkdir(parents=True, exist_ok=True)
         if waiting:
-            _take_lookup(goal, record)
-        os.rename(part, goal)
+            _take_the_place(part, goal, record)
+        else:
+            os.rename(part, goal)
     except BaseException as error:
         for file, size, written, digest in made:            # only what this call wrote: somebody else's file keeps its folder
             try:
@@ -478,11 +507,6 @@ def restore(path, to=None) -> Path:
                 os.rmdir(here)
             except OSError:
                 pass
-        if waiting and goal == Path(record["folder"]):
-            try:
-                _leave_lookup(record)
-            except OSError:
-                pass
         if isinstance(error, BAD_ZIP) and not isinstance(error, OSError):
             raise OSError("vcpkg's store cannot be read ({})".format(error)) from error
         raise
@@ -491,7 +515,6 @@ def restore(path, to=None) -> Path:
 
 def _put(folder, name, data, written) -> Path:
     path = folder / name
-    path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "xb") as out:
         try:
             out.write(data)

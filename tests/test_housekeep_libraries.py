@@ -1,6 +1,7 @@
 """The libraries vcpkg installed for an old build go only when this PC holds every byte of them elsewhere, and they can come back."""
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -563,17 +564,92 @@ def test_a_restore_that_fails_at_the_last_step_puts_the_lookup_back(with_lookup,
     folder, store, records = with_lookup
     record = hl.set_aside(hl.prove(folder, store), records)
     hl.remove(record)
-    left, real, refused = content(folder), os.rename, []
+    left, real = content(folder), os.rename
 
     def rename(source, goal):
-        if not refused:
-            refused.append(source)
+        if ".restoring-" in str(source):
             raise PermissionError("a program looks at it")
         return real(source, goal)
     monkeypatch.setattr(os, "rename", rename)
     with pytest.raises(PermissionError):
         hl.restore(record)
     assert content(folder) == left and [p.name for p in folder.parent.iterdir()] == [folder.name]
+
+
+def while_unpacking(monkeypatch, happens):
+    """HAPPENS once, after restore() looked at the place and before the folder is complete."""
+    real, waiting = hl._put, [happens]
+
+    def put(*args):
+        if waiting:
+            waiting.pop()()
+        return real(*args)
+    monkeypatch.setattr(hl, "_put", put)
+
+
+@pytest.mark.parametrize("name", ["mine.txt", "mine/"])
+def test_what_a_new_build_begins_during_a_restore_stays(with_lookup, monkeypatch, name):
+    folder, store, records = with_lookup
+    record = hl.set_aside(hl.prove(folder, store), records)
+    hl.remove(record)
+    while_unpacking(monkeypatch, lambda: (folder / name).mkdir() if name.endswith("/") else (folder / name).write_text("mine"))
+    with pytest.raises(OSError, match="is there"):
+        hl.restore(record)
+    assert (folder / name).exists() and (folder / "vcpkg/vcpkg-lock.json").read_bytes() == LOOKED_UP
+    assert [p.name for p in folder.parent.iterdir()] == [folder.name]
+
+
+def test_a_lookup_somebody_moved_away_during_a_restore_is_not_made_again(with_lookup, monkeypatch):
+    folder, store, records = with_lookup
+    record = hl.set_aside(hl.prove(folder, store), records)
+    hl.remove(record)
+    moved = folder.with_name("moved")
+    while_unpacking(monkeypatch, lambda: os.rename(folder, moved))
+    with pytest.raises(OSError):
+        hl.restore(record)
+    assert [p.name for p in folder.parent.iterdir()] == ["moved"]
+
+
+def test_a_new_folder_that_wins_the_race_stays_and_the_lookup_is_named(with_lookup, monkeypatch):
+    folder, store, records = with_lookup
+    record = hl.set_aside(hl.prove(folder, store), records)
+    hl.remove(record)
+    real = os.rename
+
+    def rename(source, goal):
+        if ".restoring-" in str(source):
+            folder.mkdir()
+            (folder / "mine.txt").write_text("mine")
+        return real(source, goal)
+    monkeypatch.setattr(os, "rename", rename)
+    with pytest.raises(OSError, match="before-restore"):
+        hl.restore(record)
+    aside = next(p for p in folder.parent.iterdir() if p != folder)
+    assert content(folder).keys() == {"mine.txt"} and content(aside).keys() == {"vcpkg/vcpkg-lock.json"}
+
+
+def test_at_another_place_a_restore_replaces_nothing_not_even_the_same_lookup(with_lookup, place):
+    folder, store, records = with_lookup
+    record = hl.set_aside(hl.prove(folder, store), records)
+    hl.remove(record)
+    other = place / "other project/vcpkg_installed"
+    shutil.copytree(folder, other)
+    with pytest.raises(OSError, match="is there"):
+        hl.restore(record, other)
+    assert content(other) == content(folder)
+
+
+def test_no_folder_is_made_again_for_the_lookup(with_lookup, monkeypatch):
+    folder, store, records = with_lookup
+    record, real = hl.set_aside(hl.prove(folder, store), records), os.rmdir
+
+    def rmdir(path):
+        real(path)
+        if hl.ASIDE in Path(path).name:
+            real(folder.parent)                             # somebody deletes the build at that moment
+    monkeypatch.setattr(os, "rmdir", rmdir)
+    hl.remove(record)
+    assert not folder.parent.exists()
 
 
 def test_restoring_replaces_nothing(libraries):
