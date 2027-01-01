@@ -154,22 +154,41 @@ def objects(cfg):
     return {name for name in ("one", "two", "old") if (cfg["root"] / "projects" / name / "build/CMakeFiles/a.obj").exists()}
 
 
+@pytest.mark.parametrize("free, windows, own, stay", [(50, 16, 0, True), (50, 51, 0, False), (50, 90, 30, True), (20, 90, 30, False)])
+def test_below_the_goal_the_newest_builds_stay_as_long_as_the_next_one_has_room(install, monkeypatch, free, windows, own, stay):
+    """The goal is 100 GiB here or the user's OWN. On a large drive it can stay out of reach for good, and the newest builds would be
+    compiled anew every day."""
+    cfg, _ = install
+    cfg["free_goal_gib"] = own
+    drive(monkeypatch, free=free, windows=windows)
+    hd.clean_builds(cfg)
+    assert objects(cfg) == ({"one", "two"} if stay else set())
+
+
+def test_the_newest_builds_go_before_the_floor_is_reached(install, monkeypatch):
+    cfg, _ = install
+    cfg["free_floor_gib"] = 60
+    drive(monkeypatch, free=50, windows=16)
+    hd.clean_builds(cfg)
+    assert objects(cfg) == set()
+
+
 def test_the_newest_builds_go_as_well_only_until_there_is_room(install, monkeypatch):
     cfg, _ = install                                        # idle for 3, 4 and 9 days
-    room, delete = drive(monkeypatch, free=50), hd.housekeep_builds.housekeep_delete.delete
+    room, delete = drive(monkeypatch, free=50, windows=90), hd.housekeep_builds.housekeep_delete.delete
 
     def frees(path, *args, **kwargs):
         delete(path, *args, **kwargs)
         room["free"] += 30 * h_GIB
     monkeypatch.setattr(hd.housekeep_builds.housekeep_delete, "delete", frees)
     hd.clean_builds(cfg)
-    assert objects(cfg) == {"one"}, "the old one, then the older of the newest two, and then 110 GiB are free"
+    assert objects(cfg) == {"one"}, "the old one, then the older of the newest two, and then 110 GiB are free: room for Windows and a build"
 
 
 def test_an_old_builds_libraries_go_before_anything_of_the_newest(libraries, monkeypatch):
     cfg, folder = libraries
     cfg["builds"] = dict(cfg["builds"], libraries="delete")
-    room, remove = drive(monkeypatch, free=50), hd.housekeep_libraries.remove
+    room, remove = drive(monkeypatch, free=50, windows=90), hd.housekeep_libraries.remove
 
     def frees(*args, **kwargs):
         room["free"] = 500 * h_GIB
@@ -181,7 +200,7 @@ def test_an_old_builds_libraries_go_before_anything_of_the_newest(libraries, mon
 
 def test_a_yes_taken_back_during_the_run_ends_it_for_good(install, monkeypatch):
     cfg, _ = install
-    drive(monkeypatch, free=50)
+    drive(monkeypatch, free=50, windows=90)
     real, delete, gone = h.consent.may, hd.housekeep_builds.housekeep_delete.delete, []
     monkeypatch.setattr(h.consent, "may", lambda root, kind: (kind != "space" or not gone) and real(root, kind))
     monkeypatch.setattr(hd.housekeep_builds.housekeep_delete, "delete", lambda *a, **kw: (delete(*a, **kw), gone.append(1)))
@@ -191,7 +210,7 @@ def test_a_yes_taken_back_during_the_run_ends_it_for_good(install, monkeypatch):
 
 def test_the_newest_builds_stay_while_somebody_worked_there_today(install, monkeypatch):
     cfg, _ = install
-    drive(monkeypatch, free=50)
+    drive(monkeypatch, free=50, windows=90)
     for name, days in (("one", 0.5), ("two", 0.9)):
         for path in (cfg["root"] / "projects" / name).rglob("*"):
             os.utime(path, (NOW - days * DAY,) * 2)
@@ -209,7 +228,7 @@ def test_the_newest_builds_stay_when_the_user_agreed_before_there_was_a_goal(ins
 
 def test_a_marked_build_stays_however_short_the_space_is(install, monkeypatch):
     cfg, _ = install
-    drive(monkeypatch, free=0)
+    drive(monkeypatch, free=0, windows=90)
     (cfg["root"] / "projects/two/.housekeep-keep").write_text("")
     hd.clean_builds(cfg)
     assert objects(cfg) == {"two"}

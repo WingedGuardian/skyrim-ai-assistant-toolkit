@@ -421,7 +421,7 @@ def _could_hold_builds(closed, cfg) -> str:
 
 
 def _spare(build, cfg, now) -> bool:
-    """One of the newest that goes nevertheless: the drive is short of space, and nobody compiled there for a day."""
+    """One of the newest that goes nevertheless: the drive has no room for the next build, and nobody compiled there for a day."""
     return EXPANDED and "short" in cfg and now - build["newest"] >= cfg["newest_idle_hours"] * 3600 and cfg["short"](str(build["root"]))
 
 

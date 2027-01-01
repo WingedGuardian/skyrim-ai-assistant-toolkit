@@ -320,8 +320,8 @@ cannot lose its new output. The first reason to stop, such as a game or a compil
 
 Housekeep aims to keep a tenth of each drive free, at most 200 GB, and always room for Windows' page or hibernation file and
 the largest build it has seen there. `free_goal_gib` sets your own number; `free_floor_gib` is the least either way. Below the goal
-old builds go after `low_space_idle_hours` (6), and if that is not enough the newest ones after `newest_idle_hours` (24), oldest
-first, until there is room again. The goal decides how soon such files go. It never adds a kind of file: when nothing is left
+old builds go after `low_space_idle_hours` (6). The newest ones stay as long as there is room for those files and the largest build
+(and for your floor); only without it they go too, after `newest_idle_hours` (24), oldest first, until there is room again. The goal decides how soon such files go. It never adds a kind of file: when nothing is left
 that may go, you are told which folders take the space and why each one stays. People who agreed to housekeep before it had
 a goal are asked again; until then the older rule holds, six hours once no more is free than the page file takes.
 

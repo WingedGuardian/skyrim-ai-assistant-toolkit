@@ -809,6 +809,20 @@ def short_of_space(cfg):
     return short
 
 
+def out_of_room(cfg):
+    """out(root): the drive of ROOT has no room left for what Windows may take and the largest build seen there, or less than the user's
+    floor. Only then do a project's newest builds go as well. Below the goal alone they stay: a large drive can miss that for good, and
+    somebody would wait for a whole compile every day to gain little (user, 2027-01-01)."""
+    def out(root):
+        try:
+            free, aim = free_and_goal(cfg, root)
+            need = housekeep_space.system_files(os.path.splitdrive(root)[0]) + housekeep_space.largest_build(_diag(cfg), root)
+            return free < min(aim, max(need, (_number(cfg.get("free_floor_gib")) or 0) * GIB))
+        except OSError:
+            return False
+    return out
+
+
 def idle_hours_by_drive(settings, short):
     """hours(root): how long a build below ROOT must be idle. At a busy pace of builds a drive fills up in days, so an old build
     goes sooner while SHORT(root) (user, 2026-12-29)."""
@@ -859,7 +873,7 @@ def clean_builds(cfg, dry=False) -> str:
     short = short_of_space(cfg)
     settings["hours"] = hours = idle_hours_by_drive(settings, short)
     if housekeep.consent.may(cfg["root"], "space"):
-        settings["short"] = short
+        settings["short"] = out_of_room(cfg)                # asked about the newest builds only
     else:
         settings["libraries"] = "report"
     shown_hours = min((hours(root) for root in settings["roots"] if os.path.isdir(root)), default=settings["idle_hours"])
@@ -945,7 +959,7 @@ def clean_builds(cfg, dry=False) -> str:
              "Made {} by housekeep code {}.".format(datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M"), code_sha256()[:12]),
              "", "## Can go ({})".format(size(doc["clean"])), ""]
     lines += ["- {}  {}{}".format(size([row]), row["path"], ": one of the newest, only vcpkg's workshop" if row.get("newest") else
-                                   ": one of the newest, because the drive is short of space" if row.get("spare") else "")
+                                   ": one of the newest, because the next build has no room" if row.get("spare") else "")
               for row in sorted(doc["clean"], key=lambda r: -r["bytes"])]
     lines += ["", "## Libraries of old builds ({})".format(size(doc["libraries"])), "",
               "What vcpkg installed for them. They go only if vcpkg's own store holds every byte: that is compared right before.{}".format(
