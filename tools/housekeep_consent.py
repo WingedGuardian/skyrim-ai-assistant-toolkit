@@ -140,7 +140,7 @@ def question(cfg) -> str:
         "- **When space runs short:** it aims to keep a tenth of each drive free, at most 200 GB, and always room for Windows and your "
         "largest build. Below that, old builds go sooner. Your newest builds lose their compiler files and libraries too, but only when less is free than "
         "Windows' page or hibernation file and your largest build need, or less than a minimum you set, and nobody compiled there for "
-        "{:g} hours. A smaller goal of your own limits that, but never below your minimum. If that is not enough, it tells you what "
+        "at least {:g} hours. A smaller goal of your own limits that, but never below your minimum. If that is not enough, it tells you what "
         "takes the space. It never lowers its own safety rules for it.".format(builds.get("newest_idle_hours", 24)),
         "- **How sure it is:** it acts only on what it can prove, and when in doubt it leaves things alone. Everything is "
         "checked again right before it goes, and the daily log says what it did. The first run only shows you its plan, and "

@@ -958,7 +958,7 @@ def clean_builds(cfg, dry=False) -> str:
     f(cfg, "BUILDS").parent.mkdir(parents=True, exist_ok=True)
     lines = ["# Old builds", "", "Files that CMake and vcpkg make again: all of them from older builds, and from the newest {} of a project only what "
              "vcpkg built its libraries with; not used for {:g} hours (the newest: {:g}), and not needed by anything "
-             "(tools/housekeep_builds.py). When space runs out, the newest go like an old build, after {:g} hours.".format(
+             "(tools/housekeep_builds.py). When space runs out, the newest go like an old build, after at least {:g} hours.".format(
                  settings["keep_newest"], shown_hours, settings["idle_hours"], settings["newest_idle_hours"]),
              "Made {} by housekeep code {}.".format(datetime.datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M"), code_sha256()[:12]),
              "", "## Can go ({})".format(size(doc["clean"])), ""]

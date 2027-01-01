@@ -321,7 +321,7 @@ cannot lose its new output. The first reason to stop, such as a game or a compil
 Housekeep aims to keep a tenth of each drive free, at most 200 GB, and always room for Windows' page or hibernation file and
 the largest build it has seen there. `free_goal_gib` sets your own number; `free_floor_gib` is the least either way. Below the goal
 old builds go after `low_space_idle_hours` (6). A project's newest builds lose their compiler files and libraries only when less is free than
-Windows' file and the largest build need together, or less than your floor, and nobody compiled there for `newest_idle_hours` (24).
+Windows' file and the largest build need together, or less than your floor, and nobody compiled there for at least `newest_idle_hours` (24).
 They go oldest first, after everything of the older builds, until there is room again. A smaller goal of your own limits this too,
 but never below your floor. As long as there is room, a newest build loses only what vcpkg built its libraries with, after the normal `idle_hours` (48)
 and not sooner below the goal. The goal decides how soon such files go. It never adds a kind of file: when nothing is left
