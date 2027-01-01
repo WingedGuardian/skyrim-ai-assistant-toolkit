@@ -11,6 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from housecarl_integration import Refusal
 from housecarl_integration import files, gateway, order
+from skyguard import paths
 
 
 def plugin(path, flags=0, masters=(), version=None, onam=(), records=()):
@@ -74,7 +75,7 @@ def test_a_staged_patch_name_with_brackets_is_a_name_not_a_glob(tmp_path):
 
 def only_synthetic_saves(tmp_path, monkeypatch):
     """Resolving a Skyrim VR order looks for co-saves: keep it out of this machine's Documents and configured folders."""
-    for key in ("SKYRIM_RUNTIME_ORDER", "SKYRIM_CONFIG_DIR", "SKYRIM_DOCUMENTS_DIR", "SKYRIM_SAVE_DIRS",
+    for key in (*paths.ENV_KEYS, *paths.TOOL_KEYS, "SKYRIM_RUNTIME_ORDER",
                 "OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("SKYGUARD_NO_KNOWN_FOLDERS", "1")

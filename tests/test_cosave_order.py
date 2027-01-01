@@ -3,8 +3,8 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import runpy
 import struct
-import subprocess
 import sys
 
 import pytest
@@ -370,11 +370,17 @@ def test_a_configured_runtime_order_wins_over_the_cosave(vr, saves, monkeypatch)
     assert reach_writer(vr, monkeypatch)
 
 
-def test_skyrim_winners_order_export_carries_the_cosave_it_used(vr, saves):
+def test_skyrim_winners_order_export_carries_the_cosave_it_used(vr, saves, tmp_path, monkeypatch, capsys):
     write_cosave(saves / "Save.skse", plgn(ENGINE + ["Removed.esp"]))
-    result = subprocess.run([sys.executable, str(Path(order.__file__).parents[1] / "skyrim-order.py"), "VR",
-                             vr["root"], vr["plugins_txt"]], capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stderr
-    slots = json.loads(result.stdout)
+    tool = Path(order.__file__).parents[1] / "skyrim-order.py"
+    # The tool reads skyrim-paths.env of the toolkit folder order.py lies in; on an installed toolkit that file names
+    # the player's real save folders. So run it in this process, with order.py placed in the temporary install.
+    monkeypatch.setattr(order, "__file__", str(tmp_path / "tools/housecarl_integration/order.py"))
+    monkeypatch.setattr(sys, "argv", [str(tool), "VR", vr["root"], vr["plugins_txt"]])
+    with pytest.raises(SystemExit) as finished:
+        runpy.run_path(str(tool), run_name="__main__")
+    out, err = capsys.readouterr()
+    assert finished.value.code == 0, err
+    slots = json.loads(out)
     assert (slots["names"], slots["uncertain"]) == (ACTIVE, [])
     assert slots["dlcOrder"]["save"] == "Save.skse"
