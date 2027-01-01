@@ -381,6 +381,7 @@ def test_mirror_carries_restore_instructions(setup):
     assert "Python 3.10" in text and "releases" in text
     for action in ("status", "restore"):
         assert "save_vault_mirror.py " + action in text
+    assert "made on Windows can only be read on Windows" in text and "made on Linux only on Linux" in text
 
 
 def test_a_restore_txt_that_was_there_before_is_left_alone(setup):

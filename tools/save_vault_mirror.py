@@ -27,7 +27,8 @@ SUFFIXES = {"saves": (".ess", ".skse"), "config": (".ini",)}
 SNAPSHOT_NAME = re.compile(r"[0-9]{12}\.json\Z")
 DAMAGE = (OSError, ValueError, KeyError, TypeError)     # what reading a damaged record can raise
 RESTORE_NOTE = """This folder is a copy of a Skyrim save vault, made by the Skyrim AI Assistant Toolkit.
-You can get your saves back from this folder alone. The PC it was made on is not needed.
+You can get your saves back from this folder alone. The PC it was made on is not needed, but the system must be the same:
+a copy made on Windows can only be read on Windows, and one made on Linux only on Linux (a Steam Deck is Linux).
 
 1. Install Python 3.10 or newer (python.org).
 2. Download the newest release zip from

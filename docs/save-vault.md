@@ -107,7 +107,8 @@ never changes the old copies.
 ## A copy on another drive
 
 `tools/save_vault_mirror.py` copies the vault and the INI vault beside it to another drive, and restores a version from
-that copy alone, even on another PC. You run it yourself; nothing schedules it. Choose a folder on another disk whose
+that copy alone, even on another PC with the same system: a copy made on Windows can only be read on Windows, and one
+made on Linux only on Linux. You run it yourself; nothing schedules it. Choose a folder on another disk whose
 parent folder exists. It is made for a second local drive; a network share is untested, and a folder kept by a cloud-sync
 program (OneDrive placeholders, for example) is refused.
 
