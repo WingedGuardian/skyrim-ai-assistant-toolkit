@@ -80,8 +80,7 @@ def render_config(root):
     documents = cfg.first("SKYRIM_DOCUMENTS_DIR")
     vr = (Path(game_root) / "SkyrimVR.exe").is_file() and not (Path(game_root) / "SkyrimSE.exe").is_file()
     se = (Path(game_root) / "SkyrimSE.exe").is_file() and not (Path(game_root) / "SkyrimVR.exe").is_file()
-    if documents and Path(documents).name in ("Skyrim VR", "Skyrim Special Edition", "Skyrim Special Edition GOG",
-                                              "Skyrim Special Edition EPIC"):
+    if documents and Path(documents).name in paths.GAME_FOLDERS and Path(documents).name != "Skyrim":   # "Skyrim": LE
         folder = Path(documents).name
     else:
         folder = "Skyrim VR" if vr else "Skyrim Special Edition" if se else "Skyrim VR"   # setup.sh's last fallback

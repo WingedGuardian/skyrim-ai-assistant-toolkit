@@ -5831,6 +5831,24 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
 ]]
 
 
+# Which Skyrim this is: the store's own folder names, the edition, the mod manager, and where in-game tools write.
+_PATHS_T = "tests/test_skyrim_paths.py::"
+_SETUP_T = "tests/test_setup_paths.py::"
+MUTATIONS += [pytest.param(*m[:4], id="which-skyrim-" + m[4]) for m in [
+    ("setup.sh", '        SKYRIM_FOLDER="Skyrim Special Edition MS"\n', "        :\n",
+     _SETUP_T + "test_game_pass_gets_its_own_folder", "setup-game-pass"),
+    ("setup.sh", '    CONFIG_DIR="$DOCUMENTS_DIR/My Games/Skyrim Special Edition"\n', "    :\n",
+     _SETUP_T + "test_game_pass_gets_its_own_folder", "setup-game-pass-settings"),
+    ("tools/skyguard/paths.py", '                "Skyrim Special Edition MS", "Skyrim")', '                "Skyrim")',
+     "tests/test_paths_precedence.py::test_python_lookup", "guard-game-pass"),
+    ("tools/xelib/active-plugins.js", "    'Skyrim Special Edition MS', 'Skyrim'];", "    'Skyrim'];",
+     "tests/test_paths_precedence.py::test_node_agrees_with_python", "js-game-pass"),
+    ("scripts/generate-baseline.sh", '"\n                "Skyrim Special Edition MS")', '")',
+     "tests/test_review_v4_sonnet_tools.py::test_baseline_reads_the_folders_of_the_runtime_in_the_game_folder",
+     "baseline-game-pass"),
+]]
+
+
 # Plan 6 Task 9 round 2: SHADOW on every call; guards off writes where the engine reads and only when honourable.
 _CL = "tools/skyguard/cli.py"
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
@@ -10266,7 +10284,7 @@ _SU = [
     ('tools/agent-harness.py', '            os.environ.pop(name, None)', '            pass',
      'tests/test_update_check.py::test_the_harness_never_passes_an_inherited_pwd_to_what_it_starts',
      'su-harness-drops-inherited-pwd'),
-    ('tools/skyguard/update_check.py', '    if documents and Path(documents).name in ("Skyrim VR", "Skyrim Special Edition", "Skyrim Special Edition GOG",', '    if False and ("Skyrim VR", "Skyrim Special Edition", "Skyrim Special Edition GOG",',
+    ('tools/skyguard/update_check.py', '    if documents and Path(documents).name in paths.GAME_FOLDERS', '    if False and Path(documents).name in paths.GAME_FOLDERS',
      'tests/test_update_check.py::test_the_settings_folder_name_is_the_one_setup_chose', 'su-folder-as-setup-chose'),
     ('tools/skyguard/hidden.py', 'FLAGS = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW if os.name == "nt" else 0',
      'FLAGS = 0x00000008 | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW if os.name == "nt" else 0',
@@ -14988,10 +15006,10 @@ MUTATIONS += [
     pytest.param("setup.sh", '        SKYRIM_FOLDER="Skyrim Special Edition GOG"\n    elif', '        :\n    elif',
                  "tests/test_setup_paths.py::test_se_store_builds_get_their_own_folder",
                  id="parity-setup-gog-folder"),
-    pytest.param("setup.sh", '        SKYRIM_FOLDER="Skyrim Special Edition EPIC"\n    else', '        :\n    else',
+    pytest.param("setup.sh", '        SKYRIM_FOLDER="Skyrim Special Edition EPIC"\n    elif', '        :\n    elif',
                  "tests/test_setup_paths.py::test_se_store_builds_get_their_own_folder",
                  id="parity-setup-epic-folder"),
-    pytest.param("tools/skyguard/update_check.py", '"Skyrim Special Edition GOG",', '"",',
+    pytest.param("tools/skyguard/update_check.py", 'name in paths.GAME_FOLDERS and', 'name in paths.GAME_FOLDERS[:2] and',
                  "tests/test_update_check.py::test_render_config_keeps_a_store_folder",
                  id="parity-update-store-folder"),
     pytest.param("setup.sh", '    if [ -f "$GAME_DIR/steam_api64.dll" ]; then\n        :', '    if false; then\n        :',
@@ -15054,7 +15072,7 @@ _R450_PARITY = [
      'tests/test_paths_precedence.py::test_node_agrees_with_python[se-runtime-prefers-se-over-vr]', 'js-se-first'),
     ('tools/xelib/active-plugins.js', "    try { value = configuredValue('SKYRIM_GAME_ROOT'); }", "    try { value = ''; }",
      'tests/test_paths_precedence.py::test_node_agrees_with_python[se-runtime-from-the-paths-file-finds-gog-before-vr]', 'js-file-root'),
-    ('scripts/generate-baseline.sh', '    GAME_NAMES=("Skyrim Special Edition" "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC")', '    GAME_NAMES=("Skyrim VR")',
+    ('scripts/generate-baseline.sh', '    GAME_NAMES=("Skyrim Special Edition" "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC"\n                "Skyrim Special Edition MS")', '    GAME_NAMES=("Skyrim VR")',
      'tests/test_review_v4_sonnet_tools.py::test_baseline_reads_the_folders_of_the_runtime_in_the_game_folder', 'baseline-se-names'),
     ('scripts/generate-baseline.sh', 'LOADORDER_DIR="${LOADORDER_DIR:-$(pick_game_dir "$LOCAL_DIR" LOADORDER_DIR)}"', 'LOADORDER_DIR="$(pick_game_dir "$LOCAL_DIR" LOADORDER_DIR)"',
      'tests/test_review_v4_sonnet_tools.py::test_baseline_loadorder_dir_overrides_the_lookup', 'baseline-override'),

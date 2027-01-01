@@ -19,12 +19,13 @@ const fs = require('fs');
 const path = require('path');
 
 // Candidate per-game folders under %LOCALAPPDATA%. gameFolders() orders them by the runtime the game folder
-// holds (SkyrimSE.exe: SE/AE first, Steam then GOG then Epic; SkyrimVR.exe: VR first); this order, VR first,
+// holds (SkyrimSE.exe: SE/AE first, Steam then GOG, Epic, Game Pass; SkyrimVR.exe: VR first); this order, VR first,
 // is only the fallback when that runtime is unknown. LE falls through last.
 // Mirrors tools/skyguard/paths.py GAME_FOLDERS / game_folders(); tests/fixtures/paths_precedence.json holds the
 // two together.
 const GAME_FOLDERS = ['Skyrim VR', 'Skyrim Special Edition', 'Skyrim Special Edition GOG',
-    'Skyrim Special Edition EPIC', 'Skyrim'];
+    'Skyrim Special Edition EPIC',
+    'Skyrim Special Edition MS', 'Skyrim'];
 const SE_FOLDERS = GAME_FOLDERS.filter(g => g.startsWith('Skyrim Special Edition'));
 const TOOLKIT_ROOT = path.resolve(__dirname, '../..');
 

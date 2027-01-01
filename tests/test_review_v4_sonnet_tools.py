@@ -78,6 +78,7 @@ def _hashed(out, kind):
     (["SkyrimSE.exe"], ["Skyrim VR", "Skyrim Special Edition"], "Skyrim Special Edition"),
     (["SkyrimSE.exe"], ["Skyrim VR", "Skyrim Special Edition GOG"], "Skyrim Special Edition GOG"),
     (["SkyrimSE.exe"], ["Skyrim Special Edition EPIC"], "Skyrim Special Edition EPIC"),
+    (["SkyrimSE.exe"], ["Skyrim Special Edition MS"], "Skyrim Special Edition MS"),
     (["SkyrimVR.exe"], ["Skyrim Special Edition", "Skyrim VR"], "Skyrim VR"),
 ])
 def test_baseline_reads_the_folders_of_the_runtime_in_the_game_folder(tmp_path, exes, folders, want):

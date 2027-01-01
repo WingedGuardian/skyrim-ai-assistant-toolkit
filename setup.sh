@@ -624,9 +624,9 @@ elif [ -d "$DOCUMENTS_DIR/My Games/Skyrim Special Edition" ] && [ ! -d "$DOCUMEN
 else
     SKYRIM_FOLDER="Skyrim VR"
 fi
-# The GOG and Epic builds of SE/AE write their settings, saves and load order under their own names (SKSE64's
+# The GOG, Epic and Game Pass builds of SE/AE write their settings, saves and load order under their own names (SKSE64's
 # SAVE_FOLDER_NAME, skse64_common/skse_version.h). Their install folders carry store files (GOG: goggame-*.info and
-# Galaxy64.dll; Epic: EOSSDK-Win64-Shipping.dll); without one, a store-named folder that exists while the Steam one
+# Galaxy64.dll; Epic: EOSSDK-Win64-Shipping.dll; Game Pass: appxmanifest.xml); without one, a store-named folder that exists while the Steam one
 # does not decides (parity audit 2026-12-09: the load-order tools read the Steam folder that does not exist).
 if [ "$SKYRIM_FOLDER" = "Skyrim Special Edition" ]; then
     if [ -f "$GAME_DIR/steam_api64.dll" ]; then
@@ -635,8 +635,10 @@ if [ "$SKYRIM_FOLDER" = "Skyrim Special Edition" ]; then
         SKYRIM_FOLDER="Skyrim Special Edition GOG"
     elif [ -f "$GAME_DIR/EOSSDK-Win64-Shipping.dll" ]; then
         SKYRIM_FOLDER="Skyrim Special Edition EPIC"
+    elif [ -f "$GAME_DIR/appxmanifest.xml" ]; then
+        SKYRIM_FOLDER="Skyrim Special Edition MS"
     else
-        for store_folder in "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC"; do
+        for store_folder in "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC" "Skyrim Special Edition MS"; do
             if [ -d "$LOCALAPPDATA_DIR/$store_folder" ] && [ ! -d "$LOCALAPPDATA_DIR/Skyrim Special Edition" ]; then
                 SKYRIM_FOLDER="$store_folder"
                 break
@@ -645,6 +647,12 @@ if [ "$SKYRIM_FOLDER" = "Skyrim Special Edition" ]; then
     fi
 fi
 CONFIG_DIR="$DOCUMENTS_DIR/My Games/$SKYRIM_FOLDER"
+# The load-order folder of a Game Pass install is known (LOOT's libloadorder); its settings folder is only assumed to
+# have the same name, so an existing Steam-named one wins over a missing one.
+if [ "$SKYRIM_FOLDER" = "Skyrim Special Edition MS" ] && [ ! -d "$CONFIG_DIR" ] \
+   && [ -d "$DOCUMENTS_DIR/My Games/Skyrim Special Edition" ]; then
+    CONFIG_DIR="$DOCUMENTS_DIR/My Games/Skyrim Special Edition"
+fi
 DOCUMENTS_GAME_DIR="$CONFIG_DIR"       # stays here when MO2 profile INIs move CONFIG_DIR: the saves do not move
 LOADORDER_DIR="$LOCALAPPDATA_DIR/$SKYRIM_FOLDER"
 

@@ -716,10 +716,11 @@ def _loadorder_dir(game):
     ("goggame-1711230643.info", "Skyrim Special Edition GOG"),
     ("Galaxy64.dll", "Skyrim Special Edition GOG"),
     ("EOSSDK-Win64-Shipping.dll", "Skyrim Special Edition EPIC"),
+    ("appxmanifest.xml", "Skyrim Special Edition MS"),
     (None, "Skyrim Special Edition"),
 ])
 def test_se_store_builds_get_their_own_folder(tmp_path, marker, folder):
-    """The GOG and Epic builds of SE/AE write under 'Skyrim Special Edition GOG' / '... EPIC' (SKSE64
+    """The GOG, Epic and Game Pass builds of SE/AE write under 'Skyrim Special Edition GOG' / '... EPIC' / '... MS' (SKSE64
     SAVE_FOLDER_NAME); setup wrote the Steam name, so plugins.txt was looked for where it does not exist."""
     from conftest import make_game
     game = make_game(tmp_path, exe="SkyrimSE.exe")
@@ -752,3 +753,37 @@ def test_an_existing_store_folder_decides_when_no_store_file_is_present(tmp_path
     r = run_setup(game, env_overrides={"LOCALAPPDATA": str(local)})
     assert r.returncode == 0, r.stdout + r.stderr
     assert _loadorder_dir(game).endswith("/Skyrim Special Edition EPIC"), _loadorder_dir(game)
+
+
+def _recorded(game, key):
+    """What setup wrote for KEY, read by the guard's own reader."""
+    return _read_paths_config(game)[1].first(key).replace("\\", "/")
+
+
+def _windows_folders(tmp_path, *my_games, local=()):
+    """Environment for a setup run with its own Documents and %LOCALAPPDATA%: My Games holds the folders MY_GAMES."""
+    from test_setup_agent import path_with, stub_bin
+    documents = tmp_path / "Documents"
+    for base, names in ((documents / "My Games", my_games), (tmp_path / "Local", local)):
+        base.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (base / name).mkdir(exist_ok=True)
+    stub = stub_bin(tmp_path, powershell="printf '%s\\r\\n' '{}'".format(documents.as_posix()))
+    return {"LOCALAPPDATA": str(tmp_path / "Local"), "PATH": path_with(stub)}
+
+
+@pytest.mark.parametrize("my_games,settings", [
+    ((), "Skyrim Special Edition MS"),
+    (("Skyrim Special Edition",), "Skyrim Special Edition"),
+    (("Skyrim Special Edition", "Skyrim Special Edition MS"), "Skyrim Special Edition MS"),
+], ids=["never-started", "only-the-steam-name", "both"])
+def test_game_pass_gets_its_own_folder(tmp_path, my_games, settings):
+    """Game Pass keeps the load order under 'Skyrim Special Edition MS'. Its settings folder follows whichever exists."""
+    from conftest import make_game
+    game = make_game(tmp_path, exe="SkyrimSE.exe")
+    (game / "appxmanifest.xml").write_bytes(b"")
+    r = run_setup(game, env_overrides=_windows_folders(tmp_path, *my_games))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _recorded(game, "SKYRIM_LOADORDER_DIR").endswith("/Skyrim Special Edition MS")
+    for key in ("SKYRIM_DOCUMENTS_DIR", "SKYRIM_CONFIG_DIR"):
+        assert _recorded(game, key).endswith("/Documents/My Games/" + settings), key

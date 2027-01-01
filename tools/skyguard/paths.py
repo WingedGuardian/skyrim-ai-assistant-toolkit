@@ -512,11 +512,11 @@ def roots(root_posix: str, root_win: str, env: EnvLike) -> Roots:
 # The per-game folder names under Documents/My Games and %LOCALAPPDATA%. THE one list: the triage tools'
 # tools/skyrim_paths.py imports it, and tools/xelib/active-plugins.js mirrors it (tests/fixtures/
 # paths_precedence.json holds the two to the same answers). The GOG and Epic builds of SE/AE write under their own
-# names (SKSE64's SAVE_FOLDER_NAME, skse64_common/skse_version.h in ianpatt/skse64), after the Steam one. Where one
-# folder must win, game_folders() orders the list by the runtime the game folder holds; this order (VR first) is
-# only the fallback when that runtime is unknown.
+# names (SKSE64's SAVE_FOLDER_NAME, skse64_common/skse_version.h in ianpatt/skse64), after the Steam one; "MS" is
+# Game Pass (LOOT's libloadorder names it). Where one folder must win, game_folders() orders the list by the runtime
+# the game folder holds; this order (VR first) is only the fallback when that runtime is unknown.
 GAME_FOLDERS = ("Skyrim VR", "Skyrim Special Edition", "Skyrim Special Edition GOG", "Skyrim Special Edition EPIC",
-                "Skyrim")
+                "Skyrim Special Edition MS", "Skyrim")
 _SE_FOLDERS = tuple(g for g in GAME_FOLDERS if g.startswith("Skyrim Special Edition"))
 TOOLKIT_ROOT = Path(__file__).resolve().parents[2]        # tools/skyguard/paths.py -> the toolkit folder
 
