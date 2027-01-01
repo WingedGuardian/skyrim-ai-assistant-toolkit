@@ -830,7 +830,7 @@ def builds_due(cfg) -> bool:
     if 0 <= age < 50 * 60:
         return False
     for root in build_settings(cfg)["roots"]:
-        if os.path.isdir(root) and (_number(since.get(root)) is None or now - since[root] < cfg["daily_every_hours"] * 3600):
+        if housekeep_builds.is_there(root) and (_number(since.get(root)) is None or now - since[root] < cfg["daily_every_hours"] * 3600):
             return False
     return not running_games(COMPILERS)
 
@@ -936,7 +936,7 @@ def clean_builds(cfg, dry=False) -> str:
     ask = "" if allowed or settings["mode"] != "delete" else " To let this version clean old builds, put {} into approved_builds_sha256 in " \
         ".claude/housekeep.json; the rest of housekeep keeps waiting for approved_sha256.".format(code_sha256())
     # A folder named since then, or new code, is listed first. One that is not there now holds no build and nothing up.
-    there = [root for root in settings["roots"] if os.path.isdir(root)]
+    there = [root for root in settings["roots"] if housekeep_builds.is_there(root)]
     act, unseen = allowed and not dry and set(there) <= set(shown), [root for root in there if root not in listed]
     f(cfg, "BUILDS").parent.mkdir(parents=True, exist_ok=True)
     lines = ["# Old builds", "", "Files that CMake and vcpkg make again: all of them from older builds, and from the newest {} of a project only what "

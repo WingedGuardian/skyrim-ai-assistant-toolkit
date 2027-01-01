@@ -355,7 +355,7 @@ def test_a_game_noticed_while_looking_at_the_next_build_does_not_hide_what_was_d
 def test_a_game_noticed_only_while_looking_at_the_only_build_is_no_cleanup_done(install, monkeypatch):
     cfg, old = install
     real, started = hd.housekeep_builds._installed, []
-    monkeypatch.setattr(hd.housekeep_builds, "_installed", lambda folders: started.append(1) or real(folders))
+    monkeypatch.setattr(hd.housekeep_builds, "_installed", lambda folders, closed=None: started.append(1) or real(folders, closed))
     monkeypatch.setattr(hd, "game_check", lambda cfg: lambda: (_ for _ in ()).throw(hd.DailyDeferred("game: SkyrimVR.exe")) if len(started) > 2 else None)
     with pytest.raises(hd.DailyDeferred, match="SkyrimVR.exe"):
         hd.clean_builds(cfg)
@@ -695,4 +695,59 @@ def test_another_drive_in_the_place_of_the_listed_one_is_listed_anew(install, mo
     record.write_text(json.dumps(told))
     assert not hd.builds_due(cfg)
     assert "next run" in hd.clean_builds(cfg) and old.exists()
+    assert "deleted" in hd.clean_builds(cfg) and not old.exists()
+
+
+@pytest.fixture
+def second_root(install, monkeypatch):
+    """A second project folder whose build uses the old build's object; SHUT[0]: from now on Windows lets nobody look there."""
+    cfg, old = install
+    root, shut, real = cfg["root"] / "more projects", [False], os.stat
+    cache = root / "user/build/CMakeCache.txt"
+    cache.parent.mkdir(parents=True)
+    cache.write_text("CMAKE_HOME_DIRECTORY:INTERNAL={}\nOTHER:PATH={}\n".format((root / "user").as_posix(), old.as_posix()))
+    cfg["builds"] = dict(cfg["builds"], roots=["projects", "more projects"])
+    record = hd.f(cfg, "BUILDS").with_suffix(".json")
+    record.write_text(json.dumps({"listed": [str(cfg["root"] / "projects"), str(root)], "by": hd.code_sha256(),
+                                  "is": dict(here(cfg["root"] / "projects"), **here(root))}))
+
+    def stat(path, *args, **kwargs):
+        if shut[0] and not isinstance(path, int) and os.path.normcase(str(path)).startswith(os.path.normcase(str(root))):
+            raise PermissionError(13, "closed", str(path))
+        return real(path, *args, **kwargs)
+    monkeypatch.setattr(os, "stat", stat)
+    return cfg, old, root, shut
+
+
+def test_a_project_folder_that_can_be_read_shows_who_uses_a_build(second_root):
+    cfg, old, _, _ = second_root
+    hd.clean_builds(cfg)
+    assert old.exists()
+
+
+def test_a_project_folder_that_cannot_be_read_at_the_start_stops_the_cleaning(second_root):
+    cfg, old, root, shut = second_root
+    shut[0] = True
+    note = hd.clean_builds(cfg)
+    assert old.exists() and str(root) in note
+
+
+def test_a_project_folder_that_cannot_be_read_by_the_time_of_the_fresh_search_stops_it_too(second_root, monkeypatch):
+    cfg, old, root, shut = second_root
+    cache, real = root / "user/build/CMakeCache.txt", hd.housekeep_builds.apply
+    uses = cache.read_text()
+    cache.write_text("")                                    # nobody uses it when the list is made
+
+    def apply(*args, **kwargs):
+        cache.write_text(uses)
+        shut[0] = True
+        return real(*args, **kwargs)
+    monkeypatch.setattr(hd.housekeep_builds, "apply", apply)
+    hd.clean_builds(cfg)
+    assert old.exists()
+
+
+def test_a_project_folder_that_is_gone_holds_nothing_up(install):
+    cfg, old = install
+    cfg["builds"] = dict(cfg["builds"], roots=["projects", "never there"])
     assert "deleted" in hd.clean_builds(cfg) and not old.exists()

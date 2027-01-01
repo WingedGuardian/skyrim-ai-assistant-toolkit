@@ -298,8 +298,8 @@ build look used. The hourly start looks at the known builds every time, once cle
 ones. The `keep_newest` (2) builds of a project stay ready to compile, and a build with `.housekeep-keep` in it or above it
 always stays. Programs, DLLs, symbols, libraries the build made itself, logs and sources are never part of this.
 
-A folder below `roots` that cannot be read could hold a build that uses another one's files, so nothing goes then, and the
-message names the folder. If no build is in it, put it into `no_builds_in`.
+A folder in `roots` or `installed` that cannot be read could hold something that uses a build, so nothing goes then, and the
+message names the folder. If nothing in it does, put it into `no_builds_in`.
 
 This is an exception to "permanent deletion needs a producer's declaration" above, and it covers two kinds of files only:
 

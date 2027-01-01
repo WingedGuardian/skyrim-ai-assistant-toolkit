@@ -122,6 +122,16 @@ def _vcpkg_filled(folder) -> bool:
     return os.path.isfile(os.path.join(folder, "vcpkg", "status"))
 
 
+def is_there(folder) -> bool:
+    """FOLDER exists, or nobody can tell: only a folder that is certainly gone counts as gone."""
+    try:
+        return stat.S_ISDIR(os.stat(folder).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+
+
 def find(roots, check=lambda: None, closed=None) -> list:
     """[(build folder, root)]: every folder below ROOTS that holds a CMakeCache.txt, each once. Not searched inside one, nor
     where vcpkg installs: it builds small CMake projects of its own there, which name the build they serve. CHECK() is
@@ -144,7 +154,7 @@ def find(roots, check=lambda: None, closed=None) -> list:
             found[_key(folder)] = (Path(folder), Path(root))
             return []
         return [(d, root) for d in dirs if os.path.basename(d).lower() not in SKIPPED_DIRS and not _vcpkg_filled(d)]
-    real = {_key(os.path.realpath(root)): os.path.realpath(root) for root in roots if os.path.isdir(root)}
+    real = {_key(os.path.realpath(root)): os.path.realpath(root) for root in roots if is_there(root)}
     level = [(root, root) for key, root in real.items() if not any(_inside(root, other) for other in real.values())]
     with ThreadPoolExecutor(8) as pool:                     # waiting for the disk, not computing
         while level:
@@ -283,11 +293,18 @@ def _sha(path) -> str:
     return digest.hexdigest()
 
 
-def _installed(folders) -> dict:
-    """{(name, size): [path]} of the files directly in the folders where built things are installed."""
+def _installed(folders, closed=None) -> dict:
+    """{(name, size): [path]} of the files directly in the folders where built things are installed. CLOSED gets those nobody can read."""
     found = {}
     for folder in folders:
-        for name, info in _entries(folder)[1] if os.path.isdir(folder) else ():
+        try:
+            files = _entries(folder)[1] if is_there(folder) else ()
+        except OSError:
+            if closed is None:
+                raise
+            closed.append(str(folder))
+            files = ()
+        for name, info in files:
             found.setdefault((name.lower(), info.st_size), []).append(os.path.join(folder, name))
     return found
 
@@ -333,6 +350,7 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
     PLACES: the builds, when they are known (among()); otherwise it searches for them, as apply() always does."""
     cfg, now, closed = dict(DEFAULTS, **cfg), time.time() if now is None else now, []
     places = find(cfg["roots"], check, closed) if places is None else places
+    live = _installed(cfg["installed"], closed)
     unknown = _could_hold_builds(closed, cfg)
 
     def study(item):
@@ -357,7 +375,7 @@ def plan(cfg, protected=lambda path: "", now=None, check=lambda: None, places=No
         except OSError as error:                            # whom it uses is not known: then nobody loses anything
             return {"clean": [], "libraries": [], "kept": [{"path": str(b["path"]), "bytes": sum(f[1] for f in b["files"]),
                                            "why": "{} could not be read ({})".format(build["path"], error)} for b in builds]}
-    live, rank, out = _installed(cfg["installed"]), {}, {"clean": [], "libraries": [], "kept": []}
+    rank, out = {}, {"clean": [], "libraries": [], "kept": []}
     for build in sorted(builds, key=lambda b: -b["newest"]):
         whole = 0
         if "unread" in build:
@@ -396,7 +414,7 @@ def _could_hold_builds(closed, cfg) -> str:
     """Why nothing may go: a folder of CLOSED cannot be read, and a build in it could use any of them. The user can say that none is there."""
     known = [os.path.realpath(path) for path in cfg["no_builds_in"]]
     folder = next((path for path in sorted(closed) if not any(_key(path) == _key(top) or _inside(path, top) for top in known)), None)
-    return "{} cannot be read, and a build in it could use this one. If there is none, name it in builds.no_builds_in in " \
+    return "{} cannot be read, and something in it could use this build. If nothing does, name it in builds.no_builds_in in " \
         ".claude/housekeep.json".format(folder) if folder else ""
 
 
@@ -426,10 +444,11 @@ def apply(doc, cfg, protected=lambda path: "", now=None, stop=lambda: "", record
         done["left"] = [(row["path"], "deleting is not switched on") for row in doc["clean"]]
         return done
     settings, again = dict(DEFAULTS, **cfg), plan(cfg, protected, now, check, places)
-    live = _installed(settings["installed"])
+    closed = []
+    live = _installed(settings["installed"], closed)
     old = {row["path"]: row for row in again["clean"]}
     kept = {row["path"]: row["why"] for row in again["kept"]}
-    ended = ""                                              # the first reason to stop holds for the rest of the run
+    ended = _could_hold_builds(closed, settings)            # the first reason to stop holds for the rest of the run
     for row in doc["clean"]:
         ended = ended or stop()
         why = ended or kept.get(row["path"], "" if row["path"] in old else "no longer an old build")

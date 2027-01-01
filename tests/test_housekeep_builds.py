@@ -737,6 +737,12 @@ class Deleting(Base):
             self.assertIn("no_builds_in", done["left"][0][1])
             self.assertTrue(self.apply(no_builds_in=[str(self.top)])["files"], "named itself or by a folder above it")
 
+    def test_where_nobody_can_see_what_is_installed_nothing_goes(self):
+        with self.closed(self.live):
+            done = self.apply()
+        self.assertEqual(done["files"], 0)
+        self.assertIn(str(self.live), done["left"][0][1])
+
     def test_a_folder_that_vanished_holds_nothing_up(self):
         real, gone = hb._entries, self.top / "gone"
         gone.mkdir()
