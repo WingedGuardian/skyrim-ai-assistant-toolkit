@@ -174,6 +174,17 @@ def _disk_note(project) -> str:
     return note + "\n" if note else ""
 
 
+def _game_note() -> str:
+    """Which Skyrim this toolkit is for (edition, exact version, store, mod manager), so no advice assumes another one.
+    Empty when that cannot be told. Never raises."""
+    try:
+        import skyrim_paths
+        line = skyrim_paths.in_words(skyrim_paths.describe())
+    except Exception:  # noqa: BLE001 -- information only
+        return ""
+    return "GAME: {}\n".format(line) if line else ""
+
+
 def _update_note(project) -> str:
     """"A newer toolkit release is out" (skyguard/update_check.py), once per version. Never raises."""
     try:
@@ -330,7 +341,7 @@ def _codex(a, raw: str) -> int:
         out, status, code = session.run_status(a.project, req.source, a.bash, audit, root=a.root_win or a.root)
         out = _update_note(a.project) + _vault_note(a.project) + out
         _session_snapshot(a.project, req.source, audit)
-        out = session.with_charter(_disk_note(a.project) + out, a.project, req.session_id)
+        out = session.with_charter(_game_note() + _disk_note(a.project) + out, a.project, req.session_id)
         _telemetry(a, Verdict("allow", "", "", status, code))
         _emit("SKYGUARD-OK\n" + codex.session_body(out))
         return 0
@@ -501,7 +512,7 @@ def main(argv=None) -> int:
                                               root=a.root_win or a.root)
         out = _update_note(a.project) + _vault_note(a.project) + out
         _session_snapshot(a.project, "" if p["empty"] else p["source"], audit)
-        out = session.with_charter(_disk_note(a.project) + out, a.project, p["session_id"])
+        out = session.with_charter(_game_note() + _disk_note(a.project) + out, a.project, p["session_id"])
         _telemetry(a, Verdict(status=status, code=code))
         session.export_env(p["session_id"], "claude")   # later Bash calls get SKYGUARD_SESSION_ID (Task 10)
         _emit(out)

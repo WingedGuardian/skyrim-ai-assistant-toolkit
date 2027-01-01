@@ -10,10 +10,16 @@ one left behind by an uninstall -- and they are structurally identical. Reading
 the wrong one does not fail. It produces a complete, plausible triage of a log
 nobody asked about, and a clean bill of health is exactly what it looks like.
 Warn when there is still a choice after checking the runtime, and say how to override it.
+
+Run as a program it says which Skyrim this is: edition, exact version, store and mod manager.
+
+    python tools/skyrim_paths.py [--json]        exit 0, or 2 when the game folder does not show the edition
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import re
 import sys
@@ -222,6 +228,51 @@ def game_root(environ=None, toolkit: Path | None = None):
     return root, "the toolkit folder"
 
 
+def store_of(root) -> str:
+    """The store this game folder came from, by the files that setup.sh looks for, in the same order; "" when unknown."""
+    root = Path(root)
+    if (root / "steam_api64.dll").is_file():        # first: a mod can bring a stray file of another store
+        return "Steam"
+    if (root / "Galaxy64.dll").is_file() or any(root.glob("goggame-*.info")):
+        return "GOG"
+    if (root / "EOSSDK-Win64-Shipping.dll").is_file():
+        return "Epic"
+    return "Microsoft Store" if (root / "appxmanifest.xml").is_file() else ""
+
+
+def describe(environ=None) -> dict:
+    """Edition, exact version, store and mod manager of this install. Read from the files each time, never recorded:
+    the store can update the game at any time. What cannot be told is "", and with a broken paths file that is all of it."""
+    from skyguard import paths as sg_paths
+    env = os.environ if environ is None else environ
+    found = dict.fromkeys(("edition", "version", "store", "manager"), "")
+    try:
+        root, _ = game_root(env)
+        mo2 = sg_paths.read_install(str(TOOLKIT_ROOT), env).first("SKYRIM_MO2_MODS")
+    except (OSError, ValueError):
+        return found
+    runtime = runtime_of(str(root))
+    if runtime:
+        version = exe_version(root / ("SkyrimVR.exe" if runtime == "vr" else "SkyrimSE.exe"))
+        found["version"] = ".".join(map(str, version)) if version else ""
+        # SE and AE share one program name: only the version tells them apart.
+        found["edition"] = ("VR" if runtime == "vr" else "SE or AE" if not version
+                            else "AE" if version >= (1, 6) else "SE")
+    found["store"] = store_of(root)
+    found["manager"] = ("Mod Organizer 2" if mo2
+                        else "Vortex" if (root / "Data" / "vortex.deployment.json").is_file() else "none detected")
+    return found
+
+
+def in_words(found: dict) -> str:
+    """describe() as one line, or "" when the edition is unknown."""
+    if not found["edition"]:
+        return ""
+    manager = "no mod manager detected" if found["manager"] == "none detected" else found["manager"]
+    return " ".join(filter(None, ("Skyrim", found["edition"], found["version"],
+                                  found["store"] and "({})".format(found["store"])))) + ", " + manager
+
+
 # Console builds, in preference order: 7z (Windows 7-Zip, p7zip's full build), 7zz (7-Zip's own Linux/macOS
 # build), 7za (the standalone console build).
 SEVENZIP_NAMES = ("7z", "7zz", "7za")
@@ -254,3 +305,22 @@ def find_7zip(environ=None):
             return str(exe), "Program Files"
     return None, ("7-Zip not found: install 7-Zip 26.00 (docs/installing-tools.md, Pinned downloads), "
                   "put 7z / 7zz / 7za on PATH, or set SEVENZIP to its full path")
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Which Skyrim this is: edition, exact version, store and mod manager.")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    found = describe()
+    if args.json:
+        print(json.dumps(found))
+    elif found["edition"]:
+        print(in_words(found))
+    if not found["edition"]:
+        print("the edition could not be read from the game folder", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

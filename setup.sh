@@ -1769,6 +1769,10 @@ echo "  House Carl   -- record queries and validated plugin authoring for both a
 echo "                  no game needed). Separate setup: docs/housecarl.md (pinned backend, private environment,"
 echo "                  explicit order authority)."
 echo ""
+if [ -n "$PY_FOUND" ] && GAME_LINE="$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' SKYRIM_GAME_ROOT="$GAME_ROOT_WIN" \
+        $PY_FOUND -B "$PY_ROOT/tools/skyrim_paths.py" 2>/dev/null)"; then
+    echo "Your game: $GAME_LINE"
+fi
 if [ -n "$SETUP_WARNINGS" ]; then
     printf '%s\n' "$SETUP_WARNINGS"
 fi

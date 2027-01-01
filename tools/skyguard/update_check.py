@@ -123,7 +123,9 @@ GUARD_GLOBS = (".claude/hooks/*", ".claude/settings*.json", ".codex/*", ".openco
                "agent/guards/*", "tools/agent-harness.py", "tools/skyguard/*", "tools/modding_harness/*",
                "tools/modding-harness.lock.json", "tools/resaver_cli_cache.py", "tools/shared_claims.py", "tools/kb-guard.sh",
                "tools/session-charter.sh", "tools/mailbox-wake.sh", "tools/agent-mailbox.py", "GUARD-FILES.sha256",
-               # run automatically from the hooks (the save vault, housekeeping's session sweep): user, 2026-11-29
+               # run automatically from the hooks (the session start's GAME line, the save vault, housekeeping's session
+               # sweep): user, 2026-11-29
+               "tools/skyrim_paths.py",
                "tools/save_vault.py", "tools/housekeep*.py")
 CANARY = "tools/skyguard/update_canary.py"
 #: The files that define the setup and the canary below: a release that changes one runs the new canary AND the

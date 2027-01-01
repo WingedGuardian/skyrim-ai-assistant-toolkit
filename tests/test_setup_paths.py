@@ -801,6 +801,7 @@ def test_game_pass_gets_its_own_folder(tmp_path, my_games, settings):
     r = run_setup(game, env_overrides=_windows_folders(tmp_path, *my_games))
     assert r.returncode == 0, r.stdout + r.stderr
     assert _recorded(game, "SKYRIM_LOADORDER_DIR").endswith("/Skyrim Special Edition MS")
+    assert "Skyrim SE or AE (Microsoft Store), no mod manager detected" in r.stdout
     for key in ("SKYRIM_DOCUMENTS_DIR", "SKYRIM_CONFIG_DIR"):
         assert _recorded(game, key).endswith("/Documents/My Games/" + settings), key
 

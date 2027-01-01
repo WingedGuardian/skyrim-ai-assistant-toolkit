@@ -10,6 +10,7 @@ health for a log nobody was asking about.
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -254,3 +255,85 @@ def test_nothing_found_says_what_to_do(tmp_path):
                                         "ProgramFiles": str(tmp_path / "none")})
     assert path is None
     assert "SEVENZIP" in why and "installing-tools.md" in why and "26.00" in why
+
+
+# --------------------------------------------------------------------------
+# describe(): edition, exact version, store and mod manager, read from the game folder each time
+# --------------------------------------------------------------------------
+
+def program(version=""):
+    """An executable that reports VERSION the way the game's own does, or nothing readable."""
+    if not version:
+        return b"MZ"
+    return b"MZ" + "ProductVersion".encode("utf-16-le") + b"\0\0" * 2 + version.encode("utf-16-le") + b"\0" * 8
+
+
+@pytest.fixture
+def described(tmp_path, monkeypatch):
+    """Describe a game folder holding FILES ({name: bytes}), with PATHS_FILE as the toolkit's recorded paths."""
+    def run(files, paths_file=""):
+        root = tmp_path / "game"
+        for name, data in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(data)
+        monkeypatch.setattr(skyrim_paths, "TOOLKIT_ROOT", toolkit_with_env(tmp_path, paths_file))
+        return skyrim_paths.describe({"SKYRIM_GAME_ROOT": str(root)})
+    return run
+
+
+@pytest.mark.parametrize("files,edition,version", [
+    ({"SkyrimSE.exe": program("1.5.97.0")}, "SE", "1.5.97"),
+    ({"SkyrimSE.exe": program("1.6.318.0")}, "AE", "1.6.318"),
+    ({"SkyrimSE.exe": program("1.7.104.0")}, "AE", "1.7.104"),
+    ({"SkyrimVR.exe": program("1.4.15.0")}, "VR", "1.4.15"),
+    ({"SkyrimSE.exe": program()}, "SE or AE", ""),
+    ({"SkyrimVR.exe": program()}, "VR", ""),
+    ({"SkyrimSE.exe": program("1.6.1170.0"), "SkyrimVR.exe": program("1.4.15.0")}, "", ""),
+    ({"TESV.exe": program("1.9.32.0")}, "", ""),
+])
+def test_describe_reads_the_edition_and_version_from_the_program(described, files, edition, version):
+    found = described(files)
+    assert (found["edition"], found["version"]) == (edition, version)
+
+
+@pytest.mark.parametrize("files,store", [
+    (["steam_api64.dll"], "Steam"),
+    (["steam_api64.dll", "Galaxy64.dll"], "Steam"),
+    (["goggame-1711230643.info"], "GOG"),
+    (["Galaxy64.dll"], "GOG"),
+    (["EOSSDK-Win64-Shipping.dll"], "Epic"),
+    (["appxmanifest.xml"], "Microsoft Store"),
+    ([], ""),
+])
+def test_describe_names_the_store(described, files, store):
+    assert described({"SkyrimSE.exe": program(), **{name: b"" for name in files}})["store"] == store
+
+
+@pytest.mark.parametrize("files,paths_file,manager", [
+    ({}, "SKYRIM_MO2_MODS='C:/MO2/mods'\n", "Mod Organizer 2"),
+    ({"Data/vortex.deployment.json": b"{}"}, "", "Vortex"),
+    ({"Data/vortex.deployment.json": b"{}"}, "SKYRIM_MO2_MODS='C:/MO2/mods'\n", "Mod Organizer 2"),
+    ({}, "SKYRIM_MO2_MODS=''\n", "none detected"),
+])
+def test_describe_names_the_mod_manager(described, files, paths_file, manager):
+    assert described({"SkyrimSE.exe": program(), **files}, paths_file)["manager"] == manager
+
+
+def test_the_command_prints_one_line_or_says_the_edition_is_unknown(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(skyrim_paths, "TOOLKIT_ROOT", toolkit_with_env(tmp_path, "SKYRIM_MO2_MODS='C:/MO2/mods'\n"))
+    root = game_with(tmp_path, monkeypatch, "steam_api64.dll")
+    assert skyrim_paths.main([]) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and err.strip() == "the edition could not be read from the game folder"
+    (root / "SkyrimSE.exe").write_bytes(program("1.6.1170.0"))
+    assert skyrim_paths.main([]) == 0
+    assert capsys.readouterr().out == "Skyrim AE 1.6.1170 (Steam), Mod Organizer 2\n"
+    assert skyrim_paths.main(["--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"edition": "AE", "version": "1.6.1170", "store": "Steam",
+                                                   "manager": "Mod Organizer 2"}
+
+
+def test_a_paths_file_that_cannot_be_read_describes_nothing(described):
+    assert described({"SkyrimSE.exe": program("1.5.97.0")}, "SKYRIM_MO2_MODS='C:/MO2/mods'\n")["edition"] == "SE"
+    (skyrim_paths.TOOLKIT_ROOT / "skyrim-paths.env").write_bytes(b"# \xff\n")
+    assert set(skyrim_paths.describe({}).values()) == {""}
