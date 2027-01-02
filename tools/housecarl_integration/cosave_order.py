@@ -104,16 +104,19 @@ def save_folders(root, environ, config_dir=None, mo2_profile=None):
 
 
 def _newest_first(folders):
-    found = {}
+    """(every co-save in the folders, newest first; the first folder that could not be read completely, or "")"""
+    found, unread = {}, ""
     for folder in folders:
         try:
             with os.scandir(folder) as entries:
                 for entry in entries:
                     if entry.name.casefold().endswith(".skse") and entry.is_file():
                         found[os.path.normcase(os.path.abspath(entry.path))] = (entry.stat().st_mtime_ns, entry.path)
-        except OSError:
-            continue                            # a folder that is missing or unreadable holds no evidence
-    return sorted(found.values(), reverse=True)
+        except (FileNotFoundError, NotADirectoryError):
+            continue                            # no such folder, or a save that was just replaced
+        except OSError as error:
+            unread = unread or f"{folder} ({type(error).__name__})"
+    return sorted(found.values(), reverse=True), unread
 
 
 def find_order(fixed, dlc, active, not_before, **where):
@@ -126,7 +129,7 @@ def find_order(fixed, dlc, active, not_before, **where):
     not known. A newer co-save that is damaged or lists the masters differently is skipped for reading only.
     A co-save dated before `not_before` (ns; the newest official master file) is no evidence for today's files."""
     try:
-        cosaves = _newest_first(save_folders(**where))
+        cosaves, unread = _newest_first(save_folders(**where))
     except (OSError, ValueError) as error:
         return fixed, None, ("the save folders could not be read from the toolkit's settings (" + str(error) + "). "
                              + SAVE_OR_SET_ORDER)
@@ -163,16 +166,22 @@ def find_order(fixed, dlc, active, not_before, **where):
         if {n.casefold() for _i, _light, n in saved.plugins} != {n.casefold() for n in active}:
             return masters, observation, (name + " was saved with other plugins than the ones active now. "
                                           + SAVE_OR_SET_ORDER)
-        for same, other in cosaves:             # which of two is the newest cannot be told when both have one time
-            if same == stamp and other != path:
-                try:
-                    beside = saved_plugins(other)
-                except (OSError, ValueError) as error:
-                    return masters, observation, (os.path.basename(other) + " has the same time as " + name
-                                                  + " and cannot be read (" + str(error) + "). " + SAVE_OR_SET_ORDER)
-                if beside.runtime == VR_RUNTIME and beside.plugins != saved.plugins:
-                    return masters, observation, (os.path.basename(other) + " has the same time as " + name
-                                                  + " and another plugin list. " + SAVE_OR_SET_ORDER)
+        if unread:
+            return masters, observation, ("the save folder " + unread + " could not be read, and the newest save may be in "
+                                          "it. Make it readable, or take it out of SKYRIM_SAVE_DIRS when it is not used")
+        # Which of two is the newest cannot be told when both have one time, so they have to agree.
+        beside = [other for same, other in cosaves if same == stamp and other != path]
+        if len(beside) >= MOST_TRIED:
+            return masters, observation, f"{len(beside) + 1} co-saves have the very same time. " + SAVE_OR_SET_ORDER
+        for other in beside:
+            try:
+                listed = saved_plugins(other)
+            except (OSError, ValueError) as error:
+                return masters, observation, (os.path.basename(other) + " has the same time as " + name
+                                              + " and cannot be read (" + str(error) + "). " + SAVE_OR_SET_ORDER)
+            if listed.runtime == VR_RUNTIME and listed.plugins != saved.plugins:
+                return masters, observation, (os.path.basename(other) + " has the same time as " + name
+                                              + " and another plugin list. " + SAVE_OR_SET_ORDER)
         return masters, observation, ""
     if not why and len(cosaves) > MOST_TRIED:
         why = f"none of the newest {MOST_TRIED} co-saves was made by Skyrim VR"
