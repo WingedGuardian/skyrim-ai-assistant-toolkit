@@ -1273,8 +1273,8 @@ def _registered_task() -> str:
     except (OSError, LookupError, ElementTree.ParseError) as error:
         raise ValueError("{}: {}".format(type(error).__name__, error)) from None
     found = [e.text or "" for e in root.iter() if e.tag.rpartition("}")[2] == "Arguments"]
-    if len(found) != 1:
-        raise ValueError("it does not start one program")
+    if len(found) != 1 or not found[0].strip():
+        raise ValueError("it does not start the save vault's watcher")
     return found[0]
 
 
@@ -1287,7 +1287,7 @@ def _task_options(text) -> dict:
     if '\\"' in text or text.count('"') % 2:                # a quote that belongs to a value
         raise ValueError("its quotes are not understood")
     words = [word.replace('"', "") for word in words]
-    start = next((i for i, word in enumerate(words) if word.endswith("save_vault.py")), None)
+    start = next((i for i, word in enumerate(words) if re.split(r"[\\/]", word)[-1] == "save_vault.py"), None)
     if start is None or words[-1] != "watch":
         raise ValueError("it does not start the save vault's watcher")
     rest = iter(words[start + 1:-1])
@@ -1415,8 +1415,9 @@ def main(argv=None):
         if had["project"] and not _same_folder(old_vault, save_root):
             print("save vault: new versions go to another vault, {}. The versions kept so far stay in {}.".format(
                 save_root, old_vault))
-        extra = "".join('--folder "{}" '.format(f) for f in a.folder + kept)
-        return install_task('--project "{}" {}{}'.format(a.project, '--vault "{}" '.format(save_root) if a.vault else "", extra))
+        options = [("--project", a.project), *([("--vault", save_root)] if a.vault else []), *(("--folder", f) for f in a.folder + kept)]
+        # With slashes: a backslash before the closing quote would belong to the value, and take the rest of the line with it.
+        return install_task("".join('{} "{}" '.format(option, str(value).replace("\\", "/")) for option, value in options))
     if a.cmd == "uninstall-task":
         return task_command("/Delete", "/TN", TASK, "/F").returncode
     if a.cmd == "status" and a.folders:

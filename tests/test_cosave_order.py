@@ -298,7 +298,7 @@ def test_saves_of_the_very_same_time_open_a_write_only_when_they_agree(vr, saves
         reach_writer(vr, monkeypatch)
 
 
-@pytest.mark.parametrize("what", ["folder", "save"])
+@pytest.mark.parametrize("what", ["folder", "save", "a save that is gone"])
 def test_a_save_folder_that_cannot_be_read_opens_no_write(vr, saves, monkeypatch, tmp_path, what):
     """The newest save may be in it. Reads still use the order that was found."""
     write_cosave(saves / "Save.skse", plgn(ACTIVE))
@@ -314,7 +314,7 @@ def test_a_save_folder_that_cannot_be_read_opens_no_write(vr, saves, monkeypatch
             return True
 
         def stat(self):
-            raise PermissionError("no access")
+            raise (FileNotFoundError if what == "a save that is gone" else PermissionError)("no access")
 
     def scandir(folder):
         if Path(folder) != other:
@@ -322,13 +322,39 @@ def test_a_save_folder_that_cannot_be_read_opens_no_write(vr, saves, monkeypatch
         if what == "folder":
             raise PermissionError("no access")
         import contextlib
-        return contextlib.nullcontext([Closed()])
+        with real(folder) as entries:                            # and the newest save, which comes after it
+            return contextlib.nullcontext([Closed(), *([] if what == "save" else entries)])
     monkeypatch.setattr(cosave_order.os, "scandir", scandir)
-    with pytest.raises(Refusal, match=r"More saves.*SKYRIM_SAVE_DIRS"):
+    with pytest.raises(Refusal, match=r"Later\.skse" if what == "a save that is gone" else r"More saves.*SKYRIM_SAVE_DIRS"):
         reach_writer(vr, monkeypatch)
-    assert order.capture(vr).dlc_order["save"] == "Save.skse"
+    assert order.capture(vr).dlc_order["save"] == ("Later.skse" if what == "a save that is gone" else "Save.skse")
     monkeypatch.setenv("SKYRIM_SAVE_DIRS", str(tmp_path / "not there"))
     assert reach_writer(vr, monkeypatch), "a folder that does not exist holds no save"
+
+
+def test_a_save_that_vanishes_while_the_folder_is_read_opens_no_write(vr, saves, monkeypatch):
+    """It was the newest one, or it was just replaced by it."""
+    write_cosave(saves / "Save.skse", plgn(ACTIVE))
+    real = os.scandir
+
+    class Gone:
+        name, path = "Gone.skse", str(saves / "Gone.skse")
+
+        def is_file(self):
+            return True
+
+        def stat(self):
+            raise FileNotFoundError("gone")
+
+    def scandir(folder):
+        import contextlib
+        if Path(folder) != saves:
+            return real(folder)
+        with real(folder) as entries:
+            return contextlib.nullcontext([Gone(), *entries])
+    monkeypatch.setattr(cosave_order.os, "scandir", scandir)
+    with pytest.raises(Refusal, match="try again"):
+        reach_writer(vr, monkeypatch)
 
 
 def test_more_saves_of_one_time_than_are_opened_open_no_write(vr, saves, monkeypatch):

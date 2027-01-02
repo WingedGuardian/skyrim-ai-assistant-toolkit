@@ -108,12 +108,20 @@ def _newest_first(folders):
     found, unread = {}, ""
     for folder in folders:
         try:
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    if entry.name.casefold().endswith(".skse") and entry.is_file():
-                        found[os.path.normcase(os.path.abspath(entry.path))] = (entry.stat().st_mtime_ns, entry.path)
+            listing = os.scandir(folder)
         except (FileNotFoundError, NotADirectoryError):
-            continue                            # no such folder, or a save that was just replaced
+            continue                            # no such folder, so no save in it
+        except OSError as error:
+            unread = unread or f"{folder} ({type(error).__name__})"
+            continue
+        try:
+            with listing as entries:
+                for entry in entries:
+                    try:
+                        if entry.name.casefold().endswith(".skse") and entry.is_file():
+                            found[os.path.normcase(os.path.abspath(entry.path))] = (entry.stat().st_mtime_ns, entry.path)
+                    except OSError as error:    # also one that is gone by now: what replaced it may not be in this listing
+                        unread = unread or f"{folder} ({entry.name}: {type(error).__name__})"
         except OSError as error:
             unread = unread or f"{folder} ({type(error).__name__})"
     return sorted(found.values(), reverse=True), unread
@@ -150,7 +158,7 @@ def find_order(fixed, dlc, active, not_before, **where):
             continue
         slots = {index: n.casefold() for index, light, n in saved.plugins or [] if light is None}
         first = [slots.get(i) for i in range(len(wanted))]
-        if set(first) != set(wanted) or any(a != b for a, b in zip(first, wanted) if {a, b} - movable):
+        if any(a != b for a, b in zip(first, wanted) if {a, b} - movable):
             why = why or name + " does not list the official masters in the first load slots"
             continue
         current = {n.casefold(): n for n in fixed}
@@ -167,8 +175,9 @@ def find_order(fixed, dlc, active, not_before, **where):
             return masters, observation, (name + " was saved with other plugins than the ones active now. "
                                           + SAVE_OR_SET_ORDER)
         if unread:
-            return masters, observation, ("the save folder " + unread + " could not be read, and the newest save may be in "
-                                          "it. Make it readable, or take it out of SKYRIM_SAVE_DIRS when it is not used")
+            return masters, observation, ("the save folder " + unread + " could not be read completely, and the newest save "
+                                          "may be in it. First try again. If it stays like this, make the folder readable, or "
+                                          "take it out of SKYRIM_SAVE_DIRS when it is not used")
         # Which of two is the newest cannot be told when both have one time, so they have to agree.
         beside = [other for same, other in cosaves if same == stamp and other != path]
         if len(beside) >= MOST_TRIED:
