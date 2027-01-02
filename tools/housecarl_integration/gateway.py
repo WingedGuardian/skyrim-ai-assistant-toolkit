@@ -661,8 +661,12 @@ class Gateway:
         reopen = reopen_candidate(config, candidate, work)
         if sha(candidate) != candidate_digest:      # both checks judged exactly the bytes that will be published
             raise Refusal("The candidate changed while it was being validated; nothing published.")
-        if capture(config).fingerprint != snap.fingerprint:
+        now = capture(config)
+        if now.fingerprint != snap.fingerprint:
             raise Refusal("Authoritative inputs changed during preparation; nothing published.")
+        if getattr(now, "dlc_problem", ""):         # a save made meanwhile; the fingerprint does not cover saves
+            raise Refusal("The engine order of the DLC masters is no longer confirmed for the current plugins: "
+                          + now.dlc_problem + "; nothing published.")
         target = original if original else Path(config["state_dir"]) / "patches" / ident / candidate.name
         target.parent.mkdir(parents=True, exist_ok=True)
         receipt = {"id": ident, "state": "prepared", "tool": name, "arguments": arguments,

@@ -212,7 +212,7 @@ UNUSABLE = [(lambda _saves: None, "no Skyrim VR co-save"), (_se_runtime, "no Sky
              "none of the newest 50 co-saves was made by Skyrim VR"),
             (_missing_a_dlc, "first load slots"),
             (_dlc_after_another_plugin, "first load slots"), (_vr_master_before_a_dlc, "first load slots"),
-            (_a_dlc_listed_twice, "first load slots"), (_unreadable, "cannot be read")]
+            (_a_dlc_listed_twice, "twice"), (_unreadable, "cannot be read")]
 
 
 @pytest.mark.parametrize("make, reason", UNUSABLE, ids=lambda v: getattr(v, "__name__", None))
@@ -265,6 +265,74 @@ def test_an_older_cosave_with_the_active_plugins_does_not_open_writes(vr, saves,
     write_cosave(saves / "Later.skse", plgn(ACTIVE[:-1]), days=2)
     with pytest.raises(Refusal, match=r"Later\.skse"):
         reach_writer(vr, monkeypatch)
+
+
+@pytest.mark.parametrize("twice", ["a name", "a full slot", "a light slot"])
+def test_a_list_that_names_a_plugin_or_slot_twice_opens_no_write(vr, saves, monkeypatch, twice):
+    """As a set such a list equals the active plugins, but the engine cannot have loaded it like that."""
+    names = ACTIVE + (["SWORD.esp"] if twice == "a name" else [])
+    tag, data = plgn(names, light=("LateMaster.esp", "Sword.esp") if twice == "a light slot" else ())
+    if twice == "a full slot":
+        data = data.replace(struct.pack("<B", 7) + text("Sword.esp"), struct.pack("<B", 6) + text("Sword.esp"))
+    elif twice == "a light slot":
+        data = data.replace(struct.pack("<BH", 0xFE, 1), struct.pack("<BH", 0xFE, 0))
+    write_cosave(saves / "Save.skse", (tag, data))
+    with pytest.raises(Refusal, match=r"Save\.skse.*twice"):
+        reach_writer(vr, monkeypatch)
+
+
+@pytest.mark.parametrize("other, may_write", [(ACTIVE + ["Extra.esp"], False), (None, False), (ACTIVE, True)],
+                         ids=["another-list", "damaged", "a-copy"])
+def test_saves_of_the_very_same_time_open_a_write_only_when_they_agree(vr, saves, monkeypatch, other, may_write):
+    """Which of them is the newest cannot be told, and the name must not decide it."""
+    write_cosave(saves / "B.skse", plgn(ACTIVE))
+    tied = write_cosave(saves / "A.skse", plgn(other or ACTIVE))
+    if other is None:
+        stamp = tied.stat().st_mtime_ns
+        tied.write_bytes(tied.read_bytes()[:-3])
+        os.utime(tied, ns=(stamp, stamp))
+    if may_write:
+        assert reach_writer(vr, monkeypatch)
+        return
+    with pytest.raises(Refusal, match=r"A\.skse"):
+        reach_writer(vr, monkeypatch)
+
+
+def test_a_save_made_while_a_patch_is_checked_stops_it_before_the_file_is_replaced(vr, saves, monkeypatch):
+    """The new save has the same DLC order and one plugin more, so nothing else of the captured inputs differs."""
+    from types import SimpleNamespace
+    write_cosave(saves / "Save.skse", plgn(ACTIVE))
+    target = Path(vr["data_dir"]) / "Sword.esp"
+    before = target.read_bytes()
+
+    class Writer:
+        def __init__(self, _config, _snapshot, work):
+            self.work = work
+
+        async def __aenter__(self):
+            (self.work / "profile").mkdir()
+            (self.work / "profile/modlist.txt").write_text("")
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+        async def call(self, _name, _args):
+            plugin(self.work / "mods/Target/Sword.esp", flags=0, masters=["Skyrim.esm"])
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text=json.dumps({"ok": True, "verify_ran": True}))])
+
+    def check(_config, _candidate, _snapshot, baseline=None, _allowed=None):
+        if baseline is not None:
+            write_cosave(saves / "Later.skse", plgn(ACTIVE + ["Extra.esp"]), days=2)
+        return {"records": {}, "errors": [], "complete": True}
+    monkeypatch.setattr(gateway, "Backend", Writer)
+    monkeypatch.setattr(gateway, "independent_check", check)
+    published = []
+    monkeypatch.setattr(gateway, "publish", lambda *args, **_kwargs: published.append(args) or "0")
+    with pytest.raises(Refusal, match=r"Later\.skse.*nothing published"):
+        asyncio.run(gateway.Gateway(vr).call("housecarl_apply", {
+            "in_place": "Sword.esp", "ops": [{"formid": "000800:Sword.esp", "field_path": "Name", "value": "new"}]}))
+    assert not published and target.read_bytes() == before
 
 
 def _cut_short(path):

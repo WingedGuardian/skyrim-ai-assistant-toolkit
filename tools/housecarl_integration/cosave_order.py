@@ -51,6 +51,8 @@ def _names(data, chunk):
         raise ValueError("the plugin list is cut short") from error
     if pos != len(data):
         raise ValueError("the plugin list does not fill its chunk")
+    if len({(index, light) for index, light, _n in rows}) != count or len({n.casefold() for _i, _l, n in rows}) != count:
+        raise ValueError("the plugin list names a plugin or a load slot twice")
     return rows
 
 
@@ -161,6 +163,16 @@ def find_order(fixed, dlc, active, not_before, **where):
         if {n.casefold() for _i, _light, n in saved.plugins} != {n.casefold() for n in active}:
             return masters, observation, (name + " was saved with other plugins than the ones active now. "
                                           + SAVE_OR_SET_ORDER)
+        for same, other in cosaves:             # which of two is the newest cannot be told when both have one time
+            if same == stamp and other != path:
+                try:
+                    beside = saved_plugins(other)
+                except (OSError, ValueError) as error:
+                    return masters, observation, (os.path.basename(other) + " has the same time as " + name
+                                                  + " and cannot be read (" + str(error) + "). " + SAVE_OR_SET_ORDER)
+                if beside.runtime == VR_RUNTIME and beside.plugins != saved.plugins:
+                    return masters, observation, (os.path.basename(other) + " has the same time as " + name
+                                                  + " and another plugin list. " + SAVE_OR_SET_ORDER)
         return masters, observation, ""
     if not why and len(cosaves) > MOST_TRIED:
         why = f"none of the newest {MOST_TRIED} co-saves was made by Skyrim VR"
