@@ -129,5 +129,8 @@ status` shows why (for example, `.mcp.json` is not valid JSON).
 
 Setup keeps a backup of every file it changes in `.skyguard/agent-mailbox/`. It refuses to touch an
 `agent-mailbox` entry it did not write. Removal puts back the original file when nothing else has changed it since.
+Without that folder's record there is no proof that the toolkit wrote an entry, even when it looks the same. `remove` then
+leaves it in place, says so and exits 1. To get rid of it, delete the entry by hand and run `remove` again: that also keeps
+later setup runs from adding it back.
 
 Sessions that were already running when you set it up do not have the tools: start a new session.

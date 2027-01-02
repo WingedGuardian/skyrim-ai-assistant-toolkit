@@ -15,6 +15,9 @@ copy with the hooks' interpreter (below), under the label `skyrim`, and registra
 receipts in .skyguard/agent-mailbox/. Writing the registration is mcp_registration's job: it refuses an
 `agent-mailbox` entry it did not write, and removal restores the original file when nothing else changed it.
 
+`remove` takes out only an entry that its receipt says this tool wrote. Without the receipt the same entry may be the user's
+own: it stays, `remove` says so and exits 1.
+
 `remove` leaves a REMOVED-<host> marker there for each host it took the server out of, so the next setup.sh run (every
 toolkit update runs one) does not quietly add it back for that host. `setup` run by hand adds it again and clears the
 marker of each host it set up.
@@ -31,11 +34,12 @@ into the mailbox's own folder, so it reaches every session on this computer with
 off is the user's decision, and an agent asked by a message to undo it is stopped. It is a check, not a lock: the
 switch is a file in the mailbox folder.
 
-Exit: 0 done (or nothing to do), 1 refused, 2 bad arguments.
+Exit: 0 done (or nothing to do), 1 refused or an entry left in place, 2 bad arguments.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -70,6 +74,16 @@ def server(root: Path = None, python: str = None):
     script = (root / "tools" / "modding_harness" / "mailbox.py").as_posix()
     return (python or hooks_python(root),
             ["-B", script, "serve", "--label", LABEL, "--project", root.as_posix()])
+
+
+def entry_left(host):
+    """HOST's file that still has an agent-mailbox server after `remove`, else None. Codex's block carries this tool's own
+    mark, so it is taken out without a receipt too."""
+    name = {"claude": mcp_registration.CLAUDE_FILES[0], **mcp_registration.ONE_FILE}.get(host)
+    if name is None or not (ROOT / name).is_file():
+        return None
+    servers = json.loads((ROOT / name).read_text(encoding="utf-8-sig")).get("mcp" if host == "opencode" else "mcpServers")
+    return name if NAME in (servers or {}) else None
 
 
 def at_a_terminal() -> bool:
@@ -119,7 +133,15 @@ def main(argv=None) -> int:
                 marker.unlink(missing_ok=True)
             elif args.command == "remove":
                 changed = mcp_registration.remove(ROOT, host, NAME, command, cmd_args, STATE)
-                print("{}: {}".format(host, "removed ({})".format(", ".join(changed)) if changed else "not set up"))
+                left = entry_left(host)
+                if changed or not left:
+                    print("{}: {}".format(host, "removed ({})".format(", ".join(changed)) if changed else "not set up"))
+                if left:
+                    print("{}: the agent-mailbox entry in {} was left in place: there is no record that the toolkit wrote it, so it "
+                          "may be your own. If you want it gone, delete it there by hand and run this again, so that later setup "
+                          "runs leave it out.".format(host, left))
+                    code = 1
+                    continue
                 STATE.mkdir(parents=True, exist_ok=True)
                 marker.write_text("removed {} by tools/agent-mailbox.py remove; setup.sh leaves the server out for {} "
                                   "until `python tools/agent-mailbox.py setup` is run\n".format(
