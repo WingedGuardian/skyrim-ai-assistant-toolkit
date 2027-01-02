@@ -298,6 +298,47 @@ def test_saves_of_the_very_same_time_open_a_write_only_when_they_agree(vr, saves
         reach_writer(vr, monkeypatch)
 
 
+@pytest.mark.parametrize("what", ["folder", "save"])
+def test_a_save_folder_that_cannot_be_read_opens_no_write(vr, saves, monkeypatch, tmp_path, what):
+    """The newest save may be in it. Reads still use the order that was found."""
+    write_cosave(saves / "Save.skse", plgn(ACTIVE))
+    other = tmp_path / "More saves"
+    write_cosave(other / "Later.skse", plgn(ACTIVE + ["Extra.esp"]), days=2)
+    monkeypatch.setenv("SKYRIM_SAVE_DIRS", str(other))
+    real = os.scandir
+
+    class Closed:
+        name, path = "Later.skse", str(other / "Later.skse")
+
+        def is_file(self):
+            return True
+
+        def stat(self):
+            raise PermissionError("no access")
+
+    def scandir(folder):
+        if Path(folder) != other:
+            return real(folder)
+        if what == "folder":
+            raise PermissionError("no access")
+        import contextlib
+        return contextlib.nullcontext([Closed()])
+    monkeypatch.setattr(cosave_order.os, "scandir", scandir)
+    with pytest.raises(Refusal, match=r"More saves.*SKYRIM_SAVE_DIRS"):
+        reach_writer(vr, monkeypatch)
+    assert order.capture(vr).dlc_order["save"] == "Save.skse"
+    monkeypatch.setenv("SKYRIM_SAVE_DIRS", str(tmp_path / "not there"))
+    assert reach_writer(vr, monkeypatch), "a folder that does not exist holds no save"
+
+
+def test_more_saves_of_one_time_than_are_opened_open_no_write(vr, saves, monkeypatch):
+    monkeypatch.setattr(cosave_order, "MOST_TRIED", 3)
+    for number in range(5):
+        write_cosave(saves / f"Save{number}.skse", plgn(ACTIVE))
+    with pytest.raises(Refusal, match="same time"):
+        reach_writer(vr, monkeypatch)
+
+
 def test_a_save_made_while_a_patch_is_checked_stops_it_before_the_file_is_replaced(vr, saves, monkeypatch):
     """The new save has the same DLC order and one plugin more, so nothing else of the captured inputs differs."""
     from types import SimpleNamespace
