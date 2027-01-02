@@ -12726,6 +12726,8 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
      'tests/test_review_v4_sonnet_tools.py::test_missing_dotnet_is_named', 'hc-missing-dotnet-named'),
     ('tools/adapter_conformance.py', '    if any(not isinstance(c.get("id"), str) for c in listed):\n', '    if False:\n',
      'tests/test_review_v4_sonnet_tools.py::test_a_case_with_no_id_is_a_failed_row', 'conformance-case-needs-id'),
+    ('tools/housekeep_daily.py', '    if argv and argv != ["--dry-run"]:', '    if False:',
+     'tests/test_housekeep_daily_resume.py::test_a_word_it_does_not_know_never_starts_a_run', 'housekeep-daily-unknown-word-runs'),
     ('tools/housekeep_daily.py', '    if games and not dry:                # by hand', '    if False:                # by hand',
      'tests/test_review_v4_sonnet_tools.py::test_the_daily_run_by_hand_waits_for_the_game', 'daily-by-hand-waits-for-the-game'),
     ('tools/payload-capture/scrub.py', '        return {k: "<id>" if _is_id_key(k) else _walk(x, subs) for k, x in v.items()}\n', '        return {k: _walk(x, subs) for k, x in v.items()}\n',

@@ -1228,9 +1228,17 @@ def accept(cfg, folder) -> str:
     return "Kept as it is, and not brought up again until it has grown by a quarter: {} ({:.1f} GiB)".format(path, items[path] / GIB)
 
 
+USAGE = """usage: housekeep_daily.py [--dry-run]
+Without an option it does the daily run now, which may move and delete what the user agreed to. --dry-run only plans and reports."""
+
+
 def main(argv, *, cli=False) -> int:
+    if argv and argv != ["--dry-run"]:          # before anything else: a wrong word must not start a real run
+        asked = argv in (["--help"], ["-h"])
+        print(USAGE, file=sys.stdout if asked else sys.stderr)
+        return 0 if asked else 2
     cfg = housekeep.load_config(None)
-    dry = "--dry-run" in argv
+    dry = bool(argv)
     games = running_games(cfg["pause_while_running"])
     if games and not dry:                # by hand as well: only the session path goes through due()
         print("housekeep: not run: {} running (--dry-run only plans)".format(", ".join(games)))
