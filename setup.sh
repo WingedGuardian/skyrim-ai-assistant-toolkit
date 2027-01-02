@@ -70,6 +70,17 @@ case "$AGENT_ARG" in
     *) echo "setup.sh: unknown --agent value '$AGENT_ARG'. Nothing was changed." >&2
        usage >&2; exit 2 ;;
 esac
+edition_folder() {  # $1 = an edition as a person types it -> its settings folder, or nothing
+    case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in
+        se|sse|ae) echo "Skyrim Special Edition" ;;
+        vr) echo "Skyrim VR" ;;
+    esac
+}
+if [ -n "${SKYRIM_EDITION:-}" ] && [ -z "$(edition_folder "$SKYRIM_EDITION")" ]; then
+    echo "setup.sh: unknown SKYRIM_EDITION '$SKYRIM_EDITION': use se (also for AE) or vr." >&2
+    if [ -z "$GUARDED_UPDATE_PYTHON" ]; then echo "Nothing was changed." >&2; exit 2; fi
+    echo "This toolkit update goes on without it." >&2
+fi
 
 GAME_DIR="$(pwd)"
 USERNAME="$(whoami)"
@@ -615,6 +626,21 @@ fi
 DOCUMENTS_DIR=$(printf '%s' "$DOCUMENTS_DIR" | tr '\134' '/')
 LOCALAPPDATA_DIR="${LOCALAPPDATA:-C:/Users/$USERNAME/AppData/Local}"
 LOCALAPPDATA_DIR=$(printf '%s' "$LOCALAPPDATA_DIR" | tr '\134' '/')
+PATHS_ENV="$GAME_DIR/skyrim-paths.env"
+recorded_path() {  # $1 = key in skyrim-paths.env -> the value of its last line, or nothing
+    # A line edited by hand, in the spellings the guard's reader takes (parse_value in tools/skyguard/paths.py): `export`,
+    # either quotes or none, CRLF, a comment after the value. A # inside the quotes belongs to the path.
+    local v
+    [ -f "$PATHS_ENV" ] || return 0
+    v=$(tr -d '\r' < "$PATHS_ENV" | sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p" | tail -n 1 \
+        | sed -E "s/^(('[^']*'|\"[^\"]*\"|\\\\.|[^'\"[:space:]\\])*)[[:space:]]+(#.*)?\$/\\1/")
+    case "$v" in
+        \'*\'|\"*\") v=${v:1:${#v}-2} ;;
+        *) v=${v//\\ / } ;;
+    esac
+    v=${v//"'\\''"/"'"}
+    printf '%s' "$v"
+}
 # Which Skyrim variant is this? The .exe sitting in the game folder is the ground truth --
 # My Games/<variant>/ only exists once the game has been launched at least once, so probing
 # Documents alone silently mis-detects a freshly-installed copy. With both present, or neither, the
@@ -626,22 +652,18 @@ if [ -f "$GAME_DIR/SkyrimVR.exe" ] && [ ! -f "$GAME_DIR/SkyrimSE.exe" ]; then
 elif [ -f "$GAME_DIR/SkyrimSE.exe" ] && [ ! -f "$GAME_DIR/SkyrimVR.exe" ]; then
     SKYRIM_FOLDER="Skyrim Special Edition"
 else
-    edition_folder() {  # $1 = an edition as a person types it -> its settings folder, or nothing
-        case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in
-            se|ae) echo "Skyrim Special Edition" ;;
-            vr) echo "Skyrim VR" ;;
-        esac
-    }
     SKYRIM_FOLDER="$(edition_folder "${SKYRIM_EDITION:-}")"; EDITION_FROM="named by SKYRIM_EDITION"
     SE_FOLDERS=("Skyrim Special Edition" "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC" "Skyrim Special Edition MS")
-    if [ -z "$SKYRIM_FOLDER" ] && [ -f "$GAME_DIR/skyrim-paths.env" ]; then
-        recorded=$(tr -d '\r' < "$GAME_DIR/skyrim-paths.env" \
-            | sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?SKYRIM_DOCUMENTS_DIR=(.*)$/\2/p" | tail -n 1 \
-            | sed -E "s/['\"[:space:]]+$//; s|[/\\\\]+$||; s|.*[/\\\\]||")
+    # The load-order folder answers when the settings were moved to a folder that is not named after the game.
+    for key in SKYRIM_DOCUMENTS_DIR SKYRIM_LOADORDER_DIR; do
+        [ -z "$SKYRIM_FOLDER" ] || break
+        recorded=$(recorded_path "$key" | sed -E 's|[/\\]+$||; s|.*[/\\]||' | tr 'A-Z' 'a-z')
         for known in "Skyrim VR" "${SE_FOLDERS[@]}"; do
-            if [ "$recorded" = "$known" ]; then SKYRIM_FOLDER="$known"; EDITION_FROM="recorded by an earlier setup"; fi
+            if [ "$recorded" = "$(printf '%s' "$known" | tr 'A-Z' 'a-z')" ]; then
+                SKYRIM_FOLDER="$known"; EDITION_FROM="recorded by an earlier setup"
+            fi
         done
-    fi
+    done
     if [ -z "$SKYRIM_FOLDER" ]; then
         EDITION_FROM="the only one with settings in $DOCUMENTS_DIR/My Games"
         for known in "${SE_FOLDERS[@]}"; do
@@ -965,7 +987,6 @@ sq() {
     s=${s//\'/\'\\\'\'}          # ' -> '\''
     printf "'%s'" "$s"
 }
-PATHS_ENV="$GAME_DIR/skyrim-paths.env"
 PATHS_ENV_3X="$GAME_DIR/.claude/skyrim-paths.env"
 PATHS_BAD=""
 # The guard's OWN reader (tools/skyguard/paths.py), run on the files as data -- never by sourcing them -- so what
@@ -1080,17 +1101,10 @@ DETECTED_LINES=""
 keep_hand_set() {  # $1 = key in skyrim-paths.env, $2 = detected value -> prints the value to use; notes go to stderr
     local v="" was="" seen=""
     if [ -f "$PATHS_ENV" ]; then
-        # What the guard's reader takes: `export`, no quotes, CRLF. A hand edit in those spellings was dropped silently.
-        v=$(tr -d '\r' < "$PATHS_ENV" | sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p")
-        if [ "$(printf '%s\n' "$v" | grep -c .)" -gt 1 ]; then
+        v=$(recorded_path "$1")
+        if [ "$(grep -cE "^[[:space:]]*(export[[:space:]]+)?$1=." "$PATHS_ENV")" -gt 1 ]; then
             echo "  !! $1 is set more than once in skyrim-paths.env; only the last one is kept." >&2
         fi
-        v=$(printf '%s\n' "$v" | tail -n 1)
-        case "$v" in
-            \'*\') v=${v:1:${#v}-2} ;;
-            \"*\") v=${v:1:${#v}-2} ;;
-        esac
-        v=${v//"'\\''"/"'"}
         seen=$(grep -c "^# detected $1=" "$PATHS_ENV")
         was=$(sed -n "s/^# detected $1=['\"]\(.*\)['\"]\$/\1/p" "$PATHS_ENV" | tail -n 1)
         was=${was//"'\\''"/"'"}

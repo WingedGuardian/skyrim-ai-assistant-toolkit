@@ -837,9 +837,9 @@ def test_both_exes_without_a_terminal_stops_and_names_the_switch(tmp_path):
     assert _recorded(game, "SKYRIM_DOCUMENTS_DIR").endswith("/Skyrim VR")
 
 
-@pytest.mark.parametrize("edition,folder", [("se", "Skyrim Special Edition"), ("VR", "Skyrim VR")])
+@pytest.mark.parametrize("edition,folder", [("se", "Skyrim Special Edition"), ("sse", "Skyrim Special Edition"), ("VR", "Skyrim VR")])
 def test_the_edition_switch_beats_what_was_recorded(tmp_path, edition, folder):
-    other = "Skyrim VR" if edition == "se" else "Skyrim Special Edition"
+    other = "Skyrim Special Edition" if folder == "Skyrim VR" else "Skyrim VR"
     game = _both_exes(tmp_path, recorded=other)
     env = _windows_folders(tmp_path, "Skyrim VR", "Skyrim Special Edition")
     r = run_setup(game, env_overrides={**env, "SKYRIM_EDITION": edition})
@@ -857,6 +857,58 @@ def test_both_exes_keep_the_edition_setup_chose_before(tmp_path, recorded, args)
     assert r.returncode == 0, r.stdout[-1500:] + r.stderr
     assert _recorded(game, "SKYRIM_DOCUMENTS_DIR").endswith("/My Games/" + recorded)
     assert _recorded(game, "SKYRIM_LOADORDER_DIR").endswith("/Local/" + recorded)
+
+
+@pytest.mark.parametrize("line", [
+    "SKYRIM_DOCUMENTS_DIR='{}'  # the one I play",
+    "export SKYRIM_DOCUMENTS_DIR=\"{}\" # it's the one I play",
+    "SKYRIM_DOCUMENTS_DIR='{}/' ",
+    "SKYRIM_DOCUMENTS_DIR={escaped} # the one I play",
+], ids=["comment", "double-quoted", "trailing-space", "unquoted"])
+def test_an_update_keeps_the_edition_of_a_line_edited_by_hand(tmp_path, line):
+    """The guard reads each of these lines. Setup did not recognise the folder name in them, and the update turned the
+    install into Skyrim VR."""
+    from skyguard import paths
+    game = _both_exes(tmp_path)
+    env = _windows_folders(tmp_path, "Skyrim VR", "Skyrim Special Edition")
+    folder = (tmp_path / "Documents" / "My Games" / "Skyrim Special Edition").as_posix()
+    line = line.format(folder, escaped=folder.replace(" ", "\\ "))
+    assert paths.parse_value(line.split("=", 1)[1]).rstrip("/") == folder
+    (game / "skyrim-paths.env").write_text(
+        line + "\n# detected SKYRIM_DOCUMENTS_DIR='{}'\n".format(folder.replace("Special Edition", "VR")), encoding="utf-8")
+    r = run_setup(game, env_overrides=env, args=GUARDED)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    for key in ("SKYRIM_DOCUMENTS_DIR", "SKYRIM_CONFIG_DIR", "SKYRIM_LOADORDER_DIR"):
+        assert _recorded(game, key).rstrip("/").endswith("/Skyrim Special Edition"), key
+
+
+def test_an_update_keeps_the_edition_when_the_settings_folder_has_a_name_of_its_own(tmp_path):
+    """Documents moved by hand to a folder that is not called after the game: the load-order folder still tells."""
+    game = _both_exes(tmp_path)
+    moved = tmp_path / "My settings"
+    moved.mkdir()
+    (game / "skyrim-paths.env").write_text(
+        "SKYRIM_DOCUMENTS_DIR='{}'\n# detected SKYRIM_DOCUMENTS_DIR='C:/elsewhere'\n"
+        "SKYRIM_LOADORDER_DIR='{}'\n".format(moved.as_posix(), (tmp_path / "Local/Skyrim Special Edition").as_posix()),
+        encoding="utf-8")
+    r = run_setup(game, env_overrides=_windows_folders(tmp_path, "Skyrim VR", "Skyrim Special Edition"), args=GUARDED)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    assert _recorded(game, "SKYRIM_DOCUMENTS_DIR") == moved.as_posix()
+    assert _recorded(game, "SKYRIM_LOADORDER_DIR").endswith("/Local/Skyrim Special Edition")
+
+
+def test_an_edition_setup_does_not_know_is_refused_before_anything_changes(tmp_path):
+    """A mistyped SKYRIM_EDITION was ignored without a word, and the wrong edition it should correct stayed."""
+    game = _both_exes(tmp_path, recorded="Skyrim VR")
+    before = (game / "skyrim-paths.env").read_bytes()
+    env = {**_windows_folders(tmp_path, "Skyrim VR", "Skyrim Special Edition"), "SKYRIM_EDITION": "oldrim"}
+    r = run_setup(game, env_overrides=env)
+    assert r.returncode == 2, r.stdout[-1500:]
+    assert "'oldrim'" in r.stderr and "se (also for AE) or vr" in r.stderr
+    assert (game / "skyrim-paths.env").read_bytes() == before
+    r = run_setup(game, env_overrides=env, args=GUARDED)                 # an update never stops over it
+    assert r.returncode == 0 and "'oldrim'" in r.stderr, r.stdout[-1500:] + r.stderr
+    assert _recorded(game, "SKYRIM_DOCUMENTS_DIR").endswith("/Skyrim VR")
 
 
 @pytest.mark.parametrize("existing", ["Skyrim Special Edition", "Skyrim Special Edition GOG", "Skyrim VR"])
