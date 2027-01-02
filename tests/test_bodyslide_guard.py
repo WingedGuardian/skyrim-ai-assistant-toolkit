@@ -17,6 +17,7 @@ from conftest import REPO
 sys.path.insert(0, str(REPO / "tools"))
 from skyguard import codex_rules, health, mcp_rules, paths, rules  # noqa: E402
 from skyguard.audit import Audit  # noqa: E402
+from test_mesh_skill_facts import example_command  # noqa: E402
 
 ROOT = REPO.as_posix()
 DATA = ROOT + "/Data"
@@ -59,6 +60,21 @@ def test_a_batch_build_into_data_is_refused(cmd):
 ])
 def test_safe_bodyslide_commands_are_allowed(cmd):
     assert shell(cmd)["decision"] == "allow"
+
+
+def test_the_refusal_does_not_recommend_quiet_for_every_version():
+    reason = shell("BodySlide.exe --groupbuild CBBE")["reason"]
+    assert '--targetdir "<folder>"; from BodySlide 6.1.0 also --quiet' in reason
+    assert reason.count("--quiet") == 1          # older versions stop at an option they do not know
+
+
+def test_the_mesh_skill_s_build_command_is_allowed_with_a_scratch_folder():
+    command = example_command()
+    for placeholder, value in (("<BodySlide folder>", "C:/Tools/BodySlide"), ("<Group>", "CBBE"),
+                               ("<Preset>", "CBBE Curvy"), ("<scratch folder>", "C:/Temp/bs-out")):
+        assert placeholder in command
+        command = command.replace(placeholder, value)
+    assert shell(command)["decision"] == "allow"
 
 
 @pytest.fixture
