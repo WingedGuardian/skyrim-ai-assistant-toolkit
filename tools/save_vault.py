@@ -51,7 +51,8 @@ import uuid
 from datetime import datetime
 from functools import cached_property
 from pathlib import Path
-from xml.sax.saxutils import escape, unescape
+from xml.etree import ElementTree
+from xml.sax.saxutils import escape
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -1237,14 +1238,39 @@ def task_command(*args, **options):
                          "again later.".format(args[0], TASK_WAIT_S)) from None
 
 
-def task_arguments() -> dict:
-    """The options of the task as it is registered now (nothing else holds them): project and vault, "" where it names
-    none or there is no task, and the list of folders."""
+def _registered_task() -> str:
+    """The arguments of the task as it is registered now, or "" when there is none. Anything in between raises ValueError:
+    only the task knows the folders added with --folder, and replacing it unread would stop watching them."""
+    options = dict(capture_output=True, text=True, encoding="oem", errors="replace")
     try:
-        made = task_command("/Query", "/TN", TASK, "/XML", capture_output=True, text=True, encoding="oem", errors="replace")
-        text = unescape(made.stdout or "") if made.returncode == 0 else ""
-    except (OSError, LookupError):
-        text = ""
+        made = task_command("/Query", "/TN", TASK, "/XML", **options)
+        if made.returncode != 0:            # no such task, or any other error; the message is in the user's language
+            every = task_command("/Query", "/FO", "CSV", "/NH", **options)
+            if every.returncode != 0 or not (every.stdout or "").strip():
+                raise ValueError("the list of scheduled tasks could not be read")
+            if '"\\{}"'.format(TASK).casefold() in every.stdout.casefold():
+                raise ValueError("it is there, but Windows does not show it")
+            return ""
+        root = ElementTree.fromstring(re.sub(r"^\s*<\?xml[^>]*\?>", "", made.stdout or ""))
+    except (OSError, LookupError, ElementTree.ParseError) as error:
+        raise ValueError("{}: {}".format(type(error).__name__, error)) from None
+    found = [e.text or "" for e in root.iter() if e.tag.rpartition("}")[2] == "Arguments"]
+    if len(found) != 1 or "save_vault.py" not in found[0] or not found[0].rstrip().endswith("watch"):
+        raise ValueError("it does not start the save vault's watcher")
+    return found[0]
+
+
+def task_arguments() -> dict:
+    """The options of the registered task (nothing else holds them): project and vault, "" where it names none or there
+    is no task, and the list of folders. A task that cannot be read ends the command."""
+    try:
+        text = _registered_task()
+    except ValueError as why:
+        raise SystemExit("save vault: the registered task {0} could not be read ({1}), and only it knows which folders were "
+                         "added with --folder. Nothing was changed. Run this again later. If it stays like this: note the "
+                         "--folder entries shown in the Windows Task Scheduler ({0}, Actions), then run these two, the second "
+                         "with one --folder for each of them:\n  python tools/save_vault.py uninstall-task\n  python "
+                         "tools/save_vault.py --folder \"FULL PATH\" install-task".format(TASK, why)) from None
     return {"project": "".join(re.findall(r'--project "([^"]+)"', text)[:1]),
             "vault": "".join(re.findall(r'--vault "([^"]+)"', text)[:1]),
             "folders": re.findall(r'--folder "([^"]+)"', text)}

@@ -1969,8 +1969,13 @@ def test_registering_the_task_again_keeps_the_options_it_had(tmp_path, monkeypat
     monkeypatch.setenv("SAVE_VAULT_DIR", str(tmp_path / "vault"))
     monkeypatch.setattr(save_vault.getpass, "getuser", lambda: "fixture-user")
     had = save_vault.task_xml("C:/Py/pythonw.exe", "C:/x/save_vault.py", '--project "C:/x" --folder "E:/Old & saves" ', "me")
-    monkeypatch.setattr(save_vault, "task_command", lambda *a, **k: types.SimpleNamespace(
-        stdout=had if a[0] == "/Query" else "ok", stderr="", returncode=0))
+
+    def task_command(*args, **_options):
+        if "/FO" in args:                                                            # the list of all tasks
+            return types.SimpleNamespace(stdout='"\\Another task","N/A","Ready"\n', stderr="", returncode=0)
+        return types.SimpleNamespace(stdout=had if args[0] == "/Query" else "ok", stderr="",
+                                     returncode=1 if args[0] == "/Query" and not had else 0)
+    monkeypatch.setattr(save_vault, "task_command", task_command)
     assert save_vault.main(["install-task"]) == 0
     made = (tmp_path / "vault" / "status" / "task.xml").read_text(encoding="utf-16")
     assert '--folder "E:/Old &amp; saves"' in made
@@ -2001,6 +2006,8 @@ def registered_task(tmp_path, monkeypatch):
 
     def task_command(*args, **_):
         asked.append(args[0])
+        if "/FO" in args:                                                            # the list of all tasks
+            return types.SimpleNamespace(stdout='"\\Another task","N/A","Ready"\n', stderr="", returncode=0)
         found = args[0] != "/Query" or bool(there)
         return types.SimpleNamespace(stdout=there[-1] if there and args[0] == "/Query" else "", stderr="",
                                      returncode=0 if found else 1)
@@ -2066,6 +2073,32 @@ def test_a_task_scheduler_that_does_not_answer_is_reported_and_changes_nothing(t
             save_vault.main([command])
         assert "did not answer" in str(stopped.value)
         assert asked.pop() == (first, save_vault.subprocess.DEVNULL) and not asked
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a Windows task")
+@pytest.mark.parametrize("answer", ["the service fails", "listed but not shown", "no list", "cut short", "another program", "not started"])
+def test_a_registered_task_that_cannot_be_read_is_not_replaced(tmp_path, monkeypatch, answer):
+    """Only the task knows the folders added with --folder. Taken for "no task", they were dropped without a word."""
+    import types
+    made, sent = save_vault.task_xml("pythonw.exe", "save_vault.py", '--folder "E:/More saves" ', "me"), []
+    named, other = '"\\{}","N/A","Ready"\n'.format(save_vault.TASK), '"\\Another task","N/A","Ready"\n'
+    one, every = {"the service fails": ((1, ""), (1, "")), "listed but not shown": ((1, ""), (0, other + named)), "no list": ((1, ""), (0, "")),
+                  "cut short": ((0, made[:made.index("E:/More")]), (0, named)),
+                  "another program": ((0, made.replace("save_vault.py", "other.py")), (0, named)), "not started": (None, None)}[answer]
+
+    def task_command(*args, **_options):
+        sent.append(args[0])
+        if one is None:
+            raise OSError("no such program")
+        code, text = every if "/FO" in args else one
+        return types.SimpleNamespace(stdout=text, stderr="", returncode=code)
+    for name in ("PYTEST_CURRENT_TEST", "HARNESS_FIXTURE_ROOT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SAVE_VAULT_DIR", str(tmp_path / "vault"))
+    monkeypatch.setattr(save_vault, "task_command", task_command)
+    with pytest.raises(SystemExit) as stopped:
+        save_vault.main(["--project", str(tmp_path), "install-task"])
+    assert set(sent) == {"/Query"} and "Nothing was changed" in str(stopped.value) and "uninstall-task" in str(stopped.value)
 
 
 def test_the_process_list_is_read_without_input(monkeypatch):
