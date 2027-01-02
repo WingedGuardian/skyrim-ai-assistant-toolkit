@@ -1,5 +1,6 @@
 """How fast the background run works: slow beside the user, faster while nobody is at the PC, stopped while a game runs."""
 import os
+import stat
 import threading
 import time
 from types import SimpleNamespace
@@ -157,6 +158,18 @@ def test_a_look_into_one_large_build_asks_too(tmp_path):
     asked = []
     housekeep_builds._study(build, tmp_path, lambda: asked.append(1))
     assert len(asked) == 2, "once for each folder of the build"
+
+
+def test_the_list_of_running_programs_does_not_come_through_a_pipe(monkeypatch):
+    """tasklist writes it in thousands of pieces. Through a pipe each one counts as an operation, and the brake allows 400 a
+    second: every question cost half a minute, one is asked every ten seconds, and no plan was ever finished."""
+    def tasklist(command, stdout, **how):
+        assert stat.S_ISREG(os.fstat(stdout.fileno()).st_mode)
+        stdout.write(b'"SkyrimVR.exe","1"')
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(hd.sys, "platform", "win32")
+    monkeypatch.setattr(hd.subprocess, "run", tasklist)
+    assert hd._running(["SkyrimVR.exe", "X4.exe"], strict=True) == ["SkyrimVR.exe"]
 
 
 def test_the_game_check_asks_windows_only_now_and_then(monkeypatch):

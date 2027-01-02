@@ -175,18 +175,21 @@ def _running(names, *, strict=False):
     if sys.platform != "win32":
         return _running_elsewhere(names)
     # A failed process query never grants permission to start an action.
+    # Into a file: the answer comes in thousands of pieces, and through a pipe each is an operation that the brake makes us wait for.
     try:
-        got = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace",
-                             timeout=housekeep.planning_timeout(5), **housekeep.NO_WINDOW)
+        with tempfile.TemporaryFile() as answer:
+            code = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], stdout=answer, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                  timeout=housekeep.planning_timeout(5), **housekeep.NO_WINDOW).returncode
+            answer.seek(0)
+            out = answer.read().decode("utf-8", "replace").lower()
     except (OSError, subprocess.SubprocessError) as exc:
         if strict:
             raise GameProbeUnavailable("game status could not be checked") from exc
         return list(names)
-    if got.returncode != 0 or not got.stdout.strip():
+    if code != 0 or not out.strip():
         if strict:
             raise GameProbeUnavailable("game status could not be checked")
         return list(names)
-    out = got.stdout.lower()
     return [g for g in names if '"{}"'.format(g.lower()) in out]
 
 
