@@ -1,6 +1,8 @@
 """How fast the background run works: slow beside the user, faster while nobody is at the PC, stopped while a game runs."""
+import ctypes
 import os
-import stat
+import subprocess
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -160,16 +162,28 @@ def test_a_look_into_one_large_build_asks_too(tmp_path):
     assert len(asked) == 2, "once for each folder of the build"
 
 
-def test_the_list_of_running_programs_does_not_come_through_a_pipe(monkeypatch):
-    """tasklist writes it in thousands of pieces. Through a pipe each one counts as an operation, and the brake allows 400 a
-    second: every question cost half a minute, one is asked every ten seconds, and no plan was ever finished."""
-    def tasklist(command, stdout, **how):
-        assert stat.S_ISREG(os.fstat(stdout.fileno()).st_mode)
-        stdout.write(b'"SkyrimVR.exe","1"')
-        return SimpleNamespace(returncode=0)
-    monkeypatch.setattr(hd.sys, "platform", "win32")
-    monkeypatch.setattr(hd.subprocess, "run", tasklist)
-    assert hd._running(["SkyrimVR.exe", "X4.exe"], strict=True) == ["SkyrimVR.exe"]
+@pytest.mark.skipif(os.name != "nt", reason="asks Windows")
+def test_running_programs_are_found_without_starting_another(monkeypatch):
+    """A helper's answer came in thousands of pieces, and the brake made the run wait half a minute for every question."""
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **how: pytest.fail("started a program"))
+    this = os.path.basename(getattr(sys, "_base_executable", sys.executable))
+    assert hd._running([this.upper(), "no such program.exe"], strict=True) == [this.upper()]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="asks Windows")
+@pytest.mark.parametrize("fails", ["CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW"])
+def test_a_list_of_programs_that_is_not_complete_is_no_answer(monkeypatch, fails):
+    """A game could be in the rest of it."""
+    class Denied:
+        def __call__(self, *args):
+            ctypes.set_last_error(5)
+            return ctypes.c_void_p(-1).value if fails.startswith("Create") else 0
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    setattr(kernel, fails, Denied())
+    monkeypatch.setattr(hd.ctypes, "WinDLL", lambda *args, **how: kernel)
+    with pytest.raises(hd.GameProbeUnavailable):
+        hd._running(["SkyrimVR.exe"], strict=True)
+    assert hd._running(["SkyrimVR.exe"]) == ["SkyrimVR.exe"], "not known counts as running"
 
 
 def test_the_game_check_asks_windows_only_now_and_then(monkeypatch):

@@ -175,22 +175,46 @@ def _running(names, *, strict=False):
     if sys.platform != "win32":
         return _running_elsewhere(names)
     # A failed process query never grants permission to start an action.
-    # Into a file: the answer comes in thousands of pieces, and through a pipe each is an operation that the brake makes us wait for.
     try:
-        with tempfile.TemporaryFile() as answer:
-            code = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], stdout=answer, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                                  timeout=housekeep.planning_timeout(5), **housekeep.NO_WINDOW).returncode
-            answer.seek(0)
-            out = answer.read().decode("utf-8", "replace").lower()
-    except (OSError, subprocess.SubprocessError) as exc:
+        running = {name.lower() for name in _windows_programs()}
+    except OSError as exc:
         if strict:
             raise GameProbeUnavailable("game status could not be checked") from exc
         return list(names)
-    if code != 0 or not out.strip():
-        if strict:
-            raise GameProbeUnavailable("game status could not be checked")
-        return list(names)
-    return [g for g in names if '"{}"'.format(g.lower()) in out]
+    return [name for name in names if name.lower() in running]
+
+
+class _Program(ctypes.Structure):
+    """PROCESSENTRY32W of tlhelp32.h."""
+    _fields_ = [("size", ctypes.c_uint32), ("usage", ctypes.c_uint32), ("pid", ctypes.c_uint32), ("heap", ctypes.c_size_t),
+                ("module", ctypes.c_uint32), ("threads", ctypes.c_uint32), ("parent", ctypes.c_uint32), ("priority", ctypes.c_long),
+                ("flags", ctypes.c_uint32), ("name", ctypes.c_wchar * 260)]
+
+
+def _windows_programs() -> list:
+    """The file names of all running programs; OSError when Windows does not say. Asked of Windows itself: tasklist writes its
+    answer in thousands of pieces, each of them counts against the brake's 400 operations a second, and every question cost half
+    a minute. One is asked every ten seconds, so planning was cut off at its time limit each time."""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    kernel.CreateToolhelp32Snapshot.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    for step in (kernel.Process32FirstW, kernel.Process32NextW):
+        step.argtypes = [ctypes.c_void_p, ctypes.POINTER(_Program)]
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    listing = kernel.CreateToolhelp32Snapshot(0x2, 0)                       # TH32CS_SNAPPROCESS
+    if listing in (None, ctypes.c_void_p(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        found, program = [], _Program(size=ctypes.sizeof(_Program))
+        more = kernel.Process32FirstW(listing, ctypes.byref(program))
+        while more:
+            found.append(program.name)
+            more = kernel.Process32NextW(listing, ctypes.byref(program))
+        if not found or ctypes.get_last_error() != 18:                      # ERROR_NO_MORE_FILES: the list is complete
+            raise ctypes.WinError(ctypes.get_last_error())
+        return found
+    finally:
+        kernel.CloseHandle(listing)
 
 
 def game_check(cfg):
