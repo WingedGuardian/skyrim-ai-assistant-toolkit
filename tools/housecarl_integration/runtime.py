@@ -174,11 +174,18 @@ def context(config, snapshot):
     if getattr(snapshot, "uncertain_dlc", None):
         limits.append("The engine order of " + ", ".join(snapshot.uncertain_dlc) + " varies between Skyrim VR "
                       "installations and is not known here: where two of them change the same record, or their archives "
-                      "supply the same asset, the reported winner may be wrong; active_plugins lists them in a default order. Writes are refused until SKYRIM_RUNTIME_ORDER is set.")
+                      "supply the same asset, the reported winner may be wrong; active_plugins lists them in a default order. Writes are refused: "
+                      + snapshot.dlc_problem + ".")
+    observed = getattr(snapshot, "dlc_order", None)
+    if observed:
+        limits.append("The engine order of the DLC masters (" + ", ".join(observed["order"]) + ") is the one saved in "
+                      + observed["save"] + " on " + observed["saved"] + ", not read from a running game."
+                      + (" Writes are refused: " + snapshot.dlc_problem + "." if snapshot.dlc_problem else ""))
     if not coverage["complete"]:
         limits.append("Archive coverage is incomplete (see archive_coverage.uncertain): an asset reported absent may "
                       "still be supplied by an archive that was not scanned.")
-    return {"authority": config["authority"], "asset_provider": config["asset_provider"],
+    return {**({"dlc_order": observed} if observed else {}),
+            "authority": config["authority"], "asset_provider": config["asset_provider"],
             "plugins_txt": config["plugins_txt"], "edition": config["edition"],
             "plugin_count": len(snapshot.names), "input_fingerprint": snapshot.fingerprint,
             "backend": UPSTREAM_VERSION + "+" + UPSTREAM_COMMIT,

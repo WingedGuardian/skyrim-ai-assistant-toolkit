@@ -400,7 +400,7 @@ MUTATIONS = E2E_VERDICT_MUTATIONS + SHARED_CLAIMS_MUTATIONS + DEVBENCH_SAFE_MUTA
     ),
     pytest.param(
         "tools/housecarl_integration/gateway.py",
-        '                if getattr(snap, "uncertain_dlc", None):',
+        '                if getattr(snap, "dlc_problem", ""):',
         '                if False:',
         "tests/test_housecarl.py::test_writes_on_vr_without_runtime_order_are_refused_before_any_transaction",
         id="housecarl-vr-write-without-dlc-order",
@@ -6125,6 +6125,48 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
     # banner's own call, so a relock that happens later leaves the file open at that moment and it goes red.
     (_SS, '        try:\n            failure = _relock(root) if engaged else ""', '        try:\n            failure = ""',
      _SST + "test_the_files_are_already_relocked_when_the_banner_is_written", "l2-sess-report-requires-relock"),
+]]
+
+# The order of Skyrim VR's DLC masters, read from the newest SKSE co-save: what may count as evidence, and what it opens.
+_CSO, _CST = "tools/housecarl_integration/cosave_order.py", "tests/test_cosave_order.py::"
+_CSU = _CST + "test_without_a_usable_cosave_the_dlc_order_stays_unknown_and_the_reason_is_given"
+MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
+    (_CSO, "        if stamp < not_before:", "        if False:",
+     _CSU + "[_older_than_a_master-no Skyrim VR co-save newer than the official master files]", "cosave-order-older-than-a-master"),
+    (_CSO, "        if saved.runtime != VR_RUNTIME:", "        if False:",
+     _CSU + "[_se_runtime-no Skyrim VR co-save]", "cosave-order-flat-skyrim-save"),
+    (_CSO, "        if set(first) != set(wanted) or any(", "        if any(",
+     _CSU + "[_a_dlc_listed_twice-first load slots]", "cosave-order-dlc-listed-twice"),
+    (_CSO, "        if set(first) != set(wanted) or any(a != b for a, b in zip(first, wanted) if {a, b} - movable):",
+     "        if None in first:",
+     _CSU + "[_dlc_after_another_plugin-first load slots]", "cosave-order-masters-not-first"),
+    (_CSO, " or any(a != b for a, b in zip(first, wanted) if {a, b} - movable):", ":",
+     _CSU + "[_vr_master_before_a_dlc-first load slots]", "cosave-order-other-master-moved"),
+    (_CSO, "    if pos != len(data):", "    if False:",
+     _CST + "test_a_plugin_list_that_does_not_fill_its_chunk_is_an_error", "cosave-order-list-size-unchecked"),
+    (_CSO, "            if owner != 0: ", "            if False: ",
+     _CST + "test_a_list_with_light_plugins_gives_both_indexes", "cosave-order-another-plugins-block"),
+    (_CSO, "    return sorted(found.values(), reverse=True)", "    return sorted(found.values())",
+     _CST + "test_reads_use_the_dlc_order_of_the_newest_cosave_and_name_it", "cosave-order-oldest-first"),
+    (_CSO, '        if saved.chunk != "PLGN":', "        if False:",
+     _CST + "test_a_write_is_refused_on_the_cosave_of_plain_sksevr", "cosave-order-plain-sksevr-opens-writes"),
+    (_CSO, "        if {n.casefold() for _i, _light, n in saved.plugins} != {n.casefold() for n in active}:",
+     "        if False:",
+     _CST + "test_a_write_is_refused_when_the_cosave_has_other_plugins_than_the_active_ones",
+     "cosave-order-other-plugins-open-writes"),
+    (_CSO, "        if why:", "        if False:",
+     _CST + "test_a_write_is_refused_when_the_newest_vr_cosave_does_not_confirm_the_order",
+     "cosave-order-older-save-opens-writes"),
+    (_CSO, '        if any(line.strip().replace(" ", "").casefold() == "localsaves=true"', "        if any(False",
+     _CST + "test_an_mo2_profile_with_its_own_saves_ignores_the_documents_saves", "cosave-order-mo2-profile-saves"),
+    (_CSO, '    flat = set(paths.GAME_FOLDERS) - {"Skyrim VR"}', "    flat = set()",
+     _CST + "test_many_newer_saves_of_flat_skyrim_do_not_hide_the_vr_save", "cosave-order-flat-folders-searched"),
+    ("tools/housecarl_integration/order.py", "            names = masters + names[len(fixed):]", "            pass",
+     _CST + "test_reads_use_the_dlc_order_of_the_newest_cosave_and_name_it", "cosave-order-not-applied"),
+    ("tools/housecarl_integration/order.py",
+     "                config_dir=None if mo2 else config.get(\"config_dir\"), mo2_profile=profile if mo2 else None)",
+     "                config_dir=None, mo2_profile=profile if mo2 else None)",
+     _CST + "test_saves_beside_the_configured_inis_and_in_declared_folders_are_found", "cosave-order-ini-folder-saves"),
 ]]
 
 

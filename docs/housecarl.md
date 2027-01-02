@@ -61,12 +61,26 @@ The reader accounts for implicit masters, master flags and VR ESL support, and r
 or inactive dependencies. It shares its resolver with skyrim-winner. Status prints the resolved sequence.
 Source files are never rewritten.
 
-Skyrim VR loads Dawnguard, HearthFires and Dragonborn in an order that differs between installations. With two or
-more of them installed and no observed order, reads still answer: their context names the DLC masters whose order
-is unknown, because where two of them change the same record, or their archives supply the same asset, the
-reported winner may be wrong. Writes are refused,
-because a patch could copy the wrong DLC's record. skyrim-winner refuses only an answer that depends on that order.
-To lift both limits, set the environment variable SKYRIM_RUNTIME_ORDER
+Skyrim VR loads Dawnguard, HearthFires and Dragonborn in an order that differs between installations and that no
+load-order file shows. With two or more of them installed, the toolkit reads the order from the newest usable SKSE
+co-save (`.skse`, the file SKSE writes beside each save): one made by Skyrim VR, not older than the official master
+files in Data, that lists exactly those masters in the first load slots. It looks in the Saves folders of Skyrim VR,
+in `SKYRIM_SAVE_DIRS`, and for an MO2 profile with `LocalSaves=true` only in that profile's `saves` folder. Co-saves
+are only read. `context.dlc_order` and skyrim-winner name the co-save used and its date.
+
+| What the newest usable co-save shows | Reads and skyrim-winner | House Carl writes |
+|---|---|---|
+| Exactly the plugins that are active now | Use its DLC order | Allowed |
+| Other plugins than the active ones | Use its DLC order | Refused: load the game with the current plugins and save once |
+| A list saved without Skyrim VR ESL Support | Use its DLC order | Refused: set SKYRIM_RUNTIME_ORDER |
+| Any DLC order, but a newer Skyrim VR co-save is damaged or does not list the official masters as above | Use the DLC order of the usable one | Refused: load the game and save once, or set SKYRIM_RUNTIME_ORDER |
+| No usable co-save | House Carl answers and names the DLC masters whose order is unknown; skyrim-winner refuses an answer that depends on it | Refused: load the game and save once, or set SKYRIM_RUNTIME_ORDER |
+
+Writes are stricter because a patch made with the wrong order could copy the wrong DLC's record, and what makes the
+engine change the order is not known. With an unknown order, a winner reported by a read may be wrong where two of
+the DLCs change the same record or their archives supply the same asset. The reason is always in the message.
+
+An order you observed yourself replaces the co-save: set the environment variable SKYRIM_RUNTIME_ORDER
 to a UTF-8 JSON file with an edition field of VR and a plugins array of filenames in the order
 observed by the engine. Use an observation of the same active profile, such as the interleaved
 SKSE PLGN list. Include implicit masters and light plugins. The resolver checks membership and

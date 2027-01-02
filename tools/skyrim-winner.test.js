@@ -7,7 +7,8 @@ const test = require('node:test');
 const assert = require('node:assert');
 const path = require('node:path');
 
-const { parseTarget, ensureTrailingSep, runtimeTarget, rankChain, verifyLoaded, unknownOrderIn, answerFor } = require('./skyrim-winner.js');
+const { parseTarget, ensureTrailingSep, runtimeTarget, rankChain, verifyLoaded, unknownOrderIn, answerFor, dlcOrderLine } = require('./skyrim-winner.js');
+const WHY = 'no co-save was found. Load the game and save once, or set SKYRIM_RUNTIME_ORDER';
 
 test('a bare hex FormID parses', () => {
   assert.deepStrictEqual(parseTarget('0003418E'), { formID: 0x0003418E, plugin: null });
@@ -132,23 +133,32 @@ test('a full FormID in an unknown VR DLC slot is refused, not mapped by a guess'
   const slots = {
     full: ['Skyrim.esm', 'Update.esm', 'Dawnguard.esm', 'HearthFires.esm', 'Dragonborn.esm', 'SkyrimVR.esm', 'A.esp'],
     light: [], lightSupported: false, uncertain: ['Dawnguard.esm', 'HearthFires.esm', 'Dragonborn.esm'],
+    dlcProblem: WHY,
   };
   assert.throws(() => runtimeTarget(0x03000801, slots), /load index 03 .*Plugin\.esp:LOCALID/);
-  assert.throws(() => runtimeTarget(0x03000801, slots), /SKYRIM_RUNTIME_ORDER/);
+  assert.throws(() => runtimeTarget(0x03000801, slots), /no co-save was found.*SKYRIM_RUNTIME_ORDER/);
   assert.deepStrictEqual(runtimeTarget(0x05000801, slots), { plugin: 'SkyrimVR.esm', localID: 0x801 });
   assert.deepStrictEqual(runtimeTarget(0x06000801, slots), { plugin: 'A.esp', localID: 0x801 });
 });
 
 test('each command refuses or defers only what rests on the unknown VR DLC order', () => {
-  const slots = { uncertain: ['Dawnguard.esm', 'HearthFires.esm', 'Dragonborn.esm'] };
+  const slots = { uncertain: ['Dawnguard.esm', 'HearthFires.esm', 'Dragonborn.esm'], dlcProblem: WHY };
   const laterWins = ['Skyrim.esm', 'Dawnguard.esm', 'Dragonborn.esm', 'USSEP.esp'];
   const dlcWins = ['Skyrim.esm', 'Dawnguard.esm', 'Dragonborn.esm'];
   const oneDlc = ['Skyrim.esm', 'Dawnguard.esm', 'USSEP.esp'];
   assert.deepStrictEqual(answerFor('winner', laterWins, slots), { winner: 'USSEP.esp' });
   assert.match(answerFor('winner', dlcWins, slots).refuse, /which of Dawnguard.esm, Dragonborn.esm wins/);
-  assert.match(answerFor('chain', laterWins, slots).refuse, /the winner, USSEP.esp, is certain/);
+  assert.match(answerFor('winner', dlcWins, slots).refuse, /no co-save was found/);
+  assert.match(answerFor('chain', laterWins, slots).refuse, /the winner, USSEP.esp, is certain.*no co-save was found/);
   assert.doesNotMatch(answerFor('chain', dlcWins, slots).refuse, /is certain/);
   assert.deepStrictEqual(answerFor('chain', oneDlc, slots), { winner: 'USSEP.esp' });
   assert.deepStrictEqual(answerFor('conflicts', dlcWins, slots), { undecided: true });
   assert.deepStrictEqual(answerFor('conflicts', laterWins, slots), { winner: 'USSEP.esp' });
+});
+
+test('an answer names the co-save its VR DLC order was read from', () => {
+  const dlcOrder = { order: ['HearthFires.esm', 'Dragonborn.esm', 'Dawnguard.esm'], save: 'Save12.skse', saved: '2026-01-02' };
+  assert.strictEqual(dlcOrderLine({ dlcOrder }),
+    '# DLC order HearthFires.esm, Dragonborn.esm, Dawnguard.esm as saved in Save12.skse on 2026-01-02');
+  assert.strictEqual(dlcOrderLine({ dlcOrder: null }), null);
 });
