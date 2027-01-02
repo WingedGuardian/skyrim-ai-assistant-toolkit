@@ -158,7 +158,7 @@ def find_order(fixed, dlc, active, not_before, **where):
             continue
         slots = {index: n.casefold() for index, light, n in saved.plugins or [] if light is None}
         first = [slots.get(i) for i in range(len(wanted))]
-        if set(first) != set(wanted) or any(a != b for a, b in zip(first, wanted) if {a, b} - movable):
+        if any(a != b for a, b in zip(first, wanted) if {a, b} - movable):
             why = why or name + " does not list the official masters in the first load slots"
             continue
         current = {n.casefold(): n for n in fixed}
