@@ -55,7 +55,7 @@ AutoMod handles textures/strings/shaders/scale but NOT geometry rewrites or anim
 
 ## Validate & Render Before In-Game Testing
 
-A crash-to-desktop must be caught in tooling, not the headset. Run these gates in order:
+A crash-to-desktop must be caught in tooling, not in the player's game. Run these gates in order:
 
 1. **PyNifly parse** — `tools/blender-nif-validate.py` imports the NIF via PyNifly (an independent,
    stricter parser). A malformed file errors here instead of CTD-ing the game. Check the SPECIFIC
@@ -118,18 +118,46 @@ lands over the user's mods with no record. **Always build into a scratch folder*
 folder as a mod with their mod manager:
 
 ```bash
-"<BodySlide folder>/BodySlide x64.exe" --groupbuild "<Group>" --preset "<Preset>" --targetdir "<scratch folder>" --quiet
+"<BodySlide folder>/BodySlide x64.exe" --groupbuild "<Group>" --preset "<Preset>" --targetdir "<scratch folder>"
 ```
 
-`--groupbuild` (comma-separated, exact case), `--build <outfits>` and `--filter <text>` start a batch build and exit;
-`--trimorphs` adds tri morphs; `--quiet` shows no dialogs (failures go only to its log). The guard refuses a batch
-build with no `--targetdir`, or one that resolves into Data, the settings folder or MO2's folders
+Check the version first (the exe's file properties). An unknown option opens an error window and nothing is built.
+
+| Option | Needs |
+|---|---|
+| `--groupbuild`, `--preset`, `--targetdir`, `--trimorphs` | any version from 5.6.3 |
+| `--build <outfits>`, `--filter <text>` | 5.9.0 |
+| `--quiet` (no dialogs; failures only in its log) | 6.1.0: add it there |
+| Outfit Studio `--mcp` | 6.1.0 |
+
+Use the `--long` form, never `/gbuild`: Git Bash turns an argument that starts with `/` into a path. Quote a name
+that contains a space. Without `--quiet` a dialog can wait for the user: say so before you start it.
+
+`--groupbuild` (comma-separated, exact case), `--build` and `--filter` start a batch build and exit; `--trimorphs`
+adds tri morphs. The guard refuses a batch build with no `--targetdir`, or one that resolves into Data, the settings folder or MO2's folders
 (S-BODYSLIDE-BUILD); BodySlide's own folder (`CalienteTools/BodySlide`) is allowed.
 
-Outfit Studio can run an MCP server (`OutfitStudio --mcp`, `http://127.0.0.1:47823/mcp`) with no folder limits of its
-own. On a server named Outfit Studio or BodySlide the guard refuses any call that is not a read and is given a path
+Outfit Studio 6.1.0 or newer can run an MCP server (`OutfitStudio --mcp`, `http://127.0.0.1:47823/mcp`) with no
+folder limits of its own. On a server named Outfit Studio or BodySlide the guard refuses any call that is not a read and is given a path
 into those folders, or a relative path whose `..` leaves BodySlide's folder (S-MCP-MESH-WRITE). Loading from Data or
 a mod is fine; save and export into a scratch folder or BodySlide's own folder instead. Its tool names are not checked against a real server yet.
+
+## Body slots
+
+An armor names its slots in three places: the mesh partitions (`BSDismemberSkinInstance`), the armor addon (ARMA) and
+the armor (ARMO). **Mesh and armor addon must name the same slots, or the piece is invisible in game.** After moving a
+piece to another slot, check all three.
+
+The game uses 30 head, 31 hair, 32 body, 33 hands, 34 forearms, 35 amulet, 36 ring, 37 feet, 38 calves, 39 shield,
+40 tail, 41 long hair, 42 circlet, 43 ears, 50 and 51 decapitation, 61 FX. The others have no fixed meaning. An old
+community list uses 44 face, 45 neck, 46 chest outer, 47 back, 49 pelvis outer, 52 pelvis under, 53 and 54 legs,
+55 jewelry, 56 chest under, 57 shoulder, 58 and 59 arms, 48 and 60 anything
+([Creation Kit wiki](https://ck.uesp.net/wiki/Biped_Object)). Newer outfits often follow
+[another list](https://www.nexusmods.com/skyrimspecialedition/articles/9495). Two pieces on the same slot cannot be
+worn together, so look at the slots of the mods the user wears before choosing.
+
+Game meshes also carry partitions such as 130, 131 and 230 on heads, hoods and necks
+([list](https://ck.uesp.net/wiki/Skyrim_bodyparts_number)). They are correct as they are.
 
 ## Why PyFFI over binary patching / NifSkope re-saves
 
@@ -160,6 +188,11 @@ byte-identical controller stacks.
 **Never round-trip an animated NIF through Blender** (import → export): the add-on drops the animation
 controllers on both 27.2.0 and 29.1.0 (Blender 4.2 has no animation export). Repair animated NIFs with
 PyNifly directly.
+
+**Exporting some pieces of an outfit from Blender:** select only those meshes, one of them active, and leave the
+armature unselected, as well as any empty above it. PyNifly takes the skeleton from each mesh's Armature modifier. If
+the armature is selected too, every mesh under it is exported and nothing warns you. Check each result:
+`[s.name for s in pynifly.NifFile(path).shapes]` must list exactly the pieces you meant.
 
 ```python
 import sys

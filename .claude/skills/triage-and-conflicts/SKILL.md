@@ -30,10 +30,12 @@ only has to appear in its chain. A bare local ID (`Plugin.esp:000871`) matches o
 plugin's in-file FormID; when that is ambiguous, name the defining plugin.
 
 **Skyrim VR: Dawnguard, HearthFires and Dragonborn.** Their engine order varies between VR
-installs, and xEdit's order for them differs from the game's. Unless `SKYRIM_RUNTIME_ORDER`
-names a verified order, a bare FormID in their load slots, or a chain one of them wins, is
-**refused** with that reason, and `conflicts` counts such records as `undecided`. That refusal is
-the answer: do not work around it with a hand-made script. SE and AE are not affected.
+installs, and xEdit's order for them differs from the game's. The tool reads it from the newest
+SKSE co-save and prints which save that was (`# DLC order ... as saved in ...`); name that save
+when you pass the answer on. `SKYRIM_RUNTIME_ORDER` overrides it. When neither shows the order, a
+bare FormID in their load slots, or a chain one of them wins, is **refused** with the reason, and
+`conflicts` counts such records as `undecided`. That refusal is the answer: ask the user to load
+the game and save once, do not work around it with a hand-made script. SE and AE are not affected.
 
 **Prefer it over hand-rolling another override script.** The common shortcut is to load a
 hand-picked subset of plugins "that could plausibly be involved". A who-wins answer computed
