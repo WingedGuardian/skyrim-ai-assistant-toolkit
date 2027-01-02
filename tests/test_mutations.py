@@ -13081,6 +13081,8 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
      'tests/test_guarded_update_wiring.py::test_a_good_update_says_what_was_not_checked_and_what_a_later_rollback_puts_back', 'update-unchecked-is-said'),
     ('tools/modding_harness/guarded_update.py', '    lines = [*update_review.verification_lines(review),\n             "This apply', '    lines = ["This apply',
      'tests/test_guarded_update_wiring.py::test_a_good_update_says_what_was_not_checked_and_what_a_later_rollback_puts_back', 'update-verification-in-the-result'),
+    ('tools/check-release-payload.py', '"installation.py", "background_desktop.py", ', '"installation.py", ',
+     'tests/test_shared_core_payload.py::test_a_core_vendored_without_a_public_module_refuses[background_desktop.py]', 'payload-core-private-desktop'),
     ('tools/housecarl_integration/gateway.py', '        if getattr(now, "dlc_problem", ""):', '        if False:',
      'tests/test_cosave_order.py::test_a_save_made_while_a_patch_is_checked_stops_it_before_the_file_is_replaced', 'cosave-write-rechecked-before-publish'),
     ('tools/housecarl_integration/cosave_order.py', '    if len({(index, light) for index, light, _n in rows}) != count or', '    if',

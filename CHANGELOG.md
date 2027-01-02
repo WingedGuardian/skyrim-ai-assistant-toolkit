@@ -17,6 +17,31 @@
   out when it can never finish.
 - **SE/AE: `skyrim-launch --queue` waits while a game runs.** It refused at once, although the queue is there for that. A test
   that may not start after its turn came gives the turn back.
+- **The settings a mod rewrites can go back after every test** (#63). Some mods change their settings when a save loads, and a
+  test left yours changed unless the agent named every such file. List them once in `.claude/headless-game-files.txt`, one
+  full path per line: every queued run puts them back. The list is yours; no release brings or replaces one.
+- **A test no longer takes a database as a file to put back.** The copy could be half written when the game closed.
+  `--test-file` and `--game-file` refuse `.db` and `.sqlite` files; `vr-headless` still looks after SkyrimNet's by itself.
+- **With Vortex, a file that a test changed goes back in the staging folder too.** Vortex deploys with hard links, so a game that
+  wrote into a `--game-file` changed Vortex's own copy as well, and only the one in `Data` was put back.
+- **When the clean-up after a test had to be repeated, `RESET` names every version it kept,** not only one.
+- **Claude Code on Windows: a resumed or switched session gets its messages by itself again.** Until now they waited until it
+  read its mail.
+- **The mailbox no longer calls an open session unreachable** because another session was using one of its files.
+- **Two messages sent right after each other arrive in that order.**
+- **A message that Codex lost three times is not handed over again.** Each time could start a turn that you pay for. It stays
+  unread, and its sender is told.
+- **Removing the mailbox says what it left.** Without the toolkit's record of its own entry, `agent-mailbox.py remove` said "not
+  set up" while the server was still registered. Now it names the file and what to do.
+- **Removing the mailbox keeps what you added to its Codex entry.** It stops and says so, where your settings were left without
+  the entry they belong to.
+- **A failed update gives Antigravity's hook file back as it was** (#89). When a release had changed the entry's shape, the
+  restored setup refused it, and the update ended with the guards unverified. A hook file you edited after the update is left
+  alone and named. This starts with updates made from 4.8; the one to 4.8 is still run by the version you have.
+- **An update says so when the release was not checked against its GitHub attestation,** in the review and in the result. That
+  check needs the GitHub CLI, signed in. This too starts with updates made from 4.8.
+- Shared preservation core pinned to 083c265484001fdc178618cab2f297e57f76c45d (adds the user's list of files to put back, the
+  refusal of databases, and local files in the update's journal; its private-desktop module is not used here yet).
 
 ## v4.7.0 — 2026-12-30
 
