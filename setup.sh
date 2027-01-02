@@ -641,33 +641,39 @@ recorded_path() {  # $1 = key in skyrim-paths.env -> the value of its last line,
     v=${v//"'\\''"/"'"}
     printf '%s' "$v"
 }
+SE_FOLDERS=("Skyrim Special Edition" "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC" "Skyrim Special Edition MS")
+recorded_game_folder() {  # -> the game's own folder name in the paths an earlier setup recorded, or nothing
+    # The load-order folder answers when the settings were moved to a folder that is not named after the game.
+    local key known recorded
+    for key in SKYRIM_DOCUMENTS_DIR SKYRIM_LOADORDER_DIR; do
+        recorded=$(recorded_path "$key" | sed -E 's|[/\\]+$||; s|.*[/\\]||' | tr 'A-Z' 'a-z')
+        for known in "Skyrim VR" "${SE_FOLDERS[@]}"; do
+            if [ "$recorded" = "$(printf '%s' "$known" | tr 'A-Z' 'a-z')" ]; then printf '%s' "$known"; return 0; fi
+        done
+    done
+}
 # Which Skyrim variant is this? The .exe sitting in the game folder is the ground truth --
 # My Games/<variant>/ only exists once the game has been launched at least once, so probing
 # Documents alone silently mis-detects a freshly-installed copy. With both present, or neither, the
 # folder does not show it: an edition named by the user, then the one an earlier setup recorded, then the
 # only settings folder there is. Anything else is asked, never guessed: the other game's folders read
 # perfectly and are wrong about everything.
+EDITION_FROM=""
 if [ -f "$GAME_DIR/SkyrimVR.exe" ] && [ ! -f "$GAME_DIR/SkyrimSE.exe" ]; then
     SKYRIM_FOLDER="Skyrim VR"
 elif [ -f "$GAME_DIR/SkyrimSE.exe" ] && [ ! -f "$GAME_DIR/SkyrimVR.exe" ]; then
     SKYRIM_FOLDER="Skyrim Special Edition"
 else
     SKYRIM_FOLDER="$(edition_folder "${SKYRIM_EDITION:-}")"; EDITION_FROM="named by SKYRIM_EDITION"
-    SE_FOLDERS=("Skyrim Special Edition" "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC" "Skyrim Special Edition MS")
-    # The load-order folder answers when the settings were moved to a folder that is not named after the game.
-    for key in SKYRIM_DOCUMENTS_DIR SKYRIM_LOADORDER_DIR; do
-        [ -z "$SKYRIM_FOLDER" ] || break
-        recorded=$(recorded_path "$key" | sed -E 's|[/\\]+$||; s|.*[/\\]||' | tr 'A-Z' 'a-z')
-        for known in "Skyrim VR" "${SE_FOLDERS[@]}"; do
-            if [ "$recorded" = "$(printf '%s' "$known" | tr 'A-Z' 'a-z')" ]; then
-                SKYRIM_FOLDER="$known"; EDITION_FROM="recorded by an earlier setup"
-            fi
-        done
-    done
     if [ -z "$SKYRIM_FOLDER" ]; then
-        EDITION_FROM="the only one with settings in $DOCUMENTS_DIR/My Games"
-        for known in "${SE_FOLDERS[@]}"; do
-            if [ -z "$SKYRIM_FOLDER" ] && [ -d "$DOCUMENTS_DIR/My Games/$known" ]; then SKYRIM_FOLDER="$known"; fi
+        SKYRIM_FOLDER="$(recorded_game_folder)"; EDITION_FROM="recorded by an earlier setup"
+        # The edition only: the store is settled below, and an earlier setup could have chosen it wrongly.
+        case "$SKYRIM_FOLDER" in "Skyrim Special Edition"*) SKYRIM_FOLDER="Skyrim Special Edition" ;; esac
+    fi
+    if [ -z "$SKYRIM_FOLDER" ]; then
+        EDITION_FROM="no other edition has settings in $DOCUMENTS_DIR/My Games"
+        for known in "${SE_FOLDERS[@]}"; do         # the edition only; which store it is from is settled below
+            if [ -d "$DOCUMENTS_DIR/My Games/$known" ]; then SKYRIM_FOLDER="Skyrim Special Edition"; fi
         done
         if [ -d "$DOCUMENTS_DIR/My Games/Skyrim VR" ]; then
             if [ -z "$SKYRIM_FOLDER" ]; then SKYRIM_FOLDER="Skyrim VR"; else SKYRIM_FOLDER=""; fi
@@ -684,15 +690,12 @@ else
         echo "Setup cannot tell which Skyrim this folder is. Run: SKYRIM_EDITION=se bash setup.sh (or SKYRIM_EDITION=vr)" >&2
         exit 1
     fi
-    echo ""
-    echo "  The game folder does not show which Skyrim it is. Using $SKYRIM_FOLDER: $EDITION_FROM."
-    echo "  To change it: SKYRIM_EDITION=se bash setup.sh (or SKYRIM_EDITION=vr)"
 fi
 # The GOG, Epic and Game Pass builds of SE/AE write their settings, saves and load order under their own names
 # (SKSE64's SAVE_FOLDER_NAME, skse64_common/skse_version.h). Their install folders carry store files (GOG:
 # goggame-*.info and Galaxy64.dll; Epic: EOSSDK-Win64-Shipping.dll; Game Pass: appxmanifest.xml); without one, a
 # store-named folder that exists while the Steam one does not decides (parity audit 2026-12-09: the load-order tools
-# read the Steam folder that does not exist).
+# read the Steam folder that does not exist). Folders of several stores decide nothing: one of them is another install's.
 if [ "$SKYRIM_FOLDER" = "Skyrim Special Edition" ]; then
     if [ -f "$GAME_DIR/steam_api64.dll" ]; then
         :   # a Steam build: a stray GOG/Epic file copied in by a mod or a list does not make it one
@@ -703,13 +706,35 @@ if [ "$SKYRIM_FOLDER" = "Skyrim Special Edition" ]; then
     elif [ -f "$GAME_DIR/appxmanifest.xml" ]; then
         SKYRIM_FOLDER="Skyrim Special Edition MS"
     else
-        for store_folder in "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC" "Skyrim Special Edition MS"; do
-            if [ -d "$LOCALAPPDATA_DIR/$store_folder" ] && [ ! -d "$LOCALAPPDATA_DIR/Skyrim Special Edition" ]; then
-                SKYRIM_FOLDER="$store_folder"
+        recorded="$(recorded_game_folder)"
+        STORES_FOUND=()
+        for base in "$LOCALAPPDATA_DIR" "$DOCUMENTS_DIR/My Games"; do
+            if [[ "$recorded" == "Skyrim Special Edition "* ]] && [ -d "$base/$recorded" ]; then
+                STORES_FOUND=("$recorded")      # nothing here speaks against what an earlier setup or the user wrote down
                 break
             fi
+            STORES_FOUND=()
+            [ ! -d "$base/Skyrim Special Edition" ] || break
+            for store_folder in "${SE_FOLDERS[@]:1}"; do
+                [ ! -d "$base/$store_folder" ] || STORES_FOUND+=("$store_folder")
+            done
+            [ "${#STORES_FOUND[@]}" = 0 ] || break
         done
+        if [ "${#STORES_FOUND[@]}" = 1 ]; then
+            SKYRIM_FOLDER="${STORES_FOUND[0]}"
+        elif [ "${#STORES_FOUND[@]}" -gt 1 ]; then
+            echo ""
+            echo "  !! There are settings of Skyrim from several stores, and the game folder does not show which one this is:"
+            printf '  !!   %s\n' "${STORES_FOUND[@]}"
+            echo "  !! Setup uses none of them. Put the right names into SKYRIM_DOCUMENTS_DIR, SKYRIM_CONFIG_DIR and"
+            echo "  !! SKYRIM_LOADORDER_DIR in skyrim-paths.env, then run setup again."
+        fi
     fi
+fi
+if [ -n "$EDITION_FROM" ]; then
+    echo ""
+    echo "  The game folder does not show which Skyrim it is. Using $SKYRIM_FOLDER: $EDITION_FROM."
+    echo "  To change it: SKYRIM_EDITION=se bash setup.sh (or SKYRIM_EDITION=vr)"
 fi
 game_folder_in() {  # $1 = the parent folder -> this game's folder in it
     # The Game Pass name comes from LOOT's libloadorder, not from an install that was seen: a Steam-named folder that

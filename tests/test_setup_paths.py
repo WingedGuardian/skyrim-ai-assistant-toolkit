@@ -958,6 +958,49 @@ def test_both_exes_follow_the_only_settings_folder_there_is(tmp_path, existing):
     assert _recorded(game, "SKYRIM_DOCUMENTS_DIR").endswith("/My Games/" + existing)
 
 
+@pytest.mark.parametrize("marker, store", [("appxmanifest.xml", "MS"), ("EOSSDK-Win64-Shipping.dll", "EPIC"), ("Galaxy64.dll", "GOG")])
+def test_with_both_exes_the_stores_own_file_beats_settings_of_another_store(tmp_path, marker, store):
+    """Somebody moved from one store to another, and the old settings are still there."""
+    game = _both_exes(tmp_path)
+    (game / marker).write_bytes(b"")
+    there = ["Skyrim Special Edition " + name for name in ("GOG", "EPIC", "MS")]
+    r = run_setup(game, env_overrides=_windows_folders(tmp_path, *there, local=there))
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    for key in ("SKYRIM_DOCUMENTS_DIR", "SKYRIM_CONFIG_DIR", "SKYRIM_LOADORDER_DIR"):
+        assert _recorded(game, key).endswith("/Skyrim Special Edition " + store), key
+    assert "the only one" not in r.stdout
+
+
+@pytest.mark.parametrize("args", [(), GUARDED], ids=["setup", "update"])
+def test_a_store_chosen_wrongly_by_an_earlier_setup_is_put_right(tmp_path, args):
+    """The first store's folder was taken without a look at the game folder, and the next setup read that as the answer."""
+    game = _both_exes(tmp_path, recorded="Skyrim Special Edition GOG")
+    (game / "appxmanifest.xml").write_bytes(b"")
+    there = ["Skyrim Special Edition GOG", "Skyrim Special Edition MS"]
+    r = run_setup(game, env_overrides=_windows_folders(tmp_path, *there, local=there), args=args)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    for key in ("SKYRIM_DOCUMENTS_DIR", "SKYRIM_CONFIG_DIR", "SKYRIM_LOADORDER_DIR"):
+        assert _recorded(game, key).endswith("/Skyrim Special Edition MS"), key
+
+
+@pytest.mark.parametrize("exe", ["one", "both"])
+def test_settings_of_several_stores_and_no_store_file_are_named_not_guessed(tmp_path, exe):
+    from conftest import make_game
+    game = _both_exes(tmp_path) if exe == "both" else make_game(tmp_path, exe="SkyrimSE.exe")
+    there = ["Skyrim Special Edition GOG", "Skyrim Special Edition EPIC"]
+    env = _windows_folders(tmp_path, *there, local=there)
+    r = run_setup(game, env_overrides=env)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    assert _recorded(game, "SKYRIM_LOADORDER_DIR").endswith("/Local/Skyrim Special Edition")
+    assert all(name in r.stdout for name in there) and "skyrim-paths.env" in r.stdout[r.stdout.index(there[0]):]
+    chosen = (tmp_path / "Local" / there[1]).as_posix()                  # the user names one; an update keeps it
+    (game / "skyrim-paths.env").write_text("SKYRIM_LOADORDER_DIR='{0}'\n# detected SKYRIM_LOADORDER_DIR='{0}'\n".format(chosen), encoding="utf-8")
+    r = run_setup(game, env_overrides=env, args=GUARDED)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    for key in ("SKYRIM_LOADORDER_DIR", "SKYRIM_DOCUMENTS_DIR"):
+        assert _recorded(game, key).endswith("/" + there[1]), key
+
+
 def test_legendary_edition_is_refused_but_never_fails_a_toolkit_update(tmp_path):
     from conftest import make_game
     game = make_game(tmp_path, exe="TESV.exe")

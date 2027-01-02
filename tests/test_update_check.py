@@ -305,7 +305,8 @@ def test_an_mo2_render_config_names_the_profile_the_settings_live_in(tmp_path):
                        "profile_dir": profile.as_posix()}
 
 
-def test_an_mo2_profile_without_its_own_inis_can_still_be_updated(tmp_path):
+@pytest.mark.parametrize("name", ["Skyrim VR", "My own INIs"])
+def test_an_mo2_profile_without_its_own_inis_can_still_be_updated(tmp_path, name):
     """With profile-specific INIs off, the settings are in Documents. The update named "Skyrim VR" as the profile, and
     the renderer refused every update of such an install."""
     from skyguard import upgrade_render
@@ -313,7 +314,7 @@ def test_an_mo2_profile_without_its_own_inis_can_still_be_updated(tmp_path):
     profile = instance / "profiles" / "Survival"
     profile.mkdir(parents=True)
     (profile / "modlist.txt").write_text("+Mod\n", encoding="utf-8")
-    documents = tmp_path / "My Games" / "Skyrim VR"
+    documents = tmp_path / "My Games" / name
     root = install(tmp_path, paths={"SKYRIM_GAME_ROOT": (tmp_path / "Skyrim VR").as_posix(),
                                     "SKYRIM_CONFIG_DIR": documents.as_posix(),
                                     "SKYRIM_DOCUMENTS_DIR": documents.as_posix(),

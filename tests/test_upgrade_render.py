@@ -122,6 +122,13 @@ def test_codex_settings_of_an_install_without_codex_name_the_choice_that_works(t
         upgrade_render.validate(tmp_path, ({"path": ".codex/hooks.json", "data": raw},))
 
 
+def test_mo2_settings_in_the_games_own_folder_need_no_record(tmp_path):
+    """A profile without its own INIs; nothing is recorded in this folder yet."""
+    data = config(tmp_path, "mo2")
+    data["config_dir"] = (tmp_path / "My Games/Skyrim VR").as_posix()
+    assert upgrade_render._config(tmp_path, data)["config_dir"] == data["config_dir"]
+
+
 @pytest.mark.parametrize("problem", ["relative", "control", "incomplete_mo2", "wrong_profile", "conflicting_installed"])
 def test_invalid_or_conflicting_configuration_leaves_no_complete_review(tmp_path, problem):
     root, source, bundle, manifest = fixture(tmp_path, ("AGENTS.md",))

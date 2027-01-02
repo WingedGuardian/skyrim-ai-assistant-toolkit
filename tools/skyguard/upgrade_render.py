@@ -71,9 +71,12 @@ def _config(root, config):
           set(manager) == {"kind", "instance", "profile", "mods", "overwrite", "profile_dir"}):
         manager = {**manager, **{name: _path(manager[name]) for name in ("instance", "mods", "overwrite", "profile_dir")},
                    "profile": _text(manager["profile"])}
-        # A profile without its own INIs has its settings in the game's folder under My Games.
-        in_my_games = Path(data["config_dir"]).name in paths.GAME_FOLDERS
-        in_profile = ("loadorder_dir",) if in_my_games else ("config_dir", "loadorder_dir")
+        # A profile without its own INIs has its settings in the game's folder under My Games, or in the one that is recorded:
+        # Documents can be moved to a folder of any name.
+        recorded = paths.read_install(str(root), {}).first("SKYRIM_CONFIG_DIR")
+        elsewhere = (Path(data["config_dir"]).name in paths.GAME_FOLDERS
+                     or bool(recorded) and _path_key(recorded) == _path_key(data["config_dir"]))
+        in_profile = ("loadorder_dir",) if elsewhere else ("config_dir", "loadorder_dir")
         if any(_path_key(data[name]) != _path_key(manager["profile_dir"]) for name in in_profile):
             raise ValueError("MO2 instructions must use the named profile for configs and load order")
         data["block"] = MO2.format(**manager)
