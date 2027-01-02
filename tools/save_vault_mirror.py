@@ -189,7 +189,8 @@ def read_catalog(roots):
                 catalog.skip(kind, None, f"journal {path.name} cannot be read: {exc}")
                 continue
             if path == journals[-1] and (len(data) != size or (data and not data.endswith(b"\n"))):
-                raise MirrorDeferred(f"an event journal changed or has an incomplete tail: {path.name}")
+                raise MirrorDeferred(f"an event journal changed or has an incomplete tail: {path.name}. The save vault's "
+                                     "watcher completes it when it starts or keeps the next save")
             for number, line in enumerate(data.splitlines(), 1):
                 if not line.strip():
                     continue

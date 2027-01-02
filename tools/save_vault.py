@@ -274,6 +274,14 @@ INI_EXTS = (".ini",)
 
 # --------------------------------------------------------------------------- the vault
 
+def _end_cut_off_line(stream):
+    """Give the next event a line of its own when the last one was cut off, by a power cut for example. Nothing is removed."""
+    if stream.seek(0, os.SEEK_END):
+        stream.seek(-1, os.SEEK_END)
+        if stream.read(1) != b"\n":
+            stream.write(b"\n")
+
+
 class Vault:
     def __init__(self, root, folders, is_busy=busy, clock=time.time, reserve_gb=None, exts=EXTS):
         """exts: the member suffixes of one kept item, in order (saves: .ess + .skse as a pair; INIs: .ini alone)."""
@@ -345,7 +353,8 @@ class Vault:
         event.setdefault("time", now_text(self.clock()))
         path = self.root / "events" / (datetime.fromtimestamp(self.clock()).strftime("%Y-%m") + ".jsonl")
         with exclusive(self.root / "status" / "events.lock", 30):
-            with open(path, "ab") as stream:
+            with open(path, "ab+") as stream:
+                _end_cut_off_line(stream)
                 stream.write((json.dumps(event, sort_keys=True) + "\n").encode("utf-8"))
                 stream.flush()
                 os.fsync(stream.fileno())
@@ -596,7 +605,15 @@ class Vault:
             return event
 
     def clean_staging(self):
-        """Links left by a process killed mid-capture (each is a second name for a live save). Watcher start only."""
+        """What a process killed in the middle left: links (each is a second name for a live save) and a journal line that
+        stops halfway, for whose rest the mirror would wait. Watcher start only."""
+        try:
+            with exclusive(self.root / "status" / "events.lock", 30):
+                for journal in sorted((self.root / "events").glob("*.jsonl"))[-1:]:
+                    with open(journal, "ab+") as stream:
+                        _end_cut_off_line(stream)
+        except OSError:                     # the next event does it
+            pass
         with self._capture_lock():
             for link in (self.root / "staging-links").iterdir():
                 try:
@@ -1246,7 +1263,8 @@ def _registered_task() -> str:
         made = task_command("/Query", "/TN", TASK, "/XML", **options)
         if made.returncode != 0:            # no such task, or any other error; the message is in the user's language
             every = task_command("/Query", "/FO", "CSV", "/NH", **options)
-            if every.returncode != 0 or not (every.stdout or "").strip():
+            rows = [row for row in (every.stdout or "").splitlines() if row.strip()]
+            if every.returncode != 0 or not rows or not all(re.fullmatch(r'"\\[^"]+"(,"[^"]*")+', row) for row in rows):
                 raise ValueError("the list of scheduled tasks could not be read")
             if '"\\{}"'.format(TASK).casefold() in every.stdout.casefold():
                 raise ValueError("it is there, but Windows does not show it")
@@ -1260,20 +1278,42 @@ def _registered_task() -> str:
     return found[0]
 
 
+def _task_options(text) -> dict:
+    """What the watcher's command line names, in every spelling that it takes. ValueError for anything else in it."""
+    had = {"project": "", "vault": "", "folders": []}
+    if not text:
+        return had
+    words = re.findall(r'(?:[^\s"]|"[^"]*")+', text)
+    if '\\"' in text or text.count('"') % 2:                # a quote that belongs to a value
+        raise ValueError("its quotes are not understood")
+    words = [word.replace('"', "") for word in words]
+    start = next((i for i, word in enumerate(words) if word.endswith("save_vault.py")), None)
+    if start is None or words[-1] != "watch":
+        raise ValueError("it does not start the save vault's watcher")
+    rest = iter(words[start + 1:-1])
+    for word in rest:
+        option, given, value = word.partition("=")
+        value = value if given else next(rest, "")
+        if option not in ("--project", "--vault", "--folder") or not value:
+            raise ValueError("{} in it is not understood".format(word))
+        if option == "--folder":
+            had["folders"].append(value)
+        else:
+            had[option[2:]] = value
+    return had
+
+
 def task_arguments() -> dict:
     """The options of the registered task (nothing else holds them): project and vault, "" where it names none or there
     is no task, and the list of folders. A task that cannot be read ends the command."""
     try:
-        text = _registered_task()
+        return _task_options(_registered_task())
     except ValueError as why:
         raise SystemExit("save vault: the registered task {0} could not be read ({1}), and only it knows which folders were "
                          "added with --folder. Nothing was changed. Run this again later. If it stays like this: note the "
                          "--folder entries shown in the Windows Task Scheduler ({0}, Actions), then run these two, the second "
                          "with one --folder for each of them:\n  python tools/save_vault.py uninstall-task\n  python "
                          "tools/save_vault.py --folder \"FULL PATH\" install-task".format(TASK, why)) from None
-    return {"project": "".join(re.findall(r'--project "([^"]+)"', text)[:1]),
-            "vault": "".join(re.findall(r'--vault "([^"]+)"', text)[:1]),
-            "folders": re.findall(r'--folder "([^"]+)"', text)}
 
 
 def _unreadable(path):

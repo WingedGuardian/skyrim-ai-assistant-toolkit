@@ -2075,14 +2075,61 @@ def test_a_task_scheduler_that_does_not_answer_is_reported_and_changes_nothing(t
         assert asked.pop() == (first, save_vault.subprocess.DEVNULL) and not asked
 
 
+@pytest.mark.parametrize("torn", [b'{"torn":', b'{"v": 1, "event": "note", "id": "whole", "time": "2026-01-01T00:00:00"}'], ids=["half", "whole"])
+def test_a_save_after_a_cut_off_line_is_in_the_history(bed, torn):
+    """The PC went down in the middle of a line. The next version was written onto its end, so nothing could read it, and
+    because the file itself was kept it was never recorded again."""
+    saves, vault = bed["saves"], bed["vault"]
+    vault.record({"event": "note"})
+    journal = next((vault.root / "events").glob("*.jsonl"))
+    with journal.open("ab") as stream:
+        stream.write(torn)
+    before = journal.read_bytes()
+    write_pair(saves, "Save1", age=3600)
+    assert len(vault.sweep()["captured"]) == 1
+    assert len(versions(vault, "Save1")) == 1
+    assert journal.read_bytes().startswith(before + b"\n")
+    assert any(e.get("id") == "whole" for e in vault.events()) == torn.endswith(b"}")
+
+
+def test_a_starting_watcher_ends_a_cut_off_line(bed):
+    """Otherwise the mirror waits for the rest of it until the next save."""
+    vault = bed["vault"]
+    vault.clean_staging()                                               # no journal yet
+    vault.record({"event": "note"})
+    journal = next((vault.root / "events").glob("*.jsonl"))
+    whole = journal.read_bytes()
+    vault.clean_staging()
+    assert journal.read_bytes() == whole
+    journal.write_bytes(whole + b'{"torn":')
+    vault.clean_staging()
+    assert journal.read_bytes() == whole + b'{"torn":\n'
+
+
+@pytest.mark.parametrize("typed, folders", [
+    ('--folder E:/More --project "C:/My game"', ["E:/More"]), ('--project "C:/My game" --folder="E:/More saves"', ["E:/More saves"]),
+    ('--folder "E:/More saves" --folder F:/x --project="C:/My game"', ["E:/More saves", "F:/x"])])
+def test_options_typed_into_the_task_by_hand_are_kept(monkeypatch, typed, folders):
+    monkeypatch.setattr(save_vault, "_registered_task", lambda: '-I "C:/x y/save_vault.py" ' + typed + " watch")
+    assert save_vault.task_arguments() == {"project": "C:/My game", "vault": "", "folders": folders}
+
+
+@pytest.mark.parametrize("typed", ["--fold E:/More", "--folder", "E:/More", '--folder "E:\\More\\"', "--config", '--folder ""', '--folder "E:/More'])
+def test_a_task_with_an_option_that_is_not_understood_is_not_replaced(monkeypatch, typed):
+    monkeypatch.setattr(save_vault, "_registered_task", lambda: '-I "C:/x y/save_vault.py" ' + typed + " watch")
+    with pytest.raises(SystemExit, match="Nothing was changed"):
+        save_vault.task_arguments()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="a Windows task")
-@pytest.mark.parametrize("answer", ["the service fails", "listed but not shown", "no list", "cut short", "another program", "not started"])
+@pytest.mark.parametrize("answer", ["the service fails", "listed but not shown", "no list", "a damaged list", "cut short", "another program", "not started"])
 def test_a_registered_task_that_cannot_be_read_is_not_replaced(tmp_path, monkeypatch, answer):
     """Only the task knows the folders added with --folder. Taken for "no task", they were dropped without a word."""
     import types
     made, sent = save_vault.task_xml("pythonw.exe", "save_vault.py", '--folder "E:/More saves" ', "me"), []
     named, other = '"\\{}","N/A","Ready"\n'.format(save_vault.TASK), '"\\Another task","N/A","Ready"\n'
     one, every = {"the service fails": ((1, ""), (1, "")), "listed but not shown": ((1, ""), (0, other + named)), "no list": ((1, ""), (0, "")),
+                  "a damaged list": ((1, ""), (0, other + '"\\Skyrim')),
                   "cut short": ((0, made[:made.index("E:/More")]), (0, named)),
                   "another program": ((0, made.replace("save_vault.py", "other.py")), (0, named)), "not started": (None, None)}[answer]
 
