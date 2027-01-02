@@ -293,9 +293,9 @@ def test_saves_of_the_very_same_time_open_a_write_only_when_they_agree(vr, saves
         os.utime(tied, ns=(stamp, stamp))
     if may_write:
         assert reach_writer(vr, monkeypatch)
-        return
-    with pytest.raises(Refusal, match=r"A\.skse"):
-        reach_writer(vr, monkeypatch)
+    else:
+        with pytest.raises(Refusal, match=r"A\.skse"):
+            reach_writer(vr, monkeypatch)
 
 
 @pytest.mark.parametrize("what", ["folder", "save", "a save that is gone"])
