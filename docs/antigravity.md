@@ -75,7 +75,9 @@ install. The IDE/2.0 write tools pass the offline cases only. A hook that fails 
    registered by hand with `install.py --apply` on 4.5.x, and reports and leaves alone one of those it cannot
    update, with a warning in setup's summary. After an update, the update check asks the installed Antigravity hook
    to refuse a plugin write and allow a harmless write and command, as it does for the other agents; a failure rolls
-   the update back. An update that rolls back to this release or later writes the previous registration back. One that
+   the update back. When an update made by 4.8 or later is rolled back, `.agents/hooks.json` is as it was before, byte
+   for byte; one that you edited after the update is left alone and named. An update made by an older version has the
+   restored setup write the previous registration back. One that
    rolls back to 4.5.x keeps the refreshed registration, and 4.5.x's adapter allows the tools it does not know, as
    before.
 3. After a host update or on another surface, repeat the checks in a disposable scratch install. Confirm explicit

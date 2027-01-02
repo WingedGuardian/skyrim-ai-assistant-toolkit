@@ -86,7 +86,8 @@ def registration(current, wanted):
     # The toolkit's own entry is recognized by its one handler, whatever its matcher: an earlier or a later release
     # wrote that matcher, and an update and its rollback must each be able to write their own back. Keep the entry's
     # shape in every release: one PreToolUse group with one `<python> -B <adapter>` handler and no other toolkit keys.
-    # An older installer recognizes the entry by that shape alone, and it keeps keys it does not write.
+    # An older installer recognizes the entry by that shape alone, and it keeps keys it does not write. Updates made by 4.8
+    # or later put the file back before that installer runs; the ones made by an older updater still need the shape.
     if (not isinstance(group.get("matcher"), str) or not isinstance(handlers, list)
             or len(handlers) != 1 or not isinstance(handlers[0], dict)):
         raise ValueError(f"{ENTRY} contains a custom PreToolUse handler; review it before setup")

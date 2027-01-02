@@ -49,7 +49,8 @@ The JSON gives `review` (the text to show), `bundle`, `review_sha256`, `requires
 Always tell the user what `provenance` says was verified. From 4.4.0 a release is also checked against its GitHub
 attestation (proof it was built by this repository's release workflow from the tagged commit). That check needs the
 GitHub CLI `gh`, installed and signed in. When `provenance` says gh is unavailable, not signed in or too old, the
-update went ahead on the SHA-256 and `BUILD-INFO` only: say so in one line and name the fix (install `gh`, run
+update went ahead on the SHA-256 and `BUILD-INFO` only, and the review says `NOT checked against GitHub attestation`: tell
+the user before they decide, in one line, and name the fix (install `gh`, run
 `gh auth login`, or update `gh`). A failed attestation is a refusal like any other. The review ends
 with a `next:` block naming the choices file and the exact `update-apply` arguments.
 
@@ -97,6 +98,11 @@ requires each configured agent's installed hooks to refuse a raw plugin write. I
 command it probes is allowed. When the release changes setup or the canary, the pre-update check runs too.
 
 ## 5. Report
+
+The `report` repeats what was verified: when it says `NOT checked against GitHub attestation`, say so again. Under a rollback it
+names the local files that were put back, and separately those left as they are, each with the reason: pass the second list on,
+because the rollback did not verify those. `upgrade-rollback` by hand gives the same as `local_restored`, `local_removed` and
+`local_kept`.
 
 - **`ok: true` (exit 0):** tell the user the version now installed and the operation ID; that
   `python tools/agent-harness.py upgrade-rollback <operation ID> --installed-root . --quiescent` undoes it; to

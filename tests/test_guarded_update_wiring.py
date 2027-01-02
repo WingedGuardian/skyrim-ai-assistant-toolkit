@@ -10,7 +10,7 @@ import pytest
 
 from conftest import REPO, run_setup
 sys.path.insert(0, str(REPO / "tools"))
-from modding_harness import guarded_update  # noqa: E402
+from modding_harness import guarded_update, release  # noqa: E402
 from skyguard import update_check, upgrade_render  # noqa: E402
 from test_update_check import GitHub, _no_network, harness, install, zip_of  # noqa: E402,F401  (fixture + helpers)
 
@@ -127,10 +127,20 @@ def test_a_failed_apply_exits_1(tmp_path, monkeypatch, verified):
     assert out["recovery_verified"] is verified
 
 
-# With Antigravity, the candidate's setup refreshes the workspace hook (a changed timeout here) and the rollback's setup,
-# run from the restored toolkit, writes the installed registration back: the hook file is outside the update journal.
+@pytest.fixture
+def no_github_cli(monkeypatch):
+    """Without `gh` a release is taken on its digest and build info; a real one would ask GitHub about a fake release."""
+    which = release.shutil.which
+    monkeypatch.setattr(release.shutil, "which", lambda name, *args, **kw: None if name == "gh" else which(name, *args, **kw))
+
+
+NOT_CHECKED = "Release verification: NOT checked against GitHub attestation - digest and build info (gh unavailable)"
+
+
+# With Antigravity, the candidate's setup gives the workspace hook a second group, a shape that the installed setup does not
+# recognize and refuses. Its registration has to be back before that setup runs, in the user's own formatting.
 @pytest.mark.parametrize("antigravity", [False, True], ids=["plain", "antigravity"])
-def test_guarded_update_restores_reviewed_files_after_validation_fails(game_dir, monkeypatch, antigravity):
+def test_guarded_update_restores_reviewed_files_after_validation_fails(game_dir, monkeypatch, no_github_cli, antigravity):
     setup = run_setup(game_dir, args=("--agent", "antigravity") if antigravity else ())
     assert setup.returncode == 0, setup.stdout + setup.stderr
     (game_dir / "BUILD-INFO").write_bytes(b"commit=" + b"d" * 40 + b"\nversion=4.2.0\nbuilt-from=git archive\n")
@@ -142,19 +152,23 @@ def test_guarded_update_restores_reviewed_files_after_validation_fails(game_dir,
     names = (devcontainer, hook, update_check.CANARY, ".claude/settings.json", ".codex/hooks.json")
     if antigravity:
         antigravity_hook = game_dir / ".agents/hooks.json"
-        original_registration = antigravity_hook.read_bytes()
+        registration = dict(json.loads(antigravity_hook.read_bytes()), mine={"Stop": []})
+        original_registration = json.dumps(registration, indent=3).replace("\n", "\r\n").encode()
+        antigravity_hook.write_bytes(original_registration)
         installer = "tools/adapters/antigravity/install.py"
         names = (*names, installer)
     previous = {name: (REPO / name).read_bytes() for name in names}
     candidate = {**previous, hook: previous[hook] + b"\n# Reviewed candidate hook\n",
                  update_check.CANARY: b"# Candidate canary\n"}
     if antigravity:
-        candidate[installer] = previous[installer].replace(b"TIMEOUT_S = 40", b"TIMEOUT_S = 45")
+        candidate[installer] = previous[installer].replace(
+            b'"timeout": TIMEOUT_S}]}]}', b'"timeout": TIMEOUT_S}]}, {"matcher": "^(later_tool)$", "hooks": []}]}')
         assert candidate[installer] != previous[installer]
-    github = GitHub(body=zip_of("4.3.0", files=candidate))
+    github = GitHub(latest="4.5.0", body=zip_of("4.5.0", files=candidate))
     github.previous = zip_of("4.2.0", commit="d" * 40, files=previous)
     status, stage = harness(game_dir, "update-stage", http=github, monkeypatch=monkeypatch)
     assert status == 0, stage
+    assert NOT_CHECKED in stage["review"].splitlines()
     bundle = Path(stage["bundle"])
     choices = bundle.parent / "choices.json"
     review = json.loads((bundle / "complete.json").read_bytes())
@@ -168,8 +182,8 @@ def test_guarded_update_restores_reviewed_files_after_validation_fails(game_dir,
             steps.append("setup")
             result = run_setup(cwd, args=argv[2:])
             if antigravity and len(steps) == 1:
-                refreshed = json.loads(antigravity_hook.read_bytes())["skyrim-toolkit-guard"]["PreToolUse"][0]
-                assert refreshed["hooks"][0]["timeout"] == 45, result.stdout + result.stderr
+                refreshed = json.loads(antigravity_hook.read_bytes())["skyrim-toolkit-guard"]["PreToolUse"]
+                assert len(refreshed) == 2, result.stdout + result.stderr
             elif antigravity:
                 assert antigravity_hook.read_bytes() == original_registration, result.stdout + result.stderr
             return result
@@ -190,9 +204,58 @@ def test_guarded_update_restores_reviewed_files_after_validation_fails(game_dir,
                              monkeypatch=monkeypatch)
     assert status == 1 and result.get("recovery_verified") is True, result
     assert steps == ["setup", "candidate canary", "setup", "restored canary"]
+    assert NOT_CHECKED in result["report"].splitlines()
+    assert not (game_dir / guarded_update.FAILED_MARKER).exists()
     if antigravity:
+        put_back, _, not_restored = result["report"].partition("Not restored by rollback:")
+        assert "Local files put back as they were before the update (1):\n  .agents/hooks.json\n" in put_back
+        assert ".agents/hooks.json" not in not_restored
         assert antigravity_hook.read_bytes() == original_registration
         assert (game_dir / installer).read_bytes() == previous[installer]
+
+
+def updated(tmp_path, monkeypatch):
+    """A small install after a good update whose setup rewrote Antigravity's hook file -> (install, hook file, the result)."""
+    root = install(tmp_path)
+    (root / "tools/skyguard").mkdir()
+    (root / update_check.CANARY).write_bytes(b"# installed canary\n")
+    hooks = root / ".agents/hooks.json"
+    hooks.parent.mkdir()
+    hooks.write_bytes(b"{ }\r\n")
+    status, stage = harness(root, "update-stage", http=GitHub(latest="4.5.0"), monkeypatch=monkeypatch)
+    assert status == 0, stage
+    review = json.loads((Path(stage["bundle"]) / "complete.json").read_bytes())
+    choices = tmp_path / "choices.json"
+    choices.write_text(json.dumps({row["path"]: "candidate" for row in review["plan"]["files"]
+                                   if row["action"] == "preserve_collision"}))
+
+    def runner(argv, cwd, timeout):
+        if argv[1] == "setup.sh":
+            hooks.write_bytes(b'{"new": {}}\n')
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+    monkeypatch.setattr(guarded_update, "_default_run", runner)
+    status, result = harness(root, "update-apply", "--bundle", stage["bundle"], "--review-sha256", stage["review_sha256"],
+                             "--choices", str(choices), "--quiescent", "--accept-guard-changes", monkeypatch=monkeypatch)
+    assert status == 0, result
+    return root, hooks, result
+
+
+def test_a_good_update_says_what_was_not_checked_and_what_a_later_rollback_puts_back(tmp_path, monkeypatch, no_github_cli):
+    _, _, result = updated(tmp_path, monkeypatch)
+    assert NOT_CHECKED in result["report"].splitlines()
+    assert "  It also puts back .agents/hooks.json " in result["report"]
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["untouched", "edited-since"])
+def test_a_rollback_by_hand_puts_the_hook_file_back_unless_it_was_edited_since(tmp_path, monkeypatch, no_github_cli, edited):
+    root, hooks, result = updated(tmp_path, monkeypatch)
+    if edited:
+        hooks.write_bytes(b'{"new": {}, "mine": {}}\n')
+    status, rolled = harness(root, "upgrade-rollback", result["operation"], "--quiescent", monkeypatch=monkeypatch)
+    assert status == 0 and (root / "setup.sh").read_text() == "echo old\n", rolled
+    assert hooks.read_bytes() == (b'{"new": {}, "mine": {}}\n' if edited else b"{ }\r\n")
+    assert rolled["local_restored"] == ([] if edited else [".agents/hooks.json"])
+    assert list(rolled["local_kept"]) == ([".agents/hooks.json"] if edited else [])
 
 
 def test_stage_reviews_the_release_and_changes_nothing_installed(tmp_path, monkeypatch):
