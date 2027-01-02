@@ -161,10 +161,11 @@ def test_a_later_4x_snapshot_does_not_hide_a_3x_one(tmp_path):
 def test_a_failed_tasklist_is_not_no_game_for_the_daily_run(monkeypatch):
     daily = load("housekeep_daily_opus", "tools/housekeep_daily.py")
     monkeypatch.setattr(daily.sys, "platform", "win32")
-    monkeypatch.setattr(daily.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1, stdout=""))
-    assert daily.running_games(["SkyrimVR.exe"]) == ["SkyrimVR.exe"]
-    monkeypatch.setattr(daily.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout='"other.exe"'))
-    assert daily.running_games(["SkyrimVR.exe"]) == []
+    def denied():
+        raise OSError("access denied")
+    for programs, runs in ((denied, True), (lambda: ["other.exe"], False), (lambda: ["skyrimvr.EXE"], True)):
+        monkeypatch.setattr(daily, "_windows_programs", programs)
+        assert daily.running_games(["SkyrimVR.exe"]) == (["SkyrimVR.exe"] if runs else [])
 
 
 def test_a_failed_tasklist_or_the_game_holds_vr_preparation(monkeypatch):
