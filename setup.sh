@@ -1321,6 +1321,12 @@ fi
 # "Skyrim & Mods" re-inserted the placeholder, so CLAUDE.md grew on every run), and `\` and the `|` delimiter are
 # special too. The same escape the interpreter path gets above.
 sed_repl() { printf '%s' "$1" | sed -e 's/[\\|&]/\\&/g'; }
+doc_names() {  # $1 = text of the instructions, $2 = folder -> does the text name that folder, not one that begins like it?
+    local folder
+    folder=$(printf '%s' "$2" | tr '\134' '/'); folder=${folder%/}
+    printf '%s' "$1" | tr '\134' '/' | grep -qF -e "$folder/" -e "$folder\`"
+}
+DOC_WARNINGS=""
 DOC_PLACEHOLDERS='{{GAME_ROOT}}\|{{CONFIG_DIR}}\|{{LOADORDER_DIR}}\|{{SKYRIM_FOLDER}}\|{{MOD_MANAGER_PATHS}}'
 for DOC in CLAUDE.md AGENTS.md; do
 case "$DOC" in
@@ -1375,9 +1381,14 @@ MMEOF
     echo "  Configured with your paths (Skyrim folder: $SKYRIM_FOLDER)."
 else
     echo "  Already configured."
-    if [ -n "$CONFIG_DIR" ] && ! grep -qF "$CONFIG_DIR" "$GAME_DIR/$DOC"; then
-        echo "  !! $DOC still names older folders: the guard follows skyrim-paths.env ($CONFIG_DIR), but this file was"
-        echo "  !! filled in once. Tell your agent the current folder, or re-extract $DOC and re-run setup."
+    # Said, not corrected here: a toolkit update cannot be rolled back once a file it wrote has changed. Repeated at the
+    # end, because an update's report shows only the last lines of this output.
+    DOC_SETTINGS=$(grep -m1 '^- \*\*User INI configs\*\*' "$GAME_DIR/$DOC" || cat "$GAME_DIR/$DOC")
+    DOC_LOADORDER=$(grep -m1 '^- \*\*Load order\*\*' "$GAME_DIR/$DOC" || true)
+    if { [ -n "$CONFIG_DIR" ] && ! doc_names "$DOC_SETTINGS" "$CONFIG_DIR"; } \
+       || { [ -n "$DOC_LOADORDER" ] && ! doc_names "$DOC_LOADORDER" "$LOADORDER_DIR"; }; then
+        echo "  !! It names other folders than the ones found now: see the warning at the end."
+        DOC_WARNINGS="$DOC_WARNINGS  - WARNING: $DOC still names an older settings or load-order folder, so your agent would read and edit the wrong files. Tell it the current ones: settings $CONFIG_DIR, load order $LOADORDER_DIR. Or extract $DOC from the toolkit zip again and re-run setup."$'\n'
     fi
 fi
 done
@@ -1600,7 +1611,7 @@ if [ -f "$GAME_DIR/AGENTS.md" ] && ! grep -q "$DOC_PLACEHOLDERS" "$GAME_DIR/AGEN
 # code reported a 3.x upgrade or a lost hook as a success (review 2026-11-04).
 SETUP_PROBLEMS=""
 # Said in the final summary without failing the run (an update must not fail over a hook the user set up by hand).
-SETUP_WARNINGS="$MBX_WARNING"
+SETUP_WARNINGS="$DOC_WARNINGS$MBX_WARNING"
 ANTIGRAVITY_READY=""
 AG_DISABLED="  - WARNING: Antigravity's hook is registered but disabled (\"enabled\": false in .agents/hooks.json): Antigravity is NOT guarded."$'\n'
 

@@ -173,6 +173,45 @@ def test_profile_inis_switched_off_in_mo2_are_not_used(portable_mo2, tmp_path, v
     assert "INIs" not in key_path(game, "MO2 profile")
 
 
+def test_an_update_that_moves_the_settings_folder_says_so_in_its_report(portable_mo2, tmp_path):
+    """An update fills in CLAUDE.md before setup looks for the folders, and its report keeps the end of setup's output
+    only. Setup must not correct CLAUDE.md itself: a rollback refuses a file that changed after the update wrote it."""
+    from modding_harness import guarded_update
+    game, _, mods = portable_mo2
+    settings = mods / "profiles" / "Nolvus Awakening" / "settings.ini"
+    settings.write_text("[General]\nLocalSettings=true\n", encoding="utf-8")
+    env = _windows_folders(tmp_path, "Skyrim Special Edition")
+    assert run_setup(game, env_overrides=env).returncode == 0
+    filled_in = (game / "CLAUDE.md").read_bytes()
+    settings.write_text("[General]\nLocalSettings=false\n", encoding="utf-8")
+    r = run_setup(game, env_overrides=env, args=GUARDED)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    report = "\n".join(guarded_update._tail(r.stdout))
+    assert "CLAUDE.md still names an older" in report
+    assert _recorded(game, "SKYRIM_CONFIG_DIR").endswith("/My Games/Skyrim Special Edition")
+    assert "settings {},".format(_recorded(game, "SKYRIM_CONFIG_DIR")) in report
+    assert (game / "CLAUDE.md").read_bytes() == filled_in
+
+
+@pytest.mark.parametrize("label,old,new,said", [
+    ("User INI configs", "Skyrim VR/", "Skyrim VR/", False),
+    ("User INI configs", "Skyrim VR/", "Skyrim VR MS/", True),           # a longer name that holds the current one
+    ("Load order", "Skyrim VR/", "Skyrim Special Edition/", True),
+], ids=["current", "other-settings-folder", "other-load-order-folder"])
+def test_setup_says_when_the_filled_in_instructions_name_another_folder(tmp_path, label, old, new, said):
+    from conftest import make_game
+    game = make_game(tmp_path)
+    env = _windows_folders(tmp_path, "Skyrim VR")
+    assert run_setup(game, env_overrides=env, args=("--agent", "claude")).returncode == 0
+    line = key_path(game, label)
+    assert old in line
+    doc = game / "CLAUDE.md"
+    doc.write_bytes(doc.read_bytes().replace(line.encode("utf-8"), line.replace(old, new).encode("utf-8")))
+    r = run_setup(game, env_overrides=env, args=("--agent", "claude"))
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    assert ("CLAUDE.md still names an older" in r.stdout) is said
+
+
 def test_byte_array_wrapping_is_unwrapped(portable_mo2):
     """Regression, v3.5.4: MO2 writes gamePath and selected_profile as
     `@ByteArray(...)`. Not unwrapping it meant the comparison could never match
