@@ -37,6 +37,8 @@ Files that have to go back after EVERY queued run stand in <toolkit>/.claude/hea
 (the user's own list, never shipped; no file means no list). They are treated like `--game-file`. A file that does not exist is
 skipped; any other line that cannot be protected stops the run before it queues. A database is refused on every list: this
 launcher looks after SkyrimNet's itself (below), and any other is backed up by hand while no program has it open.
+A game file goes back to what it was when the turn came. An edit the user makes to it after that is undone too, also while
+`--hold` waits for their go and when they decline; the restore's `reset` and `after_run` name the file and the kept edit.
 The held turn is bound to the process that exited, so after 30 quiet minutes another session may release it, unless
 it listed files: then it waits until `python tools/shared_claims.py restore --owner NAME` has run.
 A runner that takes the turn with its own process may start `run --owner NAME --parent-turn` as its child and keep
@@ -1791,6 +1793,16 @@ def restoration_unfinished(before) -> bool:
     return RESTORE_UNFINISHED
 
 
+def turn_lists_files(owner) -> bool:
+    """True when OWNER's turn backed up files, also those of the user's own list, or when that cannot be read (`restore`
+    then says so itself)."""
+    import shared_claims
+    try:
+        return bool(shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path(owner=owner))))
+    except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError):
+        return True
+
+
 def keep_claims_for_restore(owner) -> None:
     """Keep the claims AND say so in the ledger: the run's process exits now, and without the mark another session
     could release-stale them after 30 quiet minutes (review 2026-12-08). The mark lapses once state.json is gone."""
@@ -1801,14 +1813,16 @@ def keep_claims_for_restore(owner) -> None:
         except (Refused, shared_claims.Refused, OSError, ValueError) as e:
             print("WARNING: the kept claims could not be marked ({}); after 30 quiet minutes another session may "
                   "release them".format(e), file=sys.stderr)
+    # `off` undoes what this launcher changed. The files the turn backed up go back with a command of their own.
+    listed = ", then `python tools/shared_claims.py restore --owner {}`".format(owner) if owner and turn_lists_files(owner) else ""
     print("WARNING: restoration has not finished, so {}'s claims are KEPT: no other session may launch on a "
-          "half-restored install. Finish with `python tools/vr-headless.py off` (or `stop`), then release each slot it holds with "
-          "`python tools/shared_claims.py release SLOT --owner {}`".format(owner or "this run", owner or "NAME"),
+          "half-restored install. Finish with `python tools/vr-headless.py off` (or `stop`){}, then release each slot it holds with "
+          "`python tools/shared_claims.py release SLOT --owner {}`".format(owner or "this run", listed, owner or "NAME"),
           file=sys.stderr)
     # The exit code cannot carry this: 2 is also an ordinary refusal, after which a runner restores and releases.
     print(json.dumps({"restoration_unfinished": {
         "owner": owner, "state": str(state_dir() / "state.json"),
-        "next": "finish with `off` (or `stop`); do not release the turn before that"}}), flush=True)
+        "next": "finish with `off` (or `stop`){}; do not release the turn before that".format(listed)}}), flush=True)
     if PARENT_TURN:
         print("WARNING: this run was started under its parent's turn: that parent must NOT release the turn until "
               "`off` has finished, whatever it does with its own listed files", file=sys.stderr)

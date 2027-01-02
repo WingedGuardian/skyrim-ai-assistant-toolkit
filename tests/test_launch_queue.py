@@ -1175,6 +1175,45 @@ def test_an_unfinished_restoration_is_also_said_in_a_line_a_parent_can_read(L, m
     assert line["restoration_unfinished"]["owner"] == "t" and "do not release" in line["restoration_unfinished"]["next"]
 
 
+@pytest.mark.parametrize("listed", [True, False], ids=["files-listed", "nothing-listed"])
+def test_the_steps_after_an_unfinished_clean_up_end_the_turn(L, standing, tmp_path, monkeypatch, capsys, listed):
+    """`off` undoes the launcher's own changes only, and a slot is not released before the turn's files are back. For a turn
+    without files `restore` refuses, so it is not named there."""
+    vrh, state = _vrh(), tmp_path / "state" / "state.json"
+    state.parent.mkdir()
+    state.write_text("{}")
+    monkeypatch.setattr(vrh, "state_dir", lambda: state.parent)
+    if not listed:
+        sc.STANDING_FILES.unlink()
+    vrh.wait_for_turn("me", "background", "r", None, 1, sleep=lambda s: None)
+    vrh.seal_test_files("me")
+    standing.write_bytes(b"a=2\n")
+    capsys.readouterr()
+    vrh.keep_claims_for_restore("me")
+    said = capsys.readouterr()
+    step = "`python tools/shared_claims.py restore --owner me`"
+    following = json.loads(said.out.strip().splitlines()[-1])["restoration_unfinished"]["next"]
+    if listed:
+        assert said.err.index("vr-headless.py off") < said.err.index(step) < said.err.index("release SLOT --owner me")
+        assert following.index("`off`") < following.index(step) < following.index("do not release")
+    else:
+        assert "restore --owner" not in said.err + following
+    state.unlink()                                          # what `off` ends with
+    if listed:
+        sc.restore("me")
+    for slot in sc.SLOTS:
+        sc.release(slot, "me")
+    assert standing.read_bytes() == (b"a=1\n" if listed else b"a=2\n")
+
+
+def test_a_turn_that_cannot_be_read_counts_as_one_with_files(L):
+    """Naming the restore once too often costs a refusal; leaving it out would keep the game's version of the files."""
+    vrh = _vrh()
+    assert vrh.turn_lists_files("me") is False
+    L.write_text("{not json", encoding="utf-8")
+    assert vrh.turn_lists_files("me") is True
+
+
 def test_joining_and_leaving_a_parents_turn(L, tmp_path):
     _parent_turn(L, tmp_path, pid=4242, start="s")
     alive = lambda pid, start: pid in (4242, ME)

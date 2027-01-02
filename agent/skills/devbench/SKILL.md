@@ -67,15 +67,17 @@ an X4 session on one machine, never start a game over each other (one queue per 
 tools/skyrim-launch.py run --owner <your session name> --queue [--test-file PATH]... [--game-file PATH]...` on SE/AE
 (it starts skse64_loader.exe and refuses without it; `--vanilla` starts SkyrimSE.exe, so without SKSE; the game window opens on the user's desktop and may
 take focus, so say so when asking; DevBench answers on 8920). It waits its turn, claims both
-shared slots for that owner, runs, and releases them afterwards (kept if restoration fails: until `off` succeeds on
-VR, until `shared_claims.py restore --owner NAME` on SE/AE; the run then exits 3).
+shared slots for that owner, runs, and releases them afterwards. It keeps them if restoration
+fails: do what its output then names, on VR `off` first, then on every version `shared_claims.py restore --owner NAME` if the turn
+backed up files (those of the user's list below count too).
 To reconfirm a delayed launch, add `--hold`: it stops at the turn with exit 10 and prints the exact next command.
 After the user confirms, run the printed command (VR: `run --desktop <same> --owner <same>` plus `--park`/`--emu` if
 used; SE/AE: `run --owner <same>`) within 30 minutes,
 leaving out `--queue`, `--hold`, `--approved-at`, `--reason`, `--queue-timeout`, `--undisturbed`, `--test-file` and `--game-file`: the
 held turn already carries them. If the user declines, run the `if_declined` commands it printed (restore, then
-release). A slot held by another owner is a live claim:
-never clear it; `python tools/shared_claims.py status` shows who holds it, and `release-stale` frees one only when it
+release). That `restore` also undoes what the user changed in a listed game file since the turn came. It prints JSON only: when
+`reset` is not empty, tell the user which files those are and where `after_run` keeps their version.
+A slot held by another owner is a live claim: never clear it; `python tools/shared_claims.py status` shows who holds it, and `release-stale` frees one only when it
 reports `quiet-releasable`. With a machine pin (one ledger for the whole machine), `run` and `launch` refuse without a
 held turn. A user's own play session hands its turn to the game with `shared_claims.py bind-play --owner NAME --pid
 GAME_PID`, which frees as soon as that game closes.
@@ -120,8 +122,9 @@ line (UTF-8; quotes and `%NAME%` are allowed; a line that starts with `#` is a c
 empty: when a run turns out to have changed a mod's settings, offer to add that file. The launchers and `shared_claims.py run`
 treat its files like `--game-file` and print `standing_game_files`: what the list added and what it skipped because it does not
 exist. Any other line that cannot be protected (no full path, a save, a database, a folder, a link) stops every run until it is
-corrected. Tell the user what being listed means: an edit they make to such a file while a test runs is undone too (`RESET` names
-the kept version), so only files that the game rewrites by itself belong there. On a Mod Organizer 2 install the launchers start
+corrected. Tell the user what being listed means: an edit they make to such a file is undone too, from the moment a test has its
+turn, also while it waits for their go, until the restore (the launcher's `RESET` line, or `after_run` in the output of
+`restore`, names the kept version), so only files that the game rewrites by itself belong there. On a Mod Organizer 2 install the launchers start
 the game without its mods, so there the list only matters for files in the real game folder or under Documents.
 **A database is refused on every list** (`--test-file`, `--game-file` and this one): `.db`, `.sqlite`, `.sqlite3` and their `-wal`,
 `-shm` and `-journal` files may be half written when the game closes. `vr-headless` looks after SkyrimNet's itself; back any

@@ -16,7 +16,9 @@ queue. The SE/AE counterpart of tools/vr-headless.py (Skyrim VR), with the same 
     rewrites during the run that must go back, e.g. SkyrimNet's settings; never saves) are backed up when the turn
     starts. So are the files in <toolkit>/.claude/headless-game-files.txt: the user's own list, one full path per line, of game
     files that go back after EVERY queued run (never shipped; no file means no list). A database is refused on every list: it may
-    be half written when the game closes, so back it up by hand while no program has it open.
+    be half written when the game closes, so back it up by hand while no program has it open. A game file goes back to what it
+    was when the turn came. An edit the user makes to it after that is undone too, also while `--hold` waits for their go and
+    when they decline; the restore's `reset` and `after_run` name the file and the kept edit.
     `--hold` stops at the turn (exit 10) for a launch the user reconfirms; the reconfirmed run then goes WITHOUT --queue and
     takes over the held turn (a second turn would back the files up again).
  3. It seals the listed files and starts the game: skse64_loader.exe, and refuses without it (`--vanilla`
