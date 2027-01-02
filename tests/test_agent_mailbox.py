@@ -148,12 +148,51 @@ class Registration(unittest.TestCase):
         self.assertIn("left in place", self.out)
         self.assertFalse((self.tool.STATE / "REMOVED-claude").exists())
 
-    def test_remove_after_the_entry_was_deleted_by_hand_keeps_it_out_of_later_setups(self):
+    SETTINGS = ".claude/settings.local.json"
+
+    def test_remove_without_a_record_names_everything_that_stays_for_claude_code(self):
+        self.run_tool("setup", "--hosts", "claude")
+        self.lose_receipts("claude-*")
+        self.assertEqual(self.run_tool("remove", "--hosts", "claude"), 1)
+        for part in (".mcp.json", '"agent-mailbox" in enabledMcpjsonServers', '"mcp__agent-mailbox" in permissions.allow', self.SETTINGS):
+            self.assertIn(part, self.out)
+
+    def test_remove_names_the_approvals_that_stay_after_the_server_itself_is_gone(self):
+        """They would approve whatever server gets this name next. The server is out, so later setups leave it out."""
+        self.run_tool("setup", "--hosts", "claude")
+        self.lose_receipts("claude-*settings*")
+        before = (self.root / self.SETTINGS).read_bytes()
+        self.assertEqual(self.run_tool("remove", "--hosts", "claude"), 1)
+        self.assertFalse((self.root / ".mcp.json").exists())
+        self.assertEqual((self.root / self.SETTINGS).read_bytes(), before)
+        self.assertIn('left in place: "agent-mailbox" in enabledMcpjsonServers and "mcp__agent-mailbox" in permissions.allow', self.out)
+        self.assertIn(self.SETTINGS, self.out)
+        self.assertEqual(self.run_tool("remove", "--hosts", "codex"), 0)            # the file is Claude Code's alone
+        self.run_tool("setup", "--unless-removed", "--hosts", "claude")
+        self.assertIn("claude: left out", self.out)
+
+    def test_remove_names_only_the_approval_that_stays(self):
+        settings = self.root / self.SETTINGS
+        settings.parent.mkdir()
+        for content, named in (({"enabledMcpjsonServers": ["agent-mailbox"], "permissions": {"deny": ["x"]}}, "enabledMcpjsonServers"),
+                               ({"permissions": {"allow": ["mcp__agent-mailbox", "Bash(ls)"]}}, "permissions.allow"),
+                               ({"enabledMcpjsonServers": "agent-mailbox", "permissions": None}, None)):
+            with self.subTest(content):
+                settings.write_text(json.dumps(content), encoding="utf-8")
+                self.assertEqual(self.run_tool("remove", "--hosts", "claude"), 1 if named else 0)
+                self.assertEqual([key for key in ("enabledMcpjsonServers", "permissions.allow") if key in self.out],
+                                 [named] if named else [])
+
+    def test_remove_after_what_stayed_was_deleted_by_hand_keeps_it_out_of_later_setups(self):
         self.run_tool("setup", "--hosts", "claude")
         self.lose_receipts("claude-*")
         self.run_tool("remove", "--hosts", "claude")
         (self.root / ".mcp.json").unlink()
+        self.assertEqual(self.run_tool("remove", "--hosts", "claude"), 1)           # the approvals were overlooked
+        self.assertIn(self.SETTINGS, self.out)
+        (self.root / self.SETTINGS).write_text("{}", encoding="utf-8")
         self.assertEqual(self.run_tool("remove", "--hosts", "claude"), 0)
+        self.assertNotIn("left in place", self.out)
         self.run_tool("setup", "--unless-removed", "--hosts", "claude")
         self.assertIn("claude: left out", self.out)
         self.assertFalse((self.root / ".mcp.json").exists())

@@ -131,6 +131,8 @@ Setup keeps a backup of every file it changes in `.skyguard/agent-mailbox/`. It 
 `agent-mailbox` entry it did not write. Removal puts back the original file when nothing else has changed it since.
 Without that folder's record there is no proof that the toolkit wrote an entry, even when it looks the same. `remove` then
 leaves it in place, says so and exits 1. To get rid of it, delete the entry by hand and run `remove` again: that also keeps
-later setup runs from adding it back.
+later setup runs from adding it back. For Claude Code the same goes for the two approvals in `.claude/settings.local.json`,
+`agent-mailbox` in `enabledMcpjsonServers` and `mcp__agent-mailbox` in `permissions.allow`. `remove` names those that stay, also when
+the server itself is gone: delete them too, or Claude Code will use the next server of that name without asking.
 
 Sessions that were already running when you set it up do not have the tools: start a new session.

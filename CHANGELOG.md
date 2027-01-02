@@ -32,7 +32,8 @@
 - **A message that Codex lost three times is not handed over again.** Each time could start a turn that you pay for. It stays
   unread, and its sender is told.
 - **Removing the mailbox says what it left.** Without the toolkit's record of its own entry, `agent-mailbox.py remove` said "not
-  set up" while the server was still registered. Now it names the file and what to do.
+  set up" while the server was still registered. Now it names the file and what to do, and for Claude Code also the approvals
+  that stay in `.claude/settings.local.json`.
 - **Removing the mailbox keeps what you added to its Codex entry.** It stops and says so, where your settings were left without
   the entry they belong to.
 - **A failed update gives Antigravity's hook file back as it was** (#89). When a release had changed the entry's shape, the
