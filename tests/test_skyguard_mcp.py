@@ -557,9 +557,9 @@ def test_vr_outranks_the_other_game_folders(tmp_path):
     assert save_exists("Existing", paths.roots("C:/t11/x", "", {}), env) is False
 
 
-@pytest.mark.parametrize("game", ["Skyrim Special Edition GOG", "Skyrim Special Edition EPIC"])
+@pytest.mark.parametrize("game", ["Skyrim Special Edition GOG", "Skyrim Special Edition EPIC", "Skyrim Special Edition MS"])
 def test_the_gog_and_epic_se_folders_are_documents_fallbacks(tmp_path, game):
-    """GOG and Epic SE/AE keep their saves under their own My Games folder (SKSE64's SAVE_FOLDER_NAME): a DevBench
+    """GOG, Epic and Game Pass SE/AE keep their saves under their own My Games folder (SKSE64's SAVE_FOLDER_NAME): a DevBench
     save over an existing save there must still be recognised as one."""
     env = _home(tmp_path, game)
     r = paths.roots("C:/t11/x", "", {})

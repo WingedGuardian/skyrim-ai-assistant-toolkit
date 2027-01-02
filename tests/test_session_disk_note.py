@@ -58,6 +58,31 @@ def test_no_note_adds_nothing_to_the_banner(tmp_path):
     assert "DISK:" in _start(with_note, "claude", "session-kb-guard", payload).stdout.decode("utf-8")
 
 
+START = {"claude": ("session-kb-guard", '{"session_id": "s1", "source": "startup"}'),
+         "codex": ("session-start", '{"hook_event_name": "SessionStart", "source": "startup"}')}
+
+
+@pytest.mark.parametrize("agent", START)
+def test_the_session_start_names_the_game_it_is_about(tmp_path, monkeypatch, agent):
+    """Advice for AE, SE and VR differs: the edition is read from the program at every start, never remembered."""
+    monkeypatch.setenv("SKYRIM_GAME_ROOT", str(tmp_path))
+    assert "GAME:" not in _start(tmp_path, agent, *START[agent]).stdout.decode("utf-8")
+    (tmp_path / "SkyrimVR.exe").write_bytes(b"")
+    (tmp_path / "steam_api64.dll").write_bytes(b"")
+    r = _start(tmp_path, agent, *START[agent])
+    assert r.returncode == 0, r.stderr
+    assert "GAME: Skyrim VR (Steam), " in r.stdout.decode("utf-8")
+
+
+def test_a_game_that_cannot_be_described_never_costs_the_session_start(monkeypatch):
+    import skyrim_paths
+
+    def broken(environ=None):
+        raise RuntimeError("broken")
+    monkeypatch.setattr(skyrim_paths, "describe", broken)
+    assert run._game_note() == ""
+
+
 def _markers(monkeypatch, *keep):
     """Exactly the named test markers set (the launcher sets HARNESS_FIXTURE_ROOT too, which would mask a clause)."""
     for k in ("PYTEST_CURRENT_TEST", "HARNESS_FIXTURE_ROOT", "HOUSEKEEP_REAL_BIN_IN_TESTS", "SKYGUARD_HOUSEKEEP_SWEEP"):

@@ -35,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from housecarl_integration import Refusal                       # noqa: E402
 from housecarl_integration.order import BASE, parse_plugins, plugin_header   # noqa: E402
 import skyrim_paths                                              # noqa: E402
+from skyrim_paths import mo2_folders                             # noqa: E402
 from skyguard import paths as sg_paths                           # noqa: E402
 
 FULL_SLOTS = 254          # load-order indexes 00-FD; FE holds the light plugins
@@ -60,26 +61,6 @@ def implicit_masters(game: Path, data: Path):
             if name and (data / name).is_file() and name.casefold() not in {n.casefold() for n in names}:
                 names.append(name)
     return names
-
-
-def mo2_folders(environ):
-    """Enabled MO2 mod folders (highest priority first) and overwrite, from the toolkit's paths file. Empty off MO2."""
-    cfg = sg_paths.read_install(str(skyrim_paths.TOOLKIT_ROOT), environ)
-    mods, overwrite = cfg.first('SKYRIM_MO2_MODS'), cfg.first('SKYRIM_MO2_OVERWRITE')
-    profile = cfg.first('SKYRIM_LOADORDER_DIR')
-    if not mods:
-        return [], None
-    folders = []
-    modlist = Path(profile) / 'modlist.txt' if profile else None
-    if modlist is not None and modlist.is_file():
-        for line in modlist.read_text(encoding='utf-8-sig', errors='replace').splitlines():
-            if line.startswith('+'):
-                folders.append(Path(mods) / line[1:].strip())
-    else:
-        return None, 'MO2 is configured but its profile modlist.txt was not found: enabled mods unknown'
-    if overwrite:
-        folders.insert(0, Path(overwrite))
-    return folders, None
 
 
 def locate(name, data: Path, folders):

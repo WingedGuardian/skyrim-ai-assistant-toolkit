@@ -247,8 +247,9 @@ def test_the_settings_folder_name_is_the_one_setup_chose(monkeypatch, tmp_path):
     assert update_check.render_config(tmp_path)["skyrim_folder"] == "Skyrim Special Edition"
 
 
-def test_render_config_keeps_a_store_folder(monkeypatch, tmp_path):
-    """Parity audit 2026-12-09: a GOG or Epic SE/AE install's settings folder is 'Skyrim Special Edition GOG' / 'EPIC';
+@pytest.mark.parametrize("folder", ["Skyrim Special Edition GOG", "Skyrim Special Edition EPIC", "Skyrim Special Edition MS"])
+def test_render_config_keeps_a_store_folder(monkeypatch, tmp_path, folder):
+    """Parity audit 2026-12-09: a GOG, Epic or Game Pass SE/AE install has its own settings folder;
     the updater turned it back into the Steam name when re-rendering the hook config."""
     from skyguard import paths
 
@@ -256,14 +257,14 @@ def test_render_config_keeps_a_store_folder(monkeypatch, tmp_path):
         malformed = False
 
         def first(self, key):
-            return {"SKYRIM_CONFIG_DIR": (tmp_path / "Docs/My Games/Skyrim Special Edition GOG").as_posix(),
-                    "SKYRIM_LOADORDER_DIR": (tmp_path / "Local/Skyrim Special Edition GOG").as_posix(),
-                    "SKYRIM_DOCUMENTS_DIR": (tmp_path / "Docs/My Games/Skyrim Special Edition GOG").as_posix(),
+            return {"SKYRIM_CONFIG_DIR": (tmp_path / "Docs/My Games" / folder).as_posix(),
+                    "SKYRIM_LOADORDER_DIR": (tmp_path / "Local" / folder).as_posix(),
+                    "SKYRIM_DOCUMENTS_DIR": (tmp_path / "Docs/My Games" / folder).as_posix(),
                     "SKYRIM_GAME_ROOT": tmp_path.as_posix()}.get(key, "")
     (tmp_path / "SkyrimSE.exe").write_bytes(b"")
     monkeypatch.setattr(paths, "read_install", lambda root, env: Cfg())
     monkeypatch.setattr(update_check, "_bash", lambda: "C:/Program Files/Git/bin/bash.exe")
-    assert update_check.render_config(tmp_path)["skyrim_folder"] == "Skyrim Special Edition GOG"
+    assert update_check.render_config(tmp_path)["skyrim_folder"] == folder
 
 
 def test_the_note_is_shown_once_per_version_from_the_cache(tmp_path):
@@ -302,6 +303,27 @@ def test_an_mo2_render_config_names_the_profile_the_settings_live_in(tmp_path):
     assert manager == {"kind": "mo2", "instance": instance.as_posix(), "profile": "Survival",
                        "mods": (instance / "mods").as_posix(), "overwrite": (instance / "overwrite").as_posix(),
                        "profile_dir": profile.as_posix()}
+
+
+def test_an_mo2_profile_without_its_own_inis_can_still_be_updated(tmp_path):
+    """With profile-specific INIs off, the settings are in Documents. The update named "Skyrim VR" as the profile, and
+    the renderer refused every update of such an install."""
+    from skyguard import upgrade_render
+    instance = tmp_path / "MO2"
+    profile = instance / "profiles" / "Survival"
+    profile.mkdir(parents=True)
+    (profile / "modlist.txt").write_text("+Mod\n", encoding="utf-8")
+    documents = tmp_path / "My Games" / "Skyrim VR"
+    root = install(tmp_path, paths={"SKYRIM_GAME_ROOT": (tmp_path / "Skyrim VR").as_posix(),
+                                    "SKYRIM_CONFIG_DIR": documents.as_posix(),
+                                    "SKYRIM_DOCUMENTS_DIR": documents.as_posix(),
+                                    "SKYRIM_LOADORDER_DIR": profile.as_posix(),
+                                    "SKYRIM_MO2_MODS": (instance / "mods").as_posix(),
+                                    "SKYRIM_MO2_OVERWRITE": (instance / "overwrite").as_posix()})
+    data = update_check.render_config(root)
+    assert (data["mod_manager"]["profile"], data["mod_manager"]["profile_dir"]) == ("Survival", profile.as_posix())
+    assert data["config_dir"] == documents.as_posix()
+    upgrade_render._config(root, data)          # raises on any value it would refuse
 
 
 def test_no_recorded_settings_folder_refuses_rather_than_guessing(tmp_path):

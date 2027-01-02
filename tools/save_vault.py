@@ -75,7 +75,7 @@ STALE_S = 120          # above this age, the watch lock distinguishes stalled fr
 BEAT_S = 30            # a pass longer than this refreshes the heartbeat as it goes
 FOLDER_REFRESH_S = 300
 MARKED_DEPTH = 4
-BUSY_PROCESSES = ("skyrimvr.exe", "skyrimse.exe", "skyrim.exe", "vrserver.exe", "vrcompositor.exe")
+BUSY_PROCESSES = ("skyrimvr.exe", "skyrimse.exe", "skyrim.exe", "tesv.exe", "vrserver.exe", "vrcompositor.exe")
 CAPTURE_RETRIES = 3
 DEFAULT_RESERVE_GB = 2    # the store's own default (preservation.DEFAULT_RESERVE); SAVE_VAULT_RESERVE_GB overrides
 

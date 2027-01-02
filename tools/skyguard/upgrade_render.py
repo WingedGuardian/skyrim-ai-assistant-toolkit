@@ -21,7 +21,7 @@ STOCK = ("- **Mod manager**: stock layout (Vortex or manual) — mods deploy the
 MO2 = """- **Mod manager**: **Mod Organizer 2** — instance `{instance}/`, profile `{profile}`
 - **MO2 mods**: `{mods}/<mod-name>/` — the REAL location of every installed mod's files
 - **MO2 overwrite**: `{overwrite}/` — catches files written to Data/ during a session
-- **MO2 profile**: `{profile_dir}/` — this profile's INIs, `loadorder.txt`, `plugins.txt`
+- **MO2 profile**: `{profile_dir}/` — this profile's `loadorder.txt` and `plugins.txt`
 
 > **⚠ MO2 has no real `Data/` folder.** It builds a *virtual* one at launch by merging the stock
 > game folder, each enabled mod's folder, and `overwrite/` (highest priority). The `Data/` path
@@ -71,7 +71,10 @@ def _config(root, config):
           set(manager) == {"kind", "instance", "profile", "mods", "overwrite", "profile_dir"}):
         manager = {**manager, **{name: _path(manager[name]) for name in ("instance", "mods", "overwrite", "profile_dir")},
                    "profile": _text(manager["profile"])}
-        if any(_path_key(data[name]) != _path_key(manager["profile_dir"]) for name in ("config_dir", "loadorder_dir")):
+        # A profile without its own INIs has its settings in the game's folder under My Games.
+        in_my_games = Path(data["config_dir"]).name in paths.GAME_FOLDERS
+        in_profile = ("loadorder_dir",) if in_my_games else ("config_dir", "loadorder_dir")
+        if any(_path_key(data[name]) != _path_key(manager["profile_dir"]) for name in in_profile):
             raise ValueError("MO2 instructions must use the named profile for configs and load order")
         data["block"] = MO2.format(**manager)
     else:

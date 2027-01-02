@@ -10,6 +10,8 @@ health for a log nobody was asking about.
 
 from __future__ import annotations
 
+import json
+import os
 import sys
 from pathlib import Path
 
@@ -254,3 +256,145 @@ def test_nothing_found_says_what_to_do(tmp_path):
                                         "ProgramFiles": str(tmp_path / "none")})
     assert path is None
     assert "SEVENZIP" in why and "installing-tools.md" in why and "26.00" in why
+
+
+# --------------------------------------------------------------------------
+# describe(): edition, exact version, store and mod manager, read from the game folder each time
+# --------------------------------------------------------------------------
+
+def program(version=""):
+    """An executable that reports VERSION the way the game's own does, or nothing readable."""
+    if not version:
+        return b"MZ"
+    return b"MZ" + "ProductVersion".encode("utf-16-le") + b"\0\0" * 2 + version.encode("utf-16-le") + b"\0" * 8
+
+
+@pytest.fixture
+def described(tmp_path, monkeypatch):
+    """Describe a game folder holding FILES ({name: bytes}), with PATHS_FILE as the toolkit's recorded paths."""
+    def run(files, paths_file=""):
+        root = tmp_path / "game"
+        for name, data in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(data)
+        monkeypatch.setattr(skyrim_paths, "TOOLKIT_ROOT", toolkit_with_env(tmp_path, paths_file))
+        return skyrim_paths.describe({"SKYRIM_GAME_ROOT": str(root)})
+    return run
+
+
+@pytest.mark.parametrize("files,edition,version", [
+    ({"SkyrimSE.exe": program("1.5.97.0")}, "SE", "1.5.97"),
+    ({"SkyrimSE.exe": program("1.6.318.0")}, "AE", "1.6.318"),
+    ({"SkyrimSE.exe": program("1.7.104.0")}, "AE", "1.7.104"),
+    ({"SkyrimVR.exe": program("1.4.15.0")}, "VR", "1.4.15"),
+    ({"SkyrimSE.exe": program()}, "SE or AE", ""),
+    ({"SkyrimVR.exe": program()}, "VR", ""),
+    ({"SkyrimSE.exe": program("1.6.1170.0"), "SkyrimVR.exe": program("1.4.15.0")}, "", ""),
+    ({"TESV.exe": program("1.9.32.0")}, "", ""),
+])
+def test_describe_reads_the_edition_and_version_from_the_program(described, files, edition, version):
+    found = described(files)
+    assert (found["edition"], found["version"]) == (edition, version)
+
+
+@pytest.mark.parametrize("files,store", [
+    (["steam_api64.dll"], "Steam"),
+    (["steam_api64.dll", "Galaxy64.dll"], "Steam"),
+    (["goggame-1711230643.info"], "GOG"),
+    (["Galaxy64.dll"], "GOG"),
+    (["EOSSDK-Win64-Shipping.dll"], "Epic"),
+    (["appxmanifest.xml"], "Microsoft Store"),
+    ([], ""),
+])
+def test_describe_names_the_store(described, files, store):
+    assert described({"SkyrimSE.exe": program(), **{name: b"" for name in files}})["store"] == store
+
+
+VORTEX = {"Data/vortex.deployment.json": b"{}"}
+
+
+@pytest.mark.parametrize("files,mods,manager", [
+    ({}, "mods", "Mod Organizer 2"),
+    (VORTEX, "", "Vortex"),
+    (VORTEX, "mods", "Mod Organizer 2"),
+    ({}, "", "none detected"),
+    # Mod Organizer 2 was removed after setup recorded it.
+    (VORTEX, "gone", "Vortex"),
+    ({}, "gone", "none detected"),
+])
+def test_describe_names_the_mod_manager(described, tmp_path, files, mods, manager):
+    (tmp_path / "mods").mkdir()
+    recorded = "SKYRIM_MO2_MODS='{}'\n".format((tmp_path / mods).as_posix() if mods else "")
+    assert described({"SkyrimSE.exe": program(), **files}, recorded)["manager"] == manager
+
+
+def test_the_command_prints_one_line_or_says_the_edition_is_unknown(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(skyrim_paths, "TOOLKIT_ROOT", toolkit_with_env(
+        tmp_path, "SKYRIM_MO2_MODS='{}'\n".format(tmp_path.as_posix())))
+    root = game_with(tmp_path, monkeypatch, "steam_api64.dll")
+    assert skyrim_paths.main([]) == 2
+    out, err = capsys.readouterr()
+    assert out == "" and err.strip() == "the edition could not be read from the game folder"
+    (root / "SkyrimSE.exe").write_bytes(program("1.6.1170.0"))
+    assert skyrim_paths.main([]) == 0
+    assert capsys.readouterr().out == "Skyrim AE 1.6.1170 (Steam), Mod Organizer 2\n"
+    assert skyrim_paths.main(["--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"edition": "AE", "version": "1.6.1170", "store": "Steam",
+                                                   "manager": "Mod Organizer 2"}
+
+
+def test_a_paths_file_that_cannot_be_read_describes_nothing(described):
+    assert described({"SkyrimSE.exe": program("1.5.97.0")}, "SKYRIM_MO2_MODS='C:/MO2/mods'\n")["edition"] == "SE"
+    (skyrim_paths.TOOLKIT_ROOT / "skyrim-paths.env").write_bytes(b"# \xff\n")
+    assert set(skyrim_paths.describe({}).values()) == {""}
+
+
+# --------------------------------------------------------------------------
+# runtime_file(): what a plugin of the running game wrote, wherever the mod manager put it
+# --------------------------------------------------------------------------
+
+@pytest.fixture
+def mo2_game(tmp_path, monkeypatch):
+    """A game with an MO2 instance: the mod `On` enabled, `Off` not. Returns write(folder, age in seconds)."""
+    instance = tmp_path / "MO2"
+    (instance / "profile").mkdir(parents=True)
+    (instance / "profile" / "modlist.txt").write_text("+On\n-Off\n", encoding="utf-8")
+    monkeypatch.setattr(skyrim_paths, "TOOLKIT_ROOT", toolkit_with_env(
+        tmp_path, "SKYRIM_MO2_MODS='{0}/mods'\nSKYRIM_MO2_OVERWRITE='{0}/overwrite'\n"
+                  "SKYRIM_LOADORDER_DIR='{0}/profile'\n".format(instance.as_posix())))
+    root = game_with(tmp_path, monkeypatch, "SkyrimSE.exe")
+    places = {"Data": root / "Data", "overwrite": instance / "overwrite",
+              "On": instance / "mods" / "On", "Off": instance / "mods" / "Off"}
+
+    def write(place, age):
+        path = places[place] / "SKSE" / "port.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(place, encoding="utf-8")
+        os.utime(path, (1_800_000_000 - age,) * 2)
+        return path
+    write.profile = instance / "profile"
+    return write
+
+
+@pytest.mark.parametrize("newest", ["Data", "overwrite", "On"])
+def test_runtime_file_takes_the_newest_copy_the_game_can_have_written(mo2_game, newest):
+    assert skyrim_paths.runtime_file("SKSE/port.json") is None
+    mo2_game("Off", 0)                                     # a mod that is switched off wrote nothing in this game
+    copies = {place: mo2_game(place, 5 if place == newest else 50) for place in ("Data", "overwrite", "On")}
+    assert skyrim_paths.runtime_file("SKSE/port.json") == copies[newest]
+
+
+def test_runtime_file_still_reads_overwrite_when_the_enabled_mods_are_unknown(mo2_game):
+    (mo2_game.profile / "modlist.txt").unlink()
+    mo2_game("Data", 50)
+    written = mo2_game("overwrite", 5)
+    assert skyrim_paths.runtime_file("SKSE/port.json") == written
+
+
+def test_runtime_file_without_mod_organizer_is_the_one_in_data(tmp_path, monkeypatch):
+    monkeypatch.setattr(skyrim_paths, "TOOLKIT_ROOT", toolkit_with_env(tmp_path, ""))
+    root = game_with(tmp_path, monkeypatch, "SkyrimVR.exe")
+    assert skyrim_paths.runtime_file("SKSE/port.json") is None
+    (root / "Data" / "SKSE").mkdir(parents=True)
+    (root / "Data" / "SKSE" / "port.json").write_text("{}", encoding="utf-8")
+    assert skyrim_paths.runtime_file("SKSE/port.json") == root / "Data" / "SKSE" / "port.json"

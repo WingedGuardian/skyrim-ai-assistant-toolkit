@@ -10,10 +10,16 @@ one left behind by an uninstall -- and they are structurally identical. Reading
 the wrong one does not fail. It produces a complete, plausible triage of a log
 nobody asked about, and a clean bill of health is exactly what it looks like.
 Warn when there is still a choice after checking the runtime, and say how to override it.
+
+Run as a program it says which Skyrim this is: edition, exact version, store and mod manager.
+
+    python tools/skyrim_paths.py [--json]        exit 0, or 2 when the game folder does not show the edition
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import re
 import sys
@@ -104,6 +110,49 @@ def mo2_gone() -> str:
         return ""
     return ("note: setup recorded Mod Organizer 2 mods in {}, which is not there now. If you still use them, this test runs without "
             "them; otherwise run setup again to clear the record".format(", ".join(named)))
+
+
+def mo2_folders(environ):
+    """Enabled MO2 mod folders (highest priority first) and overwrite, from the toolkit's paths file. Empty off MO2."""
+    from skyguard import paths as sg_paths
+    cfg = sg_paths.read_install(str(TOOLKIT_ROOT), environ)
+    mods, overwrite = cfg.first("SKYRIM_MO2_MODS"), cfg.first("SKYRIM_MO2_OVERWRITE")
+    profile = cfg.first("SKYRIM_LOADORDER_DIR")
+    if not mods:
+        return [], None
+    folders = []
+    modlist = Path(profile) / "modlist.txt" if profile else None
+    if modlist is not None and modlist.is_file():
+        for line in modlist.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+            if line.startswith("+"):
+                folders.append(Path(mods) / line[1:].strip())
+    else:
+        return None, "MO2 is configured but its profile modlist.txt was not found: enabled mods unknown"
+    if overwrite:
+        folders.insert(0, Path(overwrite))
+    return folders, None
+
+
+def runtime_file(rel, environ=None) -> Path | None:
+    """The newest copy of Data/<rel> that the game can have written, or None. A game started through Mod Organizer 2
+    writes a new file into overwrite, or over the copy in an enabled mod, and never into the real Data, where an older
+    one can be left. Raises ValueError like game_root()."""
+    from skyguard import paths as sg_paths
+    env = os.environ if environ is None else environ
+    root, _ = game_root(env)
+    folders = [root / "Data"] + (mo2_folders(env)[0] or [])
+    overwrite = sg_paths.read_install(str(TOOLKIT_ROOT), env).first("SKYRIM_MO2_OVERWRITE")
+    if overwrite:                                    # mo2_folders() lists nothing when the enabled mods are unknown
+        folders.append(Path(overwrite))
+    newest, newest_time = None, None
+    for path in (folder / rel for folder in folders):
+        try:
+            written = path.stat().st_mtime_ns if path.is_file() else None
+        except OSError:
+            continue
+        if written is not None and (newest_time is None or written > newest_time):
+            newest, newest_time = path, written
+    return newest
 
 
 def _windows_folder(csidl: int) -> str:
@@ -222,6 +271,53 @@ def game_root(environ=None, toolkit: Path | None = None):
     return root, "the toolkit folder"
 
 
+def store_of(root) -> str:
+    """The store this game folder came from, by the files that setup.sh looks for, in the same order; "" when unknown."""
+    root = Path(root)
+    if (root / "steam_api64.dll").is_file():        # first: a mod can bring a stray file of another store
+        return "Steam"
+    if (root / "Galaxy64.dll").is_file() or any(root.glob("goggame-*.info")):
+        return "GOG"
+    if (root / "EOSSDK-Win64-Shipping.dll").is_file():
+        return "Epic"
+    return "Microsoft Store" if (root / "appxmanifest.xml").is_file() else ""
+
+
+def describe(environ=None) -> dict:
+    """Edition, exact version, store and mod manager of this install. The first three are read from the game folder each
+    time, because the store can update the game at any time. Mod Organizer 2 leaves no trace there: it is the one setup
+    recorded, as long as its mods folder still exists. What cannot be told is "", and with a broken paths file that is
+    all of it."""
+    from skyguard import paths as sg_paths
+    env = os.environ if environ is None else environ
+    found = dict.fromkeys(("edition", "version", "store", "manager"), "")
+    try:
+        root, _ = game_root(env)
+        mo2 = sg_paths.read_install(str(TOOLKIT_ROOT), env).first("SKYRIM_MO2_MODS")
+    except (OSError, ValueError):
+        return found
+    runtime = runtime_of(str(root))
+    if runtime:
+        version = exe_version(root / ("SkyrimVR.exe" if runtime == "vr" else "SkyrimSE.exe"))
+        found["version"] = ".".join(map(str, version)) if version else ""
+        # SE and AE share one program name: only the version tells them apart.
+        found["edition"] = ("VR" if runtime == "vr" else "SE or AE" if not version
+                            else "AE" if version >= (1, 6) else "SE")
+    found["store"] = store_of(root)
+    found["manager"] = ("Mod Organizer 2" if mo2 and Path(mo2).is_dir()
+                        else "Vortex" if (root / "Data" / "vortex.deployment.json").is_file() else "none detected")
+    return found
+
+
+def in_words(found: dict) -> str:
+    """describe() as one line, or "" when the edition is unknown."""
+    if not found["edition"]:
+        return ""
+    manager = "no mod manager detected" if found["manager"] == "none detected" else found["manager"]
+    return " ".join(filter(None, ("Skyrim", found["edition"], found["version"],
+                                  found["store"] and "({})".format(found["store"])))) + ", " + manager
+
+
 # Console builds, in preference order: 7z (Windows 7-Zip, p7zip's full build), 7zz (7-Zip's own Linux/macOS
 # build), 7za (the standalone console build).
 SEVENZIP_NAMES = ("7z", "7zz", "7za")
@@ -254,3 +350,22 @@ def find_7zip(environ=None):
             return str(exe), "Program Files"
     return None, ("7-Zip not found: install 7-Zip 26.00 (docs/installing-tools.md, Pinned downloads), "
                   "put 7z / 7zz / 7za on PATH, or set SEVENZIP to its full path")
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Which Skyrim this is: edition, exact version, store and mod manager.")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    found = describe()
+    if args.json:
+        print(json.dumps(found))
+    elif found["edition"]:
+        print(in_words(found))
+    if not found["edition"]:
+        print("the edition could not be read from the game folder", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

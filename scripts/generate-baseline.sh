@@ -7,7 +7,7 @@
 #
 # SETUP: GAME_DIR is the game folder (default: the current folder). CONFIG_DIR (the INIs) and LOADORDER_DIR
 # (plugins.txt / loadorder.txt) default to the per-game folder the game in GAME_DIR writes: SkyrimVR.exe ->
-# "Skyrim VR"; SkyrimSE.exe (SE and AE) -> the first existing of "Skyrim Special Edition", "... GOG", "... EPIC".
+# "Skyrim VR"; SkyrimSE.exe (SE and AE) -> the first existing of "Skyrim Special Edition", "... GOG", "... EPIC", "... MS".
 # With neither exe (or both) the runtime is unknown: every name is tried, VR first, and a choice between two
 # existing folders is reported. Set CONFIG_DIR / LOADORDER_DIR to override.
 
@@ -15,9 +15,11 @@ GAME_DIR="${GAME_DIR:-$(pwd)}"
 if [ -f "$GAME_DIR/SkyrimVR.exe" ] && [ ! -f "$GAME_DIR/SkyrimSE.exe" ]; then
     GAME_NAMES=("Skyrim VR")
 elif [ -f "$GAME_DIR/SkyrimSE.exe" ] && [ ! -f "$GAME_DIR/SkyrimVR.exe" ]; then
-    GAME_NAMES=("Skyrim Special Edition" "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC")
+    GAME_NAMES=("Skyrim Special Edition" "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC"
+                "Skyrim Special Edition MS")
 else
-    GAME_NAMES=("Skyrim VR" "Skyrim Special Edition" "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC" "Skyrim")
+    GAME_NAMES=("Skyrim VR" "Skyrim Special Edition" "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC"
+                "Skyrim Special Edition MS" "Skyrim")
 fi
 
 # The first existing $1/<name> (the first name when none exists); a second existing one is reported on stderr.

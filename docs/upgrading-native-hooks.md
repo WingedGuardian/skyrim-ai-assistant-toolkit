@@ -72,8 +72,10 @@ use the retained `SKYRIM_GAME_ROOT`, or the optional absolute `game_root` field;
 without either they use the destination's usual in-game layout. This distinction
 keeps a separate worktree from being mistaken for the game. `stock` covers Vortex/manual deployment.
 For MO2, use `kind: "mo2"` and supply `instance`, `profile`, `mods`, `overwrite`
-and `profile_dir`; all except the profile name are absolute paths. Both config
-and load-order directories must name that profile. Values conflicting with
+and `profile_dir`; all except the profile name are absolute paths. The
+load-order directory must be that profile. So must the config directory, unless
+it is the game's own folder under `My Games`, which is where a profile without
+its own INI files has its settings. Values conflicting with
 retained installation paths refuse. The existing Codex definition renderer keeps
 its command normalization; unsafe roots refuse. Interpreter literals use their
 shell's quoting, and Unicode PowerShell scripts carry an explicit UTF-8 marker

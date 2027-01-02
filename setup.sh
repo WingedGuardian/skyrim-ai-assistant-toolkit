@@ -70,6 +70,17 @@ case "$AGENT_ARG" in
     *) echo "setup.sh: unknown --agent value '$AGENT_ARG'. Nothing was changed." >&2
        usage >&2; exit 2 ;;
 esac
+edition_folder() {  # $1 = an edition as a person types it -> its settings folder, or nothing
+    case "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" in
+        se|sse|ae) echo "Skyrim Special Edition" ;;
+        vr) echo "Skyrim VR" ;;
+    esac
+}
+if [ -n "${SKYRIM_EDITION:-}" ] && [ -z "$(edition_folder "$SKYRIM_EDITION")" ]; then
+    echo "setup.sh: unknown SKYRIM_EDITION '$SKYRIM_EDITION': use se (also for AE) or vr." >&2
+    if [ -z "$GUARDED_UPDATE_PYTHON" ]; then echo "Nothing was changed." >&2; exit 2; fi
+    echo "This toolkit update goes on without it." >&2
+fi
 
 GAME_DIR="$(pwd)"
 USERNAME="$(whoami)"
@@ -226,6 +237,10 @@ echo ""
 
 # --- Verify this looks like a Skyrim install ---
 if [ ! -f "$GAME_DIR/SkyrimVR.exe" ] && [ ! -f "$GAME_DIR/SkyrimSE.exe" ]; then
+    if [ -f "$GAME_DIR/TESV.exe" ]; then
+        echo "Legendary Edition: the toolkit's text can be used as a reference, but setup and the tools do not support it." >&2
+        [ -n "$GUARDED_UPDATE_PYTHON" ] || exit 1      # an update goes on, for the reason given below
+    fi
     echo "WARNING: No SkyrimVR.exe or SkyrimSE.exe found here."
     echo "This script should be run from your Skyrim installation folder."
     echo ""
@@ -611,23 +626,73 @@ fi
 DOCUMENTS_DIR=$(printf '%s' "$DOCUMENTS_DIR" | tr '\134' '/')
 LOCALAPPDATA_DIR="${LOCALAPPDATA:-C:/Users/$USERNAME/AppData/Local}"
 LOCALAPPDATA_DIR=$(printf '%s' "$LOCALAPPDATA_DIR" | tr '\134' '/')
+PATHS_ENV="$GAME_DIR/skyrim-paths.env"
+recorded_path() {  # $1 = key in skyrim-paths.env -> the value of its last line, or nothing
+    # A line edited by hand, in the spellings the guard's reader takes (parse_value in tools/skyguard/paths.py): `export`,
+    # either quotes or none, CRLF, a comment after the value. A # inside the quotes belongs to the path.
+    local v
+    [ -f "$PATHS_ENV" ] || return 0
+    v=$(tr -d '\r' < "$PATHS_ENV" | sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p" | tail -n 1 \
+        | sed -E "s/^(('[^']*'|\"[^\"]*\"|\\\\.|[^'\"[:space:]\\])*)[[:space:]]+(#.*)?\$/\\1/")
+    case "$v" in
+        \'*\'|\"*\") v=${v:1:${#v}-2} ;;
+        *) v=${v//\\ / } ;;
+    esac
+    v=${v//"'\\''"/"'"}
+    printf '%s' "$v"
+}
 # Which Skyrim variant is this? The .exe sitting in the game folder is the ground truth --
 # My Games/<variant>/ only exists once the game has been launched at least once, so probing
-# Documents alone silently mis-detects a freshly-installed copy. Fall back to the config-folder
-# probe only when the exe check is ambiguous (both present, or neither).
+# Documents alone silently mis-detects a freshly-installed copy. With both present, or neither, the
+# folder does not show it: an edition named by the user, then the one an earlier setup recorded, then the
+# only settings folder there is. Anything else is asked, never guessed: the other game's folders read
+# perfectly and are wrong about everything.
 if [ -f "$GAME_DIR/SkyrimVR.exe" ] && [ ! -f "$GAME_DIR/SkyrimSE.exe" ]; then
     SKYRIM_FOLDER="Skyrim VR"
 elif [ -f "$GAME_DIR/SkyrimSE.exe" ] && [ ! -f "$GAME_DIR/SkyrimVR.exe" ]; then
     SKYRIM_FOLDER="Skyrim Special Edition"
-elif [ -d "$DOCUMENTS_DIR/My Games/Skyrim Special Edition" ] && [ ! -d "$DOCUMENTS_DIR/My Games/Skyrim VR" ]; then
-    SKYRIM_FOLDER="Skyrim Special Edition"
 else
-    SKYRIM_FOLDER="Skyrim VR"
+    SKYRIM_FOLDER="$(edition_folder "${SKYRIM_EDITION:-}")"; EDITION_FROM="named by SKYRIM_EDITION"
+    SE_FOLDERS=("Skyrim Special Edition" "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC" "Skyrim Special Edition MS")
+    # The load-order folder answers when the settings were moved to a folder that is not named after the game.
+    for key in SKYRIM_DOCUMENTS_DIR SKYRIM_LOADORDER_DIR; do
+        [ -z "$SKYRIM_FOLDER" ] || break
+        recorded=$(recorded_path "$key" | sed -E 's|[/\\]+$||; s|.*[/\\]||' | tr 'A-Z' 'a-z')
+        for known in "Skyrim VR" "${SE_FOLDERS[@]}"; do
+            if [ "$recorded" = "$(printf '%s' "$known" | tr 'A-Z' 'a-z')" ]; then
+                SKYRIM_FOLDER="$known"; EDITION_FROM="recorded by an earlier setup"
+            fi
+        done
+    done
+    if [ -z "$SKYRIM_FOLDER" ]; then
+        EDITION_FROM="the only one with settings in $DOCUMENTS_DIR/My Games"
+        for known in "${SE_FOLDERS[@]}"; do
+            if [ -z "$SKYRIM_FOLDER" ] && [ -d "$DOCUMENTS_DIR/My Games/$known" ]; then SKYRIM_FOLDER="$known"; fi
+        done
+        if [ -d "$DOCUMENTS_DIR/My Games/Skyrim VR" ]; then
+            if [ -z "$SKYRIM_FOLDER" ]; then SKYRIM_FOLDER="Skyrim VR"; else SKYRIM_FOLDER=""; fi
+        fi
+    fi
+    if [ -z "$SKYRIM_FOLDER" ] && [ -n "$GUARDED_UPDATE_PYTHON" ]; then
+        # An update never stops here (it would mark the install broken) and never asks.
+        SKYRIM_FOLDER="Skyrim VR"; EDITION_FROM="assumed"
+    elif [ -z "$SKYRIM_FOLDER" ] && [ -t 0 ]; then
+        read -r -p "Which Skyrim is this: se (also for AE) or vr? " EDITION_ANSWER || EDITION_ANSWER=""
+        SKYRIM_FOLDER="$(edition_folder "$EDITION_ANSWER")"; EDITION_FROM="your answer"
+    fi
+    if [ -z "$SKYRIM_FOLDER" ]; then
+        echo "Setup cannot tell which Skyrim this folder is. Run: SKYRIM_EDITION=se bash setup.sh (or SKYRIM_EDITION=vr)" >&2
+        exit 1
+    fi
+    echo ""
+    echo "  The game folder does not show which Skyrim it is. Using $SKYRIM_FOLDER: $EDITION_FROM."
+    echo "  To change it: SKYRIM_EDITION=se bash setup.sh (or SKYRIM_EDITION=vr)"
 fi
-# The GOG and Epic builds of SE/AE write their settings, saves and load order under their own names (SKSE64's
-# SAVE_FOLDER_NAME, skse64_common/skse_version.h). Their install folders carry store files (GOG: goggame-*.info and
-# Galaxy64.dll; Epic: EOSSDK-Win64-Shipping.dll); without one, a store-named folder that exists while the Steam one
-# does not decides (parity audit 2026-12-09: the load-order tools read the Steam folder that does not exist).
+# The GOG, Epic and Game Pass builds of SE/AE write their settings, saves and load order under their own names
+# (SKSE64's SAVE_FOLDER_NAME, skse64_common/skse_version.h). Their install folders carry store files (GOG:
+# goggame-*.info and Galaxy64.dll; Epic: EOSSDK-Win64-Shipping.dll; Game Pass: appxmanifest.xml); without one, a
+# store-named folder that exists while the Steam one does not decides (parity audit 2026-12-09: the load-order tools
+# read the Steam folder that does not exist).
 if [ "$SKYRIM_FOLDER" = "Skyrim Special Edition" ]; then
     if [ -f "$GAME_DIR/steam_api64.dll" ]; then
         :   # a Steam build: a stray GOG/Epic file copied in by a mod or a list does not make it one
@@ -635,8 +700,10 @@ if [ "$SKYRIM_FOLDER" = "Skyrim Special Edition" ]; then
         SKYRIM_FOLDER="Skyrim Special Edition GOG"
     elif [ -f "$GAME_DIR/EOSSDK-Win64-Shipping.dll" ]; then
         SKYRIM_FOLDER="Skyrim Special Edition EPIC"
+    elif [ -f "$GAME_DIR/appxmanifest.xml" ]; then
+        SKYRIM_FOLDER="Skyrim Special Edition MS"
     else
-        for store_folder in "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC"; do
+        for store_folder in "Skyrim Special Edition GOG" "Skyrim Special Edition EPIC" "Skyrim Special Edition MS"; do
             if [ -d "$LOCALAPPDATA_DIR/$store_folder" ] && [ ! -d "$LOCALAPPDATA_DIR/Skyrim Special Edition" ]; then
                 SKYRIM_FOLDER="$store_folder"
                 break
@@ -644,9 +711,19 @@ if [ "$SKYRIM_FOLDER" = "Skyrim Special Edition" ]; then
         done
     fi
 fi
-CONFIG_DIR="$DOCUMENTS_DIR/My Games/$SKYRIM_FOLDER"
+game_folder_in() {  # $1 = the parent folder -> this game's folder in it
+    # The Game Pass name comes from LOOT's libloadorder, not from an install that was seen: a Steam-named folder that
+    # exists wins over a missing one.
+    if [ "$SKYRIM_FOLDER" = "Skyrim Special Edition MS" ] && [ ! -d "$1/$SKYRIM_FOLDER" ] \
+       && [ -d "$1/Skyrim Special Edition" ]; then
+        echo "$1/Skyrim Special Edition"
+    else
+        echo "$1/$SKYRIM_FOLDER"
+    fi
+}
+CONFIG_DIR="$(game_folder_in "$DOCUMENTS_DIR/My Games")"
 DOCUMENTS_GAME_DIR="$CONFIG_DIR"       # stays here when MO2 profile INIs move CONFIG_DIR: the saves do not move
-LOADORDER_DIR="$LOCALAPPDATA_DIR/$SKYRIM_FOLDER"
+LOADORDER_DIR="$(game_folder_in "$LOCALAPPDATA_DIR")"
 
 # --- Detect Mod Organizer 2 -------------------------------------------------
 # MO2 has NO flat Data/ folder on disk. It builds a virtual one at launch by merging each enabled
@@ -721,11 +798,13 @@ if MO2_INI="$(find_mo2_instance)"; then
     MO2_PROFILE_DIR="$MO2_PROFILES/$MO2_PROFILE"
     # MO2 keeps loadorder.txt/plugins.txt in the profile, and the INIs too when that profile has
     # "profile-specific INI files" enabled (the default, but it IS a per-profile toggle). Only move
-    # the paths when the files are genuinely there -- don't assume.
+    # the paths when the files are genuinely there -- don't assume. Switching the option off can leave the INI files
+    # behind (MO2's profile.cpp, enableLocalSettings), so the option itself is asked too.
     if [ -f "$MO2_PROFILE_DIR/loadorder.txt" ]; then
         LOADORDER_DIR="$MO2_PROFILE_DIR"
     fi
-    if [ -f "$MO2_PROFILE_DIR/SkyrimPrefs.ini" ] || [ -f "$MO2_PROFILE_DIR/skyrimprefs.ini" ]; then
+    if [ "$(ini_get "$MO2_PROFILE_DIR/settings.ini" General LocalSettings | tr 'A-Z' 'a-z')" != false ] \
+       && { [ -f "$MO2_PROFILE_DIR/SkyrimPrefs.ini" ] || [ -f "$MO2_PROFILE_DIR/skyrimprefs.ini" ]; }; then
         CONFIG_DIR="$MO2_PROFILE_DIR"
     fi
     # Profile-local saves (#23): with LocalSaves=true in a profile's settings.ini, MO2 keeps that profile's saves in
@@ -908,7 +987,6 @@ sq() {
     s=${s//\'/\'\\\'\'}          # ' -> '\''
     printf "'%s'" "$s"
 }
-PATHS_ENV="$GAME_DIR/skyrim-paths.env"
 PATHS_ENV_3X="$GAME_DIR/.claude/skyrim-paths.env"
 PATHS_BAD=""
 # The guard's OWN reader (tools/skyguard/paths.py), run on the files as data -- never by sourcing them -- so what
@@ -1023,17 +1101,10 @@ DETECTED_LINES=""
 keep_hand_set() {  # $1 = key in skyrim-paths.env, $2 = detected value -> prints the value to use; notes go to stderr
     local v="" was="" seen=""
     if [ -f "$PATHS_ENV" ]; then
-        # What the guard's reader takes: `export`, no quotes, CRLF. A hand edit in those spellings was dropped silently.
-        v=$(tr -d '\r' < "$PATHS_ENV" | sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p")
-        if [ "$(printf '%s\n' "$v" | grep -c .)" -gt 1 ]; then
+        v=$(recorded_path "$1")
+        if [ "$(grep -cE "^[[:space:]]*(export[[:space:]]+)?$1=." "$PATHS_ENV")" -gt 1 ]; then
             echo "  !! $1 is set more than once in skyrim-paths.env; only the last one is kept." >&2
         fi
-        v=$(printf '%s\n' "$v" | tail -n 1)
-        case "$v" in
-            \'*\') v=${v:1:${#v}-2} ;;
-            \"*\") v=${v:1:${#v}-2} ;;
-        esac
-        v=${v//"'\\''"/"'"}
         seen=$(grep -c "^# detected $1=" "$PATHS_ENV")
         was=$(sed -n "s/^# detected $1=['\"]\(.*\)['\"]\$/\1/p" "$PATHS_ENV" | tail -n 1)
         was=${was//"'\\''"/"'"}
@@ -1250,6 +1321,12 @@ fi
 # "Skyrim & Mods" re-inserted the placeholder, so CLAUDE.md grew on every run), and `\` and the `|` delimiter are
 # special too. The same escape the interpreter path gets above.
 sed_repl() { printf '%s' "$1" | sed -e 's/[\\|&]/\\&/g'; }
+doc_names() {  # $1 = text of the instructions, $2 = folder -> does the text name that folder, not one that begins like it?
+    local folder
+    folder=$(printf '%s' "$2" | tr '\134' '/'); folder=${folder%/}
+    printf '%s' "$1" | tr '\134' '/' | grep -qF -e "$folder/" -e "$folder\`"
+}
+DOC_WARNINGS=""
 DOC_PLACEHOLDERS='{{GAME_ROOT}}\|{{CONFIG_DIR}}\|{{LOADORDER_DIR}}\|{{SKYRIM_FOLDER}}\|{{MOD_MANAGER_PATHS}}'
 for DOC in CLAUDE.md AGENTS.md; do
 case "$DOC" in
@@ -1278,7 +1355,7 @@ elif grep -q "$DOC_PLACEHOLDERS" "$GAME_DIR/$DOC"; then
 - **Mod manager**: **Mod Organizer 2** — instance \`$MO2_INSTANCE/\`, profile \`$MO2_PROFILE\`
 - **MO2 mods**: \`$MO2_MODS/<mod-name>/\` — the REAL location of every installed mod's files
 - **MO2 overwrite**: \`$MO2_OVERWRITE/\` — catches files written to Data/ during a session
-- **MO2 profile**: \`$MO2_PROFILE_DIR/\` — this profile's INIs, \`loadorder.txt\`, \`plugins.txt\`
+- **MO2 profile**: \`$MO2_PROFILE_DIR/\` — this profile's \`loadorder.txt\` and \`plugins.txt\`
 
 > **⚠ MO2 has no real \`Data/\` folder.** It builds a *virtual* one at launch by merging the stock
 > game folder, each enabled mod's folder, and \`overwrite/\` (highest priority). The \`Data/\` path
@@ -1304,9 +1381,14 @@ MMEOF
     echo "  Configured with your paths (Skyrim folder: $SKYRIM_FOLDER)."
 else
     echo "  Already configured."
-    if [ -n "$CONFIG_DIR" ] && ! grep -qF "$CONFIG_DIR" "$GAME_DIR/$DOC"; then
-        echo "  !! $DOC still names older folders: the guard follows skyrim-paths.env ($CONFIG_DIR), but this file was"
-        echo "  !! filled in once. Tell your agent the current folder, or re-extract $DOC and re-run setup."
+    # Said, not corrected here: a toolkit update cannot be rolled back once a file it wrote has changed. Repeated at the
+    # end, because an update's report shows only the last lines of this output.
+    DOC_SETTINGS=$(grep -m1 '^- \*\*User INI configs\*\*' "$GAME_DIR/$DOC" || cat "$GAME_DIR/$DOC")
+    DOC_LOADORDER=$(grep -m1 '^- \*\*Load order\*\*' "$GAME_DIR/$DOC" || true)
+    if { [ -n "$CONFIG_DIR" ] && ! doc_names "$DOC_SETTINGS" "$CONFIG_DIR"; } \
+       || { [ -n "$DOC_LOADORDER" ] && ! doc_names "$DOC_LOADORDER" "$LOADORDER_DIR"; }; then
+        echo "  !! It names other folders than the ones found now: see the warning at the end."
+        DOC_WARNINGS="$DOC_WARNINGS  - WARNING: $DOC still names an older settings or load-order folder, so your agent would read and edit the wrong files. Tell it the current ones: settings $CONFIG_DIR, load order $LOADORDER_DIR. Or extract $DOC from the toolkit zip again and re-run setup."$'\n'
     fi
 fi
 done
@@ -1529,7 +1611,7 @@ if [ -f "$GAME_DIR/AGENTS.md" ] && ! grep -q "$DOC_PLACEHOLDERS" "$GAME_DIR/AGEN
 # code reported a 3.x upgrade or a lost hook as a success (review 2026-11-04).
 SETUP_PROBLEMS=""
 # Said in the final summary without failing the run (an update must not fail over a hook the user set up by hand).
-SETUP_WARNINGS="$MBX_WARNING"
+SETUP_WARNINGS="$DOC_WARNINGS$MBX_WARNING"
 ANTIGRAVITY_READY=""
 AG_DISABLED="  - WARNING: Antigravity's hook is registered but disabled (\"enabled\": false in .agents/hooks.json): Antigravity is NOT guarded."$'\n'
 
@@ -1716,6 +1798,10 @@ echo "  House Carl   -- record queries and validated plugin authoring for both a
 echo "                  no game needed). Separate setup: docs/housecarl.md (pinned backend, private environment,"
 echo "                  explicit order authority)."
 echo ""
+if [ -n "$PY_FOUND" ] && GAME_LINE="$(MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' SKYRIM_GAME_ROOT="$GAME_ROOT_WIN" \
+        $PY_FOUND -B "$PY_ROOT/tools/skyrim_paths.py" 2>/dev/null)"; then
+    echo "Your game: $GAME_LINE"
+fi
 if [ -n "$SETUP_WARNINGS" ]; then
     printf '%s\n' "$SETUP_WARNINGS"
 fi

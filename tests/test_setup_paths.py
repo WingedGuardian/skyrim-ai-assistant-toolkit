@@ -157,6 +157,61 @@ def test_profile_local_inis_win_over_documents(portable_mo2):
     assert "My Games" not in cfg, f"still pointing at Documents: {cfg}"
 
 
+@pytest.mark.parametrize("value,used", [("false", False), ("False", False), ("true", True)])
+def test_profile_inis_switched_off_in_mo2_are_not_used(portable_mo2, tmp_path, value, used):
+    """MO2 can leave a profile's INI files behind when "profile-specific INI files" is switched off. The game then reads
+    the ones in Documents, so an edit to the leftover files changes nothing."""
+    game, _, mods = portable_mo2
+    profile = mods / "profiles" / "Nolvus Awakening"
+    (profile / "settings.ini").write_text("[General]\nLocalSettings={}\n".format(value), encoding="utf-8")
+    r = run_setup(game, env_overrides=_windows_folders(tmp_path, "Skyrim Special Edition"))
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    assert _recorded(game, "SKYRIM_LOADORDER_DIR").endswith("/profiles/Nolvus Awakening")
+    want = "/profiles/Nolvus Awakening" if used else "/Documents/My Games/Skyrim Special Edition"
+    assert _recorded(game, "SKYRIM_CONFIG_DIR").endswith(want)
+    assert want + "/" in key_path(game, "User INI configs")
+    assert "INIs" not in key_path(game, "MO2 profile")
+
+
+def test_an_update_that_moves_the_settings_folder_says_so_in_its_report(portable_mo2, tmp_path):
+    """An update fills in CLAUDE.md before setup looks for the folders, and its report keeps the end of setup's output
+    only. Setup must not correct CLAUDE.md itself: a rollback refuses a file that changed after the update wrote it."""
+    from modding_harness import guarded_update
+    game, _, mods = portable_mo2
+    settings = mods / "profiles" / "Nolvus Awakening" / "settings.ini"
+    settings.write_text("[General]\nLocalSettings=true\n", encoding="utf-8")
+    env = _windows_folders(tmp_path, "Skyrim Special Edition")
+    assert run_setup(game, env_overrides=env).returncode == 0
+    filled_in = (game / "CLAUDE.md").read_bytes()
+    settings.write_text("[General]\nLocalSettings=false\n", encoding="utf-8")
+    r = run_setup(game, env_overrides=env, args=GUARDED)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    report = "\n".join(guarded_update._tail(r.stdout))
+    assert "CLAUDE.md still names an older" in report
+    assert _recorded(game, "SKYRIM_CONFIG_DIR").endswith("/My Games/Skyrim Special Edition")
+    assert "settings {},".format(_recorded(game, "SKYRIM_CONFIG_DIR")) in report
+    assert (game / "CLAUDE.md").read_bytes() == filled_in
+
+
+@pytest.mark.parametrize("label,old,new,said", [
+    ("User INI configs", "Skyrim VR/", "Skyrim VR/", False),
+    ("User INI configs", "Skyrim VR/", "Skyrim VR MS/", True),           # a longer name that holds the current one
+    ("Load order", "Skyrim VR/", "Skyrim Special Edition/", True),
+], ids=["current", "other-settings-folder", "other-load-order-folder"])
+def test_setup_says_when_the_filled_in_instructions_name_another_folder(tmp_path, label, old, new, said):
+    from conftest import make_game
+    game = make_game(tmp_path)
+    env = _windows_folders(tmp_path, "Skyrim VR")
+    assert run_setup(game, env_overrides=env, args=("--agent", "claude")).returncode == 0
+    line = key_path(game, label)
+    assert old in line
+    doc = game / "CLAUDE.md"
+    doc.write_bytes(doc.read_bytes().replace(line.encode("utf-8"), line.replace(old, new).encode("utf-8")))
+    r = run_setup(game, env_overrides=env, args=("--agent", "claude"))
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    assert ("CLAUDE.md still names an older" in r.stdout) is said
+
+
 def test_byte_array_wrapping_is_unwrapped(portable_mo2):
     """Regression, v3.5.4: MO2 writes gamePath and selected_profile as
     `@ByteArray(...)`. Not unwrapping it meant the comparison could never match
@@ -716,10 +771,11 @@ def _loadorder_dir(game):
     ("goggame-1711230643.info", "Skyrim Special Edition GOG"),
     ("Galaxy64.dll", "Skyrim Special Edition GOG"),
     ("EOSSDK-Win64-Shipping.dll", "Skyrim Special Edition EPIC"),
+    ("appxmanifest.xml", "Skyrim Special Edition MS"),
     (None, "Skyrim Special Edition"),
 ])
 def test_se_store_builds_get_their_own_folder(tmp_path, marker, folder):
-    """The GOG and Epic builds of SE/AE write under 'Skyrim Special Edition GOG' / '... EPIC' (SKSE64
+    """The GOG, Epic and Game Pass builds of SE/AE write under 'Skyrim Special Edition GOG' / '... EPIC' / '... MS' (SKSE64
     SAVE_FOLDER_NAME); setup wrote the Steam name, so plugins.txt was looked for where it does not exist."""
     from conftest import make_game
     game = make_game(tmp_path, exe="SkyrimSE.exe")
@@ -752,3 +808,162 @@ def test_an_existing_store_folder_decides_when_no_store_file_is_present(tmp_path
     r = run_setup(game, env_overrides={"LOCALAPPDATA": str(local)})
     assert r.returncode == 0, r.stdout + r.stderr
     assert _loadorder_dir(game).endswith("/Skyrim Special Edition EPIC"), _loadorder_dir(game)
+
+
+def _recorded(game, key):
+    """What setup wrote for KEY, read by the guard's own reader."""
+    return _read_paths_config(game)[1].first(key).replace("\\", "/")
+
+
+def _windows_folders(tmp_path, *my_games, local=()):
+    """Environment for a setup run with its own Documents and %LOCALAPPDATA%: My Games holds the folders MY_GAMES."""
+    from test_setup_agent import path_with, stub_bin
+    documents = tmp_path / "Documents"
+    for base, names in ((documents / "My Games", my_games), (tmp_path / "Local", local)):
+        base.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (base / name).mkdir(exist_ok=True)
+    stub = stub_bin(tmp_path, powershell="printf '%s\\r\\n' '{}'".format(documents.as_posix()))
+    return {"LOCALAPPDATA": str(tmp_path / "Local"), "PATH": path_with(stub)}
+
+
+@pytest.mark.parametrize("existing,folder", [
+    ((), "Skyrim Special Edition MS"),
+    (("Skyrim Special Edition",), "Skyrim Special Edition"),
+    (("Skyrim Special Edition", "Skyrim Special Edition MS"), "Skyrim Special Edition MS"),
+], ids=["never-started", "only-the-steam-name", "both"])
+def test_game_pass_gets_its_own_folder(tmp_path, existing, folder):
+    """Game Pass writes under 'Skyrim Special Edition MS'. An install that only has the Steam-named folders keeps them."""
+    from conftest import make_game
+    game = make_game(tmp_path, exe="SkyrimSE.exe")
+    (game / "appxmanifest.xml").write_bytes(b"")
+    r = run_setup(game, env_overrides=_windows_folders(tmp_path, *existing, local=existing))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Skyrim SE or AE (Microsoft Store), no mod manager detected" in r.stdout
+    assert _recorded(game, "SKYRIM_LOADORDER_DIR").endswith("/Local/" + folder)
+    for key in ("SKYRIM_DOCUMENTS_DIR", "SKYRIM_CONFIG_DIR"):
+        assert _recorded(game, key).endswith("/Documents/My Games/" + folder), key
+
+
+# ---------------------------------------------------------------- which edition, when the game folder does not show it
+
+GUARDED = ("--agent", "claude", "--guarded-update-python", sys.executable)
+
+
+def _both_exes(tmp_path, recorded=None):
+    """A game folder holding both programs; RECORDED is the My Games folder an earlier setup wrote down."""
+    from conftest import make_game
+    game = make_game(tmp_path, exe="SkyrimVR.exe")
+    (game / "SkyrimSE.exe").write_bytes(b"")
+    if recorded:
+        documents = (tmp_path / "Documents" / "My Games" / recorded).as_posix()
+        (game / "skyrim-paths.env").write_text(
+            "SKYRIM_DOCUMENTS_DIR='{0}'\n# detected SKYRIM_DOCUMENTS_DIR='{0}'\n".format(documents), encoding="utf-8")
+    return game
+
+
+def test_both_exes_without_a_terminal_stops_and_names_the_switch(tmp_path):
+    """Setup took such a folder for Skyrim VR, and every tool then read the other game's logs and load order."""
+    game = _both_exes(tmp_path)
+    env = _windows_folders(tmp_path, "Skyrim VR", "Skyrim Special Edition")
+    r = run_setup(game, env_overrides=env)
+    assert r.returncode == 1, r.stdout[-1500:]
+    assert "SKYRIM_EDITION=se bash setup.sh (or SKYRIM_EDITION=vr)" in r.stderr
+    assert not (game / "skyrim-paths.env").exists()
+    # The same folder when a toolkit update runs setup: stopping would mark the install broken.
+    r = run_setup(game, env_overrides=env, args=GUARDED)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    assert _recorded(game, "SKYRIM_DOCUMENTS_DIR").endswith("/Skyrim VR")
+
+
+@pytest.mark.parametrize("edition,folder", [("se", "Skyrim Special Edition"), ("sse", "Skyrim Special Edition"), ("VR", "Skyrim VR")])
+def test_the_edition_switch_beats_what_was_recorded(tmp_path, edition, folder):
+    other = "Skyrim Special Edition" if folder == "Skyrim VR" else "Skyrim VR"
+    game = _both_exes(tmp_path, recorded=other)
+    env = _windows_folders(tmp_path, "Skyrim VR", "Skyrim Special Edition")
+    r = run_setup(game, env_overrides={**env, "SKYRIM_EDITION": edition})
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    assert _recorded(game, "SKYRIM_DOCUMENTS_DIR").endswith("/" + folder)
+    assert _recorded(game, "SKYRIM_LOADORDER_DIR").endswith("/Local/" + folder)
+
+
+@pytest.mark.parametrize("args", [(), GUARDED], ids=["setup", "toolkit-update"])
+@pytest.mark.parametrize("recorded", ["Skyrim Special Edition", "Skyrim Special Edition GOG", "Skyrim VR"])
+def test_both_exes_keep_the_edition_setup_chose_before(tmp_path, recorded, args):
+    game = _both_exes(tmp_path, recorded=recorded)
+    env = _windows_folders(tmp_path, "Skyrim VR", "Skyrim Special Edition", "Skyrim Special Edition GOG")
+    r = run_setup(game, env_overrides=env, args=args)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    assert _recorded(game, "SKYRIM_DOCUMENTS_DIR").endswith("/My Games/" + recorded)
+    assert _recorded(game, "SKYRIM_LOADORDER_DIR").endswith("/Local/" + recorded)
+
+
+@pytest.mark.parametrize("line", [
+    "SKYRIM_DOCUMENTS_DIR='{}'  # the one I play",
+    "export SKYRIM_DOCUMENTS_DIR=\"{}\" # it's the one I play",
+    "SKYRIM_DOCUMENTS_DIR='{}/' ",
+    "SKYRIM_DOCUMENTS_DIR={escaped} # the one I play",
+], ids=["comment", "double-quoted", "trailing-space", "unquoted"])
+def test_an_update_keeps_the_edition_of_a_line_edited_by_hand(tmp_path, line):
+    """The guard reads each of these lines. Setup did not recognise the folder name in them, and the update turned the
+    install into Skyrim VR."""
+    from skyguard import paths
+    game = _both_exes(tmp_path)
+    env = _windows_folders(tmp_path, "Skyrim VR", "Skyrim Special Edition")
+    folder = (tmp_path / "Documents" / "My Games" / "Skyrim Special Edition").as_posix()
+    line = line.format(folder, escaped=folder.replace(" ", "\\ "))
+    assert paths.parse_value(line.split("=", 1)[1]).rstrip("/") == folder
+    (game / "skyrim-paths.env").write_text(
+        line + "\n# detected SKYRIM_DOCUMENTS_DIR='{}'\n".format(folder.replace("Special Edition", "VR")), encoding="utf-8")
+    r = run_setup(game, env_overrides=env, args=GUARDED)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    for key in ("SKYRIM_DOCUMENTS_DIR", "SKYRIM_CONFIG_DIR", "SKYRIM_LOADORDER_DIR"):
+        assert _recorded(game, key).rstrip("/").endswith("/Skyrim Special Edition"), key
+
+
+def test_an_update_keeps_the_edition_when_the_settings_folder_has_a_name_of_its_own(tmp_path):
+    """Documents moved by hand to a folder that is not called after the game: the load-order folder still tells."""
+    game = _both_exes(tmp_path)
+    moved = tmp_path / "My settings"
+    moved.mkdir()
+    (game / "skyrim-paths.env").write_text(
+        "SKYRIM_DOCUMENTS_DIR='{}'\n# detected SKYRIM_DOCUMENTS_DIR='C:/elsewhere'\n"
+        "SKYRIM_LOADORDER_DIR='{}'\n".format(moved.as_posix(), (tmp_path / "Local/Skyrim Special Edition").as_posix()),
+        encoding="utf-8")
+    r = run_setup(game, env_overrides=_windows_folders(tmp_path, "Skyrim VR", "Skyrim Special Edition"), args=GUARDED)
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    assert _recorded(game, "SKYRIM_DOCUMENTS_DIR") == moved.as_posix()
+    assert _recorded(game, "SKYRIM_LOADORDER_DIR").endswith("/Local/Skyrim Special Edition")
+
+
+def test_an_edition_setup_does_not_know_is_refused_before_anything_changes(tmp_path):
+    """A mistyped SKYRIM_EDITION was ignored without a word, and the wrong edition it should correct stayed."""
+    game = _both_exes(tmp_path, recorded="Skyrim VR")
+    before = (game / "skyrim-paths.env").read_bytes()
+    env = {**_windows_folders(tmp_path, "Skyrim VR", "Skyrim Special Edition"), "SKYRIM_EDITION": "oldrim"}
+    r = run_setup(game, env_overrides=env)
+    assert r.returncode == 2, r.stdout[-1500:]
+    assert "'oldrim'" in r.stderr and "se (also for AE) or vr" in r.stderr
+    assert (game / "skyrim-paths.env").read_bytes() == before
+    r = run_setup(game, env_overrides=env, args=GUARDED)                 # an update never stops over it
+    assert r.returncode == 0 and "'oldrim'" in r.stderr, r.stdout[-1500:] + r.stderr
+    assert _recorded(game, "SKYRIM_DOCUMENTS_DIR").endswith("/Skyrim VR")
+
+
+@pytest.mark.parametrize("existing", ["Skyrim Special Edition", "Skyrim Special Edition GOG", "Skyrim VR"])
+def test_both_exes_follow_the_only_settings_folder_there_is(tmp_path, existing):
+    game = _both_exes(tmp_path)
+    r = run_setup(game, env_overrides=_windows_folders(tmp_path, existing))
+    assert r.returncode == 0, r.stdout[-1500:] + r.stderr
+    assert _recorded(game, "SKYRIM_DOCUMENTS_DIR").endswith("/My Games/" + existing)
+
+
+def test_legendary_edition_is_refused_but_never_fails_a_toolkit_update(tmp_path):
+    from conftest import make_game
+    game = make_game(tmp_path, exe="TESV.exe")
+    env = _windows_folders(tmp_path)
+    r = run_setup(game, env_overrides=env)
+    assert r.returncode == 1 and "Legendary Edition" in r.stderr, r.stdout[-1500:] + r.stderr
+    assert not (game / "skyrim-paths.env").exists()
+    r = run_setup(game, env_overrides=env, args=GUARDED)
+    assert r.returncode == 0 and "Legendary Edition" in r.stderr, r.stdout[-1500:] + r.stderr

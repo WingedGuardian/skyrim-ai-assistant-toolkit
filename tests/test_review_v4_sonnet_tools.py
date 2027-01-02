@@ -78,6 +78,7 @@ def _hashed(out, kind):
     (["SkyrimSE.exe"], ["Skyrim VR", "Skyrim Special Edition"], "Skyrim Special Edition"),
     (["SkyrimSE.exe"], ["Skyrim VR", "Skyrim Special Edition GOG"], "Skyrim Special Edition GOG"),
     (["SkyrimSE.exe"], ["Skyrim Special Edition EPIC"], "Skyrim Special Edition EPIC"),
+    (["SkyrimSE.exe"], ["Skyrim Special Edition MS"], "Skyrim Special Edition MS"),
     (["SkyrimVR.exe"], ["Skyrim Special Edition", "Skyrim VR"], "Skyrim VR"),
 ])
 def test_baseline_reads_the_folders_of_the_runtime_in_the_game_folder(tmp_path, exes, folders, want):
@@ -274,14 +275,16 @@ def test_a_gone_file_alarms_once_and_comes_back_clean(tmp_path):
 
 # ---- 6.11
 @pytest.mark.skipif(BASH is None, reason="no bash")
-def test_keep_hand_set_keeps_a_path_with_an_apostrophe(tmp_path):
+@pytest.mark.parametrize("after", ["", " ", "  # where I keep it, don't touch"], ids=["plain", "trailing-space", "comment"])
+def test_keep_hand_set_keeps_a_path_with_an_apostrophe(tmp_path, after):
     src = (REPO / "setup.sh").read_text(encoding="utf-8")
-    fn = re.search(r"^keep_hand_set\(\) \{.*?^\}\n", src, re.S | re.M).group(0)
-    folder = tmp_path / "O'Brien"
+    fn = "".join(re.search(r"^" + name + r"\(\) \{.*?^\}\n", src, re.S | re.M).group(0)
+                 for name in ("recorded_path", "keep_hand_set"))
+    folder = tmp_path / "O'Brien #2 # x"             # a # inside the quotes starts no comment
     folder.mkdir()
     p = str(folder).replace("\\", "/")
     env_file = tmp_path / "paths.env"
-    env_file.write_bytes(("KEY='" + p.replace("'", "'\\''") + "'\n# detected KEY='C:/elsewhere'\n").encode())
+    env_file.write_bytes(("KEY='" + p.replace("'", "'\\''") + "'" + after + "\n# detected KEY='C:/elsewhere'\n").encode())
     script = tmp_path / "t.sh"
     script.write_bytes((fn + 'PATHS_ENV="$1"\nkeep_hand_set KEY C:/elsewhere\n').encode())
     r = subprocess.run([BASH, str(script), str(env_file).replace("\\", "/")], capture_output=True, text=True)

@@ -46,6 +46,18 @@ def _look(project, env, now):
     return save_sentinel.report_text(project, paths.roots(str(project), str(project), {}), env, now=now)
 
 
+@pytest.mark.parametrize("program", ["SkyrimVR.exe", "SkyrimSE.exe", "TESV.exe"])
+def test_every_editions_program_counts_as_the_game_running(monkeypatch, program):
+    """Legendary Edition's program is TESV.exe."""
+    listed = '"{}","4242"\n'.format(program) if os.name == "nt" else program + "\n"
+    monkeypatch.setattr(save_sentinel.subprocess, "run",
+                        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=listed))
+    assert save_sentinel.game_running() is True
+    monkeypatch.setattr(save_sentinel.subprocess, "run",
+                        lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout='"notepad.exe","1"\n'))
+    assert save_sentinel.game_running() is False
+
+
 def test_every_existing_save_folder_is_found_including_the_ini_override(world):
     project, home, env = world
     vr = home / "Documents" / "My Games" / "Skyrim VR"

@@ -80,14 +80,15 @@ def render_config(root):
     documents = cfg.first("SKYRIM_DOCUMENTS_DIR")
     vr = (Path(game_root) / "SkyrimVR.exe").is_file() and not (Path(game_root) / "SkyrimSE.exe").is_file()
     se = (Path(game_root) / "SkyrimSE.exe").is_file() and not (Path(game_root) / "SkyrimVR.exe").is_file()
-    if documents and Path(documents).name in ("Skyrim VR", "Skyrim Special Edition", "Skyrim Special Edition GOG",
-                                              "Skyrim Special Edition EPIC"):
+    if documents and Path(documents).name in paths.GAME_FOLDERS and Path(documents).name != "Skyrim":   # "Skyrim": LE
         folder = Path(documents).name
     else:
         folder = "Skyrim VR" if vr else "Skyrim Special Edition" if se else "Skyrim VR"   # setup.sh's last fallback
     mods, overwrite = cfg.first("SKYRIM_MO2_MODS"), cfg.first("SKYRIM_MO2_OVERWRITE")
-    manager = ({"kind": "mo2", "instance": Path(mods).parent.as_posix(), "profile": Path(config_dir).name,
-                "mods": mods, "overwrite": overwrite, "profile_dir": config_dir} if mods else {"kind": "stock"})
+    # MO2 always keeps the load order in the profile, and the INIs only when that profile has its own.
+    profile = loadorder if (Path(loadorder) / "modlist.txt").is_file() else config_dir
+    manager = ({"kind": "mo2", "instance": Path(mods).parent.as_posix(), "profile": Path(profile).name,
+                "mods": mods, "overwrite": overwrite, "profile_dir": profile} if mods else {"kind": "stock"})
     shell = _bash()
     data = {"v": 1, "config_dir": config_dir, "loadorder_dir": loadorder, "skyrim_folder": folder,
             "python": _python(root), "bash": shell, "mod_manager": manager, "game_root": game_root}
@@ -122,7 +123,9 @@ GUARD_GLOBS = (".claude/hooks/*", ".claude/settings*.json", ".codex/*", ".openco
                "agent/guards/*", "tools/agent-harness.py", "tools/skyguard/*", "tools/modding_harness/*",
                "tools/modding-harness.lock.json", "tools/resaver_cli_cache.py", "tools/shared_claims.py", "tools/kb-guard.sh",
                "tools/session-charter.sh", "tools/mailbox-wake.sh", "tools/agent-mailbox.py", "GUARD-FILES.sha256",
-               # run automatically from the hooks (the save vault, housekeeping's session sweep): user, 2026-11-29
+               # run automatically from the hooks (the session start's GAME line, the save vault, housekeeping's session
+               # sweep): user, 2026-11-29
+               "tools/skyrim_paths.py",
                "tools/save_vault.py", "tools/housekeep*.py")
 CANARY = "tools/skyguard/update_canary.py"
 #: The files that define the setup and the canary below: a release that changes one runs the new canary AND the
