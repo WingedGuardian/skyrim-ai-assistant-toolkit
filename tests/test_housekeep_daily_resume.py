@@ -849,3 +849,14 @@ def test_right_before_deleting_every_folder_is_read_anew(folders):
     done = h.apply(json.loads(hd.f(cfg, "PLAN").read_text(encoding="utf-8")), dict(cfg, approved_sha256=h.cleanup_code_sha256(), read_veto_hours=0),
                    recycler=lambda paths: {p: None for p in paths}, summary=True)
     assert path.exists() and done["failed"] == 1 and not walked
+
+
+@pytest.mark.parametrize("words", [["--help"], ["-h"], ["--dryrun"], ["plan"], ["--dry-run", "x"]])
+def test_a_word_it_does_not_know_never_starts_a_run(monkeypatch, capsys, words):
+    """Somebody asked for --help and got a real run."""
+    monkeypatch.setattr(hd, "run", lambda *args, **kwargs: pytest.fail("it ran"))
+    monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: [])
+    asked = words[0] in ("--help", "-h")
+    assert hd.main(words, cli=True) == (0 if asked else 2)
+    said = capsys.readouterr()
+    assert "--dry-run" in (said.out if asked else said.err)
