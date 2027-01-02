@@ -1622,6 +1622,8 @@ DELIVERY_EXEMPT = [
     ("tools/modding_harness/release.py", "follows-latest", r"[Dd]ownload, verify and unpack the latest release aside",
      "the toolkit's own update from its own GitHub release, only after the user's yes: refused unless the zip matches "
      "GitHub's published SHA-256 and its BUILD-INFO names the tag's commit; applied by the reviewed upgrader"),
+    ("tools/save_vault_mirror.py", "follows-latest", r"Download the newest release zip from",
+     "how a person reads the copy of their saves on a PC where nothing is installed: the toolkit's own releases page"),
     ("tools/modding_harness/guarded_update.py", "follows-latest",
      r"Fetch the newest release and stage it for review",
      "the core's guarded update of the toolkit's own GitHub release: it stages only (installs and authorizes "
