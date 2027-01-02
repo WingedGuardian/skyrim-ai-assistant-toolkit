@@ -102,7 +102,7 @@ command it probes is allowed. When the release changes setup or the canary, the 
 The `report` repeats what was verified: when it says `NOT checked against GitHub attestation`, say so again. Under a rollback it
 names the local files that were put back, and separately those left as they are, each with the reason: pass the second list on,
 because the rollback did not verify those. `upgrade-rollback` by hand gives the same as `local_restored`, `local_removed` and
-`local_kept`.
+`local_kept`, for updates made by 4.8 or later; for an older one it has none of the three and leaves local files as they are.
 
 - **`ok: true` (exit 0):** tell the user the version now installed and the operation ID; that
   `python tools/agent-harness.py upgrade-rollback <operation ID> --installed-root . --quiescent` undoes it; to

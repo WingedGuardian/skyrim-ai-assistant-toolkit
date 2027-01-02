@@ -642,9 +642,9 @@ then downloads it, refuses it unless it matches the SHA-256 GitHub publishes for
 own edited files first, and any change to the guards, which needs a separate yes), and installs nothing until you
 say yes. After applying it runs setup and checks that the installed guards still refuse what they should and allow a
 harmless command; if either fails, the update is rolled back by itself. Every applied update can be undone with
-`python tools/agent-harness.py upgrade-rollback <id> --installed-root . --quiescent`; that restores the toolkit's files and
-Antigravity's hook file (one you edited after the update is left alone and named), not what else setup wrote, so
-run `bash setup.sh --agent <the agent you use>` and `python tools/skyguard/update_canary.py --root .` after it.
+`python tools/agent-harness.py upgrade-rollback <id> --installed-root . --quiescent`; that restores the toolkit's files and,
+for updates made by 4.8 or later, Antigravity's hook file (one you edited after the update is left alone and named), not what
+else setup wrote, so run `bash setup.sh --agent <the agent you use>` and `python tools/skyguard/update_canary.py --root .` after it.
 An update runs setup only for the agents this install was set up for (recorded in
 `.modding-agent-harness/setup-agents`), never for others it finds on your PATH. The check asks GitHub at most
 once a day, in the background; turn it off with `{"v": 1, "check": false}` in
