@@ -131,6 +131,11 @@ CANARY = "tools/skyguard/update_canary.py"
 #: The files that define the setup and the canary below: a release that changes one runs the new canary AND the
 #: pre-update one (a copy kept beside the staged bundle, so it is the installed bytes).
 POLICY_FILES = ("setup.sh", CANARY, "tools/skyguard/update_check.py")
+#: What no release ships but setup rewrites during an update: a rollback gives it its old bytes back before the restored
+#: setup runs, which may not recognize a newer entry. Not the agent mailbox's registrations (.mcp.json and the like): each
+#: has a receipt in .skyguard/agent-mailbox, by which the restored setup writes its own entry back. Put back without its
+#: receipt, an entry is refused as somebody else's at the next change.
+LOCAL_FILES = (".agents/hooks.json",)
 RENDER_CONFIG = ".modding-agent-harness/update-render-config.json"
 
 
@@ -159,7 +164,8 @@ def update_policy(root, canary=None):
     python = _python(root)
     setup = (_bash(), "setup.sh", "--agent", "auto", "--guarded-update-python", python)
     return UpdatePolicy(GUARD_GLOBS, POLICY_FILES, setup,
-                        (python, "-B", str(canary or root / CANARY), "--root", str(root)), _render_config_file)
+                        (python, "-B", str(canary or root / CANARY), "--root", str(root)), _render_config_file,
+                        local_files=LOCAL_FILES)
 
 
 def keep_installed_canary(root, bundle):

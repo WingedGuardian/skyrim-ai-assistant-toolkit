@@ -122,7 +122,7 @@ def test_mod_organizer_is_named_before_a_loader_that_only_it_shows(mo2, monkeypa
 def test_a_held_vr_run_is_continued_with_the_same_option(mo2, monkeypatch, capsys):
     launcher = load("vr_headless_mo2_hold", "vr-headless.py")
     for name in ("startup_wait", "wait_for_turn", "refuse_without_skse"):
-        monkeypatch.setattr(launcher, name, lambda *args, **kwargs: None)
+        monkeypatch.setattr(launcher, name, lambda *args, **kwargs: {"turn": True})
     assert launcher.main(["run", "--desktop", "background", "--owner", "me", "--queue", "--hold", "--without-mo2-mods"]) == 10
     assert "--without-mo2-mods" in json.loads(capsys.readouterr().out)["next"]
 

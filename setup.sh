@@ -1598,7 +1598,9 @@ fi
 # agent-mailbox.js finds it. It runs this install's
 # vendored core with the hooks' interpreter (docs/agent-mailbox.md). `python tools/agent-mailbox.py remove` takes it
 # out, and --unless-removed then keeps this step from adding it back. A refusal (an agent-mailbox entry this toolkit
-# did not write) is a warning, not a failed setup: nothing else depends on the mailbox.
+# did not write) is a warning, not a failed setup: nothing else depends on the mailbox. When an update is rolled back, the
+# restored setup writes its own entries back here, by their receipts; only .agents/hooks.json is put back byte for byte
+# (LOCAL_FILES in tools/skyguard/update_check.py).
 MBX_HOSTS=""
 if [ -n "$DO_CLAUDE" ]; then MBX_HOSTS="claude"; fi
 if [ -n "$DO_CODEX" ] && [ "$CODEX_STATE" = "configured" ] && [ "$HOOKS_MISSING_CODEX" = 0 ]; then
@@ -1642,9 +1644,10 @@ AG_DISABLED="  - WARNING: Antigravity's hook is registered but disabled (\"enabl
 
 if [ -n "$DO_ANTIGRAVITY" ]; then
     ANTIGRAVITY_INSTALLER="$PY_ROOT/tools/adapters/antigravity/install.py"
-    # An update refreshes the toolkit's entry too. The hook file is outside the update's journal; a rollback re-runs
-    # the restored setup, which from this release on writes the installed registration back. (4.5.x's setup leaves
-    # the refreshed one: its adapter allows the tools it does not know, as before.) Other registrations never change.
+    # An update refreshes the toolkit's entry too. Updates made by 4.8 or later keep the hook file's bytes first
+    # (LOCAL_FILES in tools/skyguard/update_check.py) and put them back before the restored setup runs. Older updaters only
+    # re-run the restored setup, which then writes its own registration back; 4.5.x's leaves the refreshed one.
+    # Other registrations in that file never change.
     ANTIGRAVITY_ACTION="--apply"
     if [ -z "$PYTHON_PATH" ] || [ "$AGENTS_DOC_STATE" != "configured" ] || [ ! -f "$ANTIGRAVITY_INSTALLER" ]; then
         SETUP_PROBLEMS="$SETUP_PROBLEMS  - Antigravity setup needs Python, portable instructions and its hook installer."$'\n'

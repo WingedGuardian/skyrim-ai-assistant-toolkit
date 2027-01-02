@@ -76,6 +76,13 @@ def identity(path):
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
+def volume_key(volume):
+    """What every Python agrees on about a volume (st_dev). 3.12 reports the volume serial in 64 bits and earlier versions only
+    its low 32 (measured 2026-11-03: one NTFS folder, st_dev differs between 3.10.10 and 3.12.10, its low 32 bits and
+    st_ino do not), and a record may hold either form."""
+    return volume & 0xFFFFFFFF if isinstance(volume, int) else volume
+
+
 def copy_verified(source, target, deadline=None):
     """Create a new owned candidate, hash its readback and re-hash its source.
 

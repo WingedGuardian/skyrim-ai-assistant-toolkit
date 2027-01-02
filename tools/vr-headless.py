@@ -33,6 +33,12 @@ can reconfirm the launch with the user first, then runs the same command without
 the turn, `run` seals them just before the game starts and restores them after it exits (other sessions' edits to them
 are kept), before the turn is released. `--game-file PATH` lists a file the game itself rewrites during the run
 (SkyrimNet settings, not saves): it is reset to its original after exit, the live copy kept in the journal.
+Files that have to go back after EVERY queued run stand in <toolkit>/.claude/headless-game-files.txt, one full path per line
+(the user's own list, never shipped; no file means no list). They are treated like `--game-file`. A file that does not exist is
+skipped; any other line that cannot be protected stops the run before it queues. A database is refused on every list: this
+launcher looks after SkyrimNet's itself (below), and any other is backed up by hand while no program has it open.
+A game file goes back to what it was when the turn came. An edit the user makes to it after that is undone too, also while
+`--hold` waits for their go and when they decline; the restore's `reset` and `after_run` name the file and the kept edit.
 The held turn is bound to the process that exited, so after 30 quiet minutes another session may release it, unless
 it listed files: then it waits until `python tools/shared_claims.py restore --owner NAME` has run.
 A runner that takes the turn with its own process may start `run --owner NAME --parent-turn` as its child and keep
@@ -63,8 +69,7 @@ What `on` changes, and nothing else:
     runs, and nothing prunes it), so `off` can put the test's changes back; a test never keeps them. An edit you make to
     one of those settings files while the test runs is put back with them, and `off` names it and where your version is.
     For a file the turn lists (`--test-file`, `--game-file`) the turn's own original is what goes back, after every
-    run: a runner that starts a second one under its turn (`--parent-turn`) sets its version again first. List a database
-    together with the `-wal`, `-shm` and `-journal` files beside it. A change made after
+    run: a runner that starts a second one under its turn (`--parent-turn`) sets its version again first. A change made after
     the test game was last seen running is held for the user (`off --skyrimnet-db restore|keep`; exit 4). A manual on / launch / off
     records no sightings, so any SkyrimNet write more than 2 min after `on` is held for that decision.
 After the queue turn, `on` captures the ordinary inputs and records the journal before changing them.
@@ -1788,6 +1793,16 @@ def restoration_unfinished(before) -> bool:
     return RESTORE_UNFINISHED
 
 
+def turn_lists_files(owner) -> bool:
+    """True when OWNER's turn backed up files, also those of the user's own list, or when that cannot be read (`restore`
+    then says so itself)."""
+    import shared_claims
+    try:
+        return bool(shared_claims.test_files(owner, path=str(shared_claims.write_ledger_path(owner=owner))))
+    except (shared_claims.Refused, shared_claims.Unknown, OSError, ValueError):
+        return True
+
+
 def keep_claims_for_restore(owner) -> None:
     """Keep the claims AND say so in the ledger: the run's process exits now, and without the mark another session
     could release-stale them after 30 quiet minutes (review 2026-12-08). The mark lapses once state.json is gone."""
@@ -1798,14 +1813,16 @@ def keep_claims_for_restore(owner) -> None:
         except (Refused, shared_claims.Refused, OSError, ValueError) as e:
             print("WARNING: the kept claims could not be marked ({}); after 30 quiet minutes another session may "
                   "release them".format(e), file=sys.stderr)
+    # `off` undoes what this launcher changed. The files the turn backed up go back with a command of their own.
+    listed = ", then `python tools/shared_claims.py restore --owner {}`".format(owner) if owner and turn_lists_files(owner) else ""
     print("WARNING: restoration has not finished, so {}'s claims are KEPT: no other session may launch on a "
-          "half-restored install. Finish with `python tools/vr-headless.py off` (or `stop`), then release each slot it holds with "
-          "`python tools/shared_claims.py release SLOT --owner {}`".format(owner or "this run", owner or "NAME"),
+          "half-restored install. Finish with `python tools/vr-headless.py off` (or `stop`){}, then release each slot it holds with "
+          "`python tools/shared_claims.py release SLOT --owner {}`".format(owner or "this run", listed, owner or "NAME"),
           file=sys.stderr)
     # The exit code cannot carry this: 2 is also an ordinary refusal, after which a runner restores and releases.
     print(json.dumps({"restoration_unfinished": {
         "owner": owner, "state": str(state_dir() / "state.json"),
-        "next": "finish with `off` (or `stop`); do not release the turn before that"}}), flush=True)
+        "next": "finish with `off` (or `stop`){}; do not release the turn before that".format(listed)}}), flush=True)
     if PARENT_TURN:
         print("WARNING: this run was started under its parent's turn: that parent must NOT release the turn until "
               "`off` has finished, whatever it does with its own listed files", file=sys.stderr)
@@ -1917,11 +1934,13 @@ def restore_test_files(owner) -> bool:
             return True
         report = shared_claims.restore(owner, path=path)
         # First, not buried in the JSON: an edit anyone made to a game file during the run was undone with it.
-        after_run = report.get("after_run") or {}
         for name in report.get("reset", []):
-            print("RESET: {} changed during the run and was put back to its original. The version the run left "
-                  "(including any edit made to it during the run) is kept at {}".format(
-                      name, after_run.get(name, held["folder"])), file=sys.stderr, flush=True)
+            left = (report.get("after_run") or {}).get(name)
+            later = (report.get("after_run_later") or {}).get(name)     # a restore that had to be repeated
+            print("RESET: {} {}{}".format(
+                name, "changed during the run and was put back to its original. The version the run left (including any edit "
+                "made to it during the run) is kept at {}".format(left) if left else "was gone after the run and was put back",
+                "; also kept: {}".format(", ".join(later)) if later else ""), file=sys.stderr, flush=True)
         print(json.dumps({"test_files_restored": report}), flush=True)
         for name, why in report["kept"].items():
             print("WARNING: kept as it is now, not restored: {} ({}); its original is in {}".format(
@@ -2619,8 +2638,8 @@ def main(argv) -> int:
                     print(json.dumps(cmd_launch(desktop), indent=2))
                     return 0
                 if queue:
-                    wait_for_turn(CLAIM_OWNER, desktop, queue["reason"], queue["approved_at"], queue["timeout"],
-                                  files=queue["files"], game_files=queue["game_files"], undisturbed=queue["undisturbed"])
+                    turn = wait_for_turn(CLAIM_OWNER, desktop, queue["reason"], queue["approved_at"], queue["timeout"],
+                                         files=queue["files"], game_files=queue["game_files"], undisturbed=queue["undisturbed"])
                     if queue["hold"]:
                         again = " ".join(["run", "--desktop", desktop] + list(flags) + ["--owner", CLAIM_OWNER]) + without
                         if "--emu" in flags and desktop == "background" and not (load_state() or {}).get("emu"):
@@ -2633,7 +2652,7 @@ def main(argv) -> int:
                             again = "run `bash tools/vr-headless.sh {}`".format(again)
                         release = "release each slot: python tools/shared_claims.py release SLOT --owner {}".format(
                             CLAIM_OWNER)
-                        listed = queue["files"] or queue["game_files"]
+                        listed = turn.get("files") or turn.get("game_files")     # also what the user's own list added
                         print(json.dumps({"held": True, "exit": 10, "next": "reconfirm with the user, then "
                                           "{} (same owner and flags, without --queue/--hold) within 30 minutes"
                                           .format(again),

@@ -367,8 +367,8 @@ def test_hold_keeps_the_flags_and_names_restore_when_files_were_listed(L, monkey
     """Re-review N7: the printed next command is the exact one (--park/--emu kept); a declined hold that listed
     files is told to restore before releasing."""
     vrh = _vrh()
-    monkeypatch.setattr(vrh, "wait_for_turn", lambda *a, **k: {"turn": True})
     f = tmp_path / "x.yaml"
+    monkeypatch.setattr(vrh, "wait_for_turn", lambda *a, files, **k: {"turn": True, "files": files, "game_files": []})
     assert vrh.main(["run", "--owner", "a", "--queue", "--hold", "--test-file", str(f), "--desktop", "background",
                      "--park", "--emu"]) == 10
     out = json.loads(capsys.readouterr().out)
@@ -543,6 +543,85 @@ def test_game_files_are_reset_after_the_run_and_their_live_copy_kept(L, tmp_path
     assert (Path(turn["context"]) / "0000.after-run").read_bytes() == b"model: rewritten by the game\n"
     vrh.release_queued_claims("g")
     assert all(sc.Ledger(L).value.get(s) is None for s in sc.SLOTS)
+
+
+def test_a_reset_names_every_version_the_run_left(L, tmp_path, monkeypatch, capsys):
+    """A restore that failed once and was repeated keeps a second version when a program wrote the file in between."""
+    vrh = _vrh()
+    settings = tmp_path / "Agents.yaml"
+    settings.write_bytes(b"model: a\n")
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    turn = vrh.wait_for_turn("g", "background", "r", None, 1, sleep=lambda s: None, game_files=[str(settings)])
+    vrh.seal_test_files("g")
+    settings.write_bytes(b"model: from the game\n")
+    with monkeypatch.context() as once:
+        def in_use(*args):
+            raise OSError("in use")
+        once.setattr(sc._declared_module(), "_replace", in_use)
+        assert vrh.restore_test_files("g") is False
+    settings.write_bytes(b"model: written after the game\n")
+    capsys.readouterr()
+    assert vrh.restore_test_files("g") is True
+    line, = [row for row in capsys.readouterr().err.splitlines() if row.startswith("RESET: ")]
+    first, later = sorted(Path(turn["context"]).glob("0000.after-run*"), key=lambda path: len(path.name))
+    assert settings.read_bytes() == b"model: a\n" and first.read_bytes() == b"model: from the game\n"
+    assert line.index("is kept at " + str(first)) < line.index("also kept: " + str(later))
+
+
+def test_a_reset_of_a_file_the_run_removed_names_no_version_of_it(L, tmp_path, monkeypatch, capsys):
+    vrh = _vrh()
+    settings = tmp_path / "Agents.yaml"
+    settings.write_bytes(b"model: a\n")
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    vrh.wait_for_turn("g", "background", "r", None, 1, sleep=lambda s: None, game_files=[str(settings)])
+    vrh.seal_test_files("g")
+    settings.unlink()
+    capsys.readouterr()
+    assert vrh.restore_test_files("g") is True and settings.read_bytes() == b"model: a\n"
+    line, = [row for row in capsys.readouterr().err.splitlines() if row.startswith("RESET: ")]
+    assert line == "RESET: {} was gone after the run and was put back".format(settings)
+
+
+# --- the user's own list of files that go back after every run (.claude/headless-game-files.txt) ----------------------
+
+@pytest.fixture
+def standing(tmp_path, monkeypatch):
+    """A file on the user's list, which no run names."""
+    settings = tmp_path / "SomeMod.ini"
+    settings.write_bytes(b"a=1\n")
+    monkeypatch.setattr(sc, "STANDING_FILES", tmp_path / "headless-game-files.txt")
+    monkeypatch.setattr(sc, "running_games", lambda: [])
+    sc.STANDING_FILES.write_text("# mine\n{}\n".format(settings), encoding="utf-8")
+    return settings
+
+
+def test_no_test_reads_the_users_own_list():
+    assert REPO not in sc.STANDING_FILES.parents
+
+
+def test_a_listed_file_is_put_back_after_a_queued_run_that_did_not_name_it(L, standing):
+    vrh = _vrh()
+    turn = vrh.wait_for_turn("g", "background", "r", None, 1, sleep=lambda s: None)
+    vrh.seal_test_files("g")
+    standing.write_bytes(b"a=2\n")
+    assert vrh.restore_test_files("g") is True
+    assert standing.read_bytes() == b"a=1\n"
+    assert (Path(turn["context"]) / "0000.after-run").read_bytes() == b"a=2\n"
+
+
+def test_hold_names_the_restore_when_only_the_users_list_has_files(L, standing, capsys):
+    vrh = _vrh()
+    assert vrh.main(["run", "--owner", "a", "--queue", "--hold", "--desktop", "background"]) == 10
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out["if_declined"].startswith("python tools/shared_claims.py restore --owner a")
+
+
+@pytest.mark.parametrize("line", ["SomeMod.ini", "{folder}", "{folder}/Saves/Save1.ess", "{folder}/SkyrimNet.db"],
+                         ids=["relative", "folder", "save", "database"])
+def test_a_line_that_cannot_be_protected_stops_the_run_before_it_queues(L, standing, tmp_path, capsys, line):
+    sc.STANDING_FILES.write_text("# mine\n" + line.format(folder=tmp_path), encoding="utf-8")
+    assert _vrh().main(["run", "--owner", "a", "--queue", "--desktop", "background"]) == 2
+    assert "line 2 of " in capsys.readouterr().err and sc.queue_status() == []
 
 
 def test_cli_game_file_needs_a_path(L, capsys):
@@ -1094,6 +1173,45 @@ def test_an_unfinished_restoration_is_also_said_in_a_line_a_parent_can_read(L, m
     vrh.keep_claims_for_restore("t")
     line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert line["restoration_unfinished"]["owner"] == "t" and "do not release" in line["restoration_unfinished"]["next"]
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["files-listed", "nothing-listed"])
+def test_the_steps_after_an_unfinished_clean_up_end_the_turn(L, standing, tmp_path, monkeypatch, capsys, listed):
+    """`off` undoes the launcher's own changes only, and a slot is not released before the turn's files are back. For a turn
+    without files `restore` refuses, so it is not named there."""
+    vrh, state = _vrh(), tmp_path / "state" / "state.json"
+    state.parent.mkdir()
+    state.write_text("{}")
+    monkeypatch.setattr(vrh, "state_dir", lambda: state.parent)
+    if not listed:
+        sc.STANDING_FILES.unlink()
+    vrh.wait_for_turn("me", "background", "r", None, 1, sleep=lambda s: None)
+    vrh.seal_test_files("me")
+    standing.write_bytes(b"a=2\n")
+    capsys.readouterr()
+    vrh.keep_claims_for_restore("me")
+    said = capsys.readouterr()
+    step = "`python tools/shared_claims.py restore --owner me`"
+    following = json.loads(said.out.strip().splitlines()[-1])["restoration_unfinished"]["next"]
+    if listed:
+        assert said.err.index("vr-headless.py off") < said.err.index(step) < said.err.index("release SLOT --owner me")
+        assert following.index("`off`") < following.index(step) < following.index("do not release")
+    else:
+        assert "restore --owner" not in said.err + following
+    state.unlink()                                          # what `off` ends with
+    if listed:
+        sc.restore("me")
+    for slot in sc.SLOTS:
+        sc.release(slot, "me")
+    assert standing.read_bytes() == (b"a=1\n" if listed else b"a=2\n")
+
+
+def test_a_turn_that_cannot_be_read_counts_as_one_with_files(L):
+    """Naming the restore once too often costs a refusal; leaving it out would keep the game's version of the files."""
+    vrh = _vrh()
+    assert vrh.turn_lists_files("me") is False
+    L.write_text("{not json", encoding="utf-8")
+    assert vrh.turn_lists_files("me") is True
 
 
 def test_joining_and_leaving_a_parents_turn(L, tmp_path):

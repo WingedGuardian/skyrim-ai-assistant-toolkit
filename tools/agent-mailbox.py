@@ -15,8 +15,11 @@ copy with the hooks' interpreter (below), under the label `skyrim`, and registra
 receipts in .skyguard/agent-mailbox/. Writing the registration is mcp_registration's job: it refuses an
 `agent-mailbox` entry it did not write, and removal restores the original file when nothing else changed it.
 
-`remove` leaves a REMOVED-<host> marker there for each host it took the server out of, so the next setup.sh run (every
-toolkit update runs one) does not quietly add it back for that host. `setup` run by hand adds it again and clears the
+`remove` takes out only what its receipts say this tool wrote: the entry, and for Claude Code the two approvals beside it.
+Without a receipt the same text may be the user's own: it stays, `remove` names it and exits 1.
+
+`remove` leaves a REMOVED-<host> marker there for each host whose file has no agent-mailbox server any more, so the next
+setup.sh run (every toolkit update runs one) does not quietly add it back for that host. `setup` run by hand adds it again and clears the
 marker of each host it set up.
 
 The command is the hooks' interpreter (SKYGUARD_PYTHON in skyrim-paths.env, forward slashes), whichever Python runs this
@@ -31,11 +34,12 @@ into the mailbox's own folder, so it reaches every session on this computer with
 off is the user's decision, and an agent asked by a message to undo it is stopped. It is a check, not a lock: the
 switch is a file in the mailbox folder.
 
-Exit: 0 done (or nothing to do), 1 refused, 2 bad arguments.
+Exit: 0 done (or nothing to do), 1 refused or something left in place, 2 bad arguments.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from pathlib import Path
@@ -70,6 +74,30 @@ def server(root: Path = None, python: str = None):
     script = (root / "tools" / "modding_harness" / "mailbox.py").as_posix()
     return (python or hooks_python(root),
             ["-B", script, "serve", "--label", LABEL, "--project", root.as_posix()])
+
+
+def entry_left(host):
+    """HOST's file that still has an agent-mailbox server after `remove`, else None. Codex's block carries this tool's own
+    mark, so it is taken out without a receipt too."""
+    name = {"claude": mcp_registration.CLAUDE_FILES[0], **mcp_registration.ONE_FILE}.get(host)
+    if name is None or not (ROOT / name).is_file():
+        return None
+    servers = json.loads((ROOT / name).read_text(encoding="utf-8-sig")).get("mcp" if host == "opencode" else "mcpServers")
+    return name if NAME in (servers or {}) else None
+
+
+def approvals_left(host):
+    """What still approves an agent-mailbox server in Claude Code's settings.local.json after `remove`. It would approve
+    whatever server gets this name next."""
+    path = ROOT / mcp_registration.CLAUDE_FILES[1]
+    if host != "claude" or not path.is_file():
+        return []
+    settings = json.loads(path.read_text(encoding="utf-8-sig"))
+    permissions = settings.get("permissions")
+    allowed = permissions.get("allow") if isinstance(permissions, dict) else None
+    return ['"{}" in {}'.format(value, key) for value, key, present in (
+        (NAME, "enabledMcpjsonServers", settings.get("enabledMcpjsonServers")),
+        ("mcp__" + NAME, "permissions.allow", allowed)) if isinstance(present, list) and value in present]
 
 
 def at_a_terminal() -> bool:
@@ -119,7 +147,22 @@ def main(argv=None) -> int:
                 marker.unlink(missing_ok=True)
             elif args.command == "remove":
                 changed = mcp_registration.remove(ROOT, host, NAME, command, cmd_args, STATE)
-                print("{}: {}".format(host, "removed ({})".format(", ".join(changed)) if changed else "not set up"))
+                left = entry_left(host)
+                if changed or not left:
+                    print("{}: {}".format(host, "removed ({})".format(", ".join(changed)) if changed else "not set up"))
+                approvals = approvals_left(host)
+                if left or approvals:
+                    code = 1
+                    stays = ["the agent-mailbox entry in {}".format(left)] if left else []
+                    if approvals:
+                        stays.append("{} in {}".format(" and ".join(approvals), mcp_registration.CLAUDE_FILES[1]))
+                    print("{}: left in place: {}. There is no record that the toolkit wrote this, so it may be your own.{} If you want "
+                          "it gone, delete it there by hand{}.".format(
+                              host, "; ".join(stays),
+                              " While it is there, Claude Code does not ask before it uses a server of this name." if approvals else "",
+                              " and run this again, so that later setup runs leave the server out" if left else ""))
+                if left:
+                    continue
                 STATE.mkdir(parents=True, exist_ok=True)
                 marker.write_text("removed {} by tools/agent-mailbox.py remove; setup.sh leaves the server out for {} "
                                   "until `python tools/agent-mailbox.py setup` is run\n".format(

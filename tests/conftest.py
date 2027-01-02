@@ -535,7 +535,8 @@ def _stub_read_probes(monkeypatch):
 def _no_real_machine_launch_pin(tmp_path_factory):
     """No test may read this machine's real launch-ledger pin (%LOCALAPPDATA%/modding-agent-harness/shared-claims/
     machine-ledger.json): on a developer machine that has one, every launch test would refuse for a reason the test
-    is not about (2026-12-08). The pin lives in a per-test folder; a pin test writes its own there.
+    is not about (2026-12-08). The pin lives in a per-test folder; a pin test writes its own there. The same goes for
+    the user's list of files that go back after every test: a queued turn here would back those up and reset them.
 
     It restores the attribute itself instead of taking `monkeypatch`: an autouse request for monkeypatch sets it up
     before the test's own tmp_path, so the test's patches (a Path.resolve stub) were still active while tmp_path was
@@ -546,10 +547,13 @@ def _no_real_machine_launch_pin(tmp_path_factory):
     pin = tmp_path_factory.mktemp("machine-pin") / "machine-ledger.json"
     original = shared_claims.__dict__["machine_pin_path"]
     shared_claims.machine_pin_path = lambda: pin
+    listed = shared_claims.STANDING_FILES
+    shared_claims.STANDING_FILES = pin.with_name("headless-game-files.txt")
     try:
         yield
     finally:
         shared_claims.machine_pin_path = original
+        shared_claims.STANDING_FILES = listed
 
 
 @pytest.fixture(autouse=True)

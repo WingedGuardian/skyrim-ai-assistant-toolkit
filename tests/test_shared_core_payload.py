@@ -1,5 +1,6 @@
 """Independent artifact verifier must reject incomplete, changed and extra core bytes."""
 import importlib.util
+import json
 import shutil
 
 import pytest
@@ -33,6 +34,17 @@ def test_changed_core_bytes_refuse(payload):
 def test_missing_core_module_refuses(payload):
     (payload / "tools/modding_harness/approval.py").unlink()
     assert check(payload)
+
+
+@pytest.mark.parametrize("name", ["background_desktop.py", "installation.py"])
+def test_a_core_vendored_without_a_public_module_refuses(payload, name):
+    """Lock and files agree, so only the checker's own list can tell that the module is missing."""
+    lock = payload / "tools/modding-harness.lock.json"
+    pinned = json.loads(lock.read_text(encoding="ascii"))
+    del pinned["files"]["tools/modding_harness/" + name]
+    lock.write_text(json.dumps(pinned), encoding="ascii")
+    (payload / "tools/modding_harness" / name).unlink()
+    assert check(payload) == ["shared-core public/runtime files missing from manifest"]
 
 
 def test_extra_core_file_refuses(payload):

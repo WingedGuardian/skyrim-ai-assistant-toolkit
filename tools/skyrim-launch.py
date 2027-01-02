@@ -14,8 +14,13 @@ queue. The SE/AE counterpart of tools/vr-headless.py (Skyrim VR), with the same 
     NAME. At most 480 minutes: an approval does not last longer (--queue-timeout asks for less). `--undisturbed` is for a run
     that measures frame rates: others then keep heavy work away. The files listed with --test-file (other files the test changed) and --game-file (files the game itself
     rewrites during the run that must go back, e.g. SkyrimNet's settings; never saves) are backed up when the turn
-    starts. `--hold` stops at the turn (exit 10) for a launch the user reconfirms; the reconfirmed run then goes
-    WITHOUT --queue and takes over the held turn (a second turn would back the files up again).
+    starts. So are the files in <toolkit>/.claude/headless-game-files.txt: the user's own list, one full path per line, of game
+    files that go back after EVERY queued run (never shipped; no file means no list). A database is refused on every list: it may
+    be half written when the game closes, so back it up by hand while no program has it open. A game file goes back to what it
+    was when the turn came. An edit the user makes to it after that is undone too, also while `--hold` waits for their go and
+    when they decline; the restore's `reset` and `after_run` name the file and the kept edit.
+    `--hold` stops at the turn (exit 10) for a launch the user reconfirms; the reconfirmed run then goes WITHOUT --queue and
+    takes over the held turn (a second turn would back the files up again).
  3. It seals the listed files and starts the game: skse64_loader.exe, and refuses without it (`--vanilla`
     starts SkyrimSE.exe, for a test without SKSE). The game opens its window on the CURRENT desktop and may take focus: tell the user
     before the launch. DevBench answers on port 8920 (or the port in Data/SKSE/Plugins/devbench/runtime.json).
@@ -297,15 +302,15 @@ def run(owner, files, game_files, approved_at, reason, timeout_min, hold, vanill
     vr = vr or _vr()
     vr.PARENT_TURN = bool(parent_turn)      # `--parent-turn`: claim_live_test joins the parent's turn (issue #95)
     if queue:
-        vr.wait_for_turn(owner, "current", reason, approved_at, timeout_min, files=files, game_files=game_files,
-                         undisturbed=undisturbed)
+        turn = vr.wait_for_turn(owner, "current", reason, approved_at, timeout_min, files=files, game_files=game_files,
+                                undisturbed=undisturbed)
     elif not holds_queued_turn(owner):
         # Without --queue only a turn this owner already holds (a reconfirmed --hold) may launch. Taking a second
         # turn would back the listed files up again after the test changed them and orphan the first backup
         # (review 2026-12-09).
         raise Refused("{} holds no queued turn: run with --queue".format(owner))
     if hold:
-        listed = bool(files or game_files)
+        listed = turn.get("files") or turn.get("game_files")     # also what the user's own list added
         print(json.dumps({"held": True, "exit": 10,
                           "next": "reconfirm with the user, then run: python tools/skyrim-launch.py run --owner {}{} "
                                   "within 30 minutes (same owner, WITHOUT --queue/--hold: the held turn already "

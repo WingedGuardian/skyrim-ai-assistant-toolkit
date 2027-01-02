@@ -24,8 +24,9 @@ def sl(monkeypatch):
 class FakeQueue:
     """The vr-headless queue helpers, recording the order they were called in."""
 
-    def __init__(self, restored=True, parent=None):
+    def __init__(self, restored=True, parent=None, standing=()):
         self.calls = []
+        self.standing = list(standing)      # what the user's own list adds to every queued run
         self.restored = restored
         self.parent = parent                # the pid of a live parent process that holds the turn, if one does
 
@@ -43,7 +44,7 @@ class FakeQueue:
     def wait_for_turn(self, owner, desktop, reason, approved_at, timeout_min, files=(), game_files=(), undisturbed=False):
         self.calls.append(("turn", desktop, tuple(files), tuple(game_files)))
         self.undisturbed = undisturbed
-        return {"turn": True}
+        return {"turn": True, "files": list(files), "game_files": [*game_files, *self.standing]}
 
     def claim_live_test(self, owner):
         self.calls.append("claim")
@@ -229,6 +230,15 @@ def test_hold_without_files_does_not_name_a_restore(sl, tmp_path, monkeypatch, c
     assert call(sl, queue, popen, hold=True) == 10
     out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert "restore" not in out["if_declined"] and "release SLOT --owner tester" in out["if_declined"]
+
+
+def test_hold_names_the_restore_when_only_the_users_list_has_files(sl, tmp_path, monkeypatch, capsys):
+    queue = FakeQueue(standing=["C:/x/SomeMod.ini"])
+    root = game(tmp_path, "SkyrimSE.exe", "skse64_loader.exe")
+    _, popen = wire(sl, monkeypatch, root, queue, [])
+    assert call(sl, queue, popen, hold=True) == 10
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert "restore --owner tester" in out["if_declined"]
 
 
 def test_the_reconfirmed_run_takes_over_the_held_turn_without_a_second_one(sl, tmp_path, monkeypatch):

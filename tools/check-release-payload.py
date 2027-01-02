@@ -196,6 +196,7 @@ ABSENT_PATHS = (
     ".claude/backups",
     ".claude/retired",         # the guard stores' pruned batches awaiting the Recycle Bin
     ".claude/settings.local.json",
+    ".claude/headless-game-files.txt",   # the user's own list; a shipped one would replace it at every update
     "node_modules",
     ".venv",
     # The driver is fetched on the user's machine, never shipped (tools/vr-emu-driver/README.md).
@@ -493,7 +494,7 @@ def check_shared_core(root: Path):
             raise ValueError("invalid shared-core pin/manifest")
         files = lock["files"]
         required = {"tools/modding_harness/" + name for name in (
-            "__init__.py", "contracts.py", "profiles.py", "preservation.py", "durable.py", "approval.py", "locking.py", "discovery.py", "workspace.py", "dispatch.py", "generic.py", "telemetry.py", "transport.py", "patches.py", "preferences.py", "upgrade.py", "installation.py", "opencode_plugin.mjs", "LICENSE")}
+            "__init__.py", "contracts.py", "profiles.py", "preservation.py", "durable.py", "approval.py", "locking.py", "discovery.py", "workspace.py", "dispatch.py", "generic.py", "telemetry.py", "transport.py", "patches.py", "preferences.py", "upgrade.py", "installation.py", "background_desktop.py", "opencode_plugin.mjs", "LICENSE")}
         if not required <= files.keys():
             raise ValueError("shared-core public/runtime files missing from manifest")
         core = root / "tools/modding_harness"

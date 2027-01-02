@@ -662,13 +662,13 @@ def test_on_takes_the_originals_of_its_turn(addons, monkeypatch, tmp_path):
     assert settings.read_bytes() == b"logLevel: info\n"
 
 
-def test_a_listed_database_the_game_wrote_to_is_the_players_again_after_both_restores(tmp_path, monkeypatch):
+def test_a_listed_state_file_the_game_wrote_to_is_the_players_again_after_both_restores(tmp_path, monkeypatch):
     import shared_claims as sc
     monkeypatch.setenv("SHARED_CLAIMS_LEDGER", str(tmp_path / "claims.json"))
     monkeypatch.setattr(sc, "running_games", lambda: [])
-    mod, data = load(), tmp_path.joinpath("game", *DB)
-    data.mkdir(parents=True)
-    listed, made, game = data / "SkyrimNet-1.db", data / "new.db", tmp_path / "b.yaml"
+    mod, folder = load(), tmp_path / "game/Data/SKSE/Plugins/IntelEngine"
+    folder.mkdir(parents=True), (folder.parent / "SkyrimNet").mkdir()
+    listed, made, game = folder / "political_state.json", folder / "new_state.json", tmp_path / "b.yaml"
     listed.write_bytes(b"\x00the player's"), game.write_text("y")
     assert mod.turn_originals("t") == {} == mod.turn_originals(None)
     sc.enqueue("t", "test", os.getpid(), "background", files=[str(listed), str(made)], game_files=[str(game)])
@@ -679,7 +679,7 @@ def test_a_listed_database_the_game_wrote_to_is_the_players_again_after_both_res
     listed.write_bytes(b"\x00the test's and the game's")
     mod.skyrimnet_db_guard.restore(record, tmp_path / "kept", lambda: None, force=True)
     assert mod.restore_test_files("t") is True
-    assert files(data) == {"SkyrimNet-1.db": b"\x00the player's"}
+    assert files(folder) == {"political_state.json": b"\x00the player's"}
     assert mod.turn_originals("t") == {}                        # restored: the files are what they were, for a next run too
 
 

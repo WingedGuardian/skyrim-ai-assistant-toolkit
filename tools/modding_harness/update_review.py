@@ -51,18 +51,25 @@ class UpdatePolicy:
     setup: tuple[str, ...]                      # argv of the setup step
     canary: tuple[str, ...]                     # argv of the canary
     render_config: Callable[[Path], Path]       # the toolkit's render configuration for an install root
+    local_files: tuple[str, ...] = ()           # exact paths no release ships but setup rewrites: a rollback restores them
 
     def __post_init__(self):
         if not isinstance(self.guard_paths, (tuple, list)) or not self.guard_paths:
             raise ValueError("guard_paths must be a non-empty tuple of posix-relative globs")
         if not isinstance(self.policy_files, (tuple, list)):
             raise ValueError("policy_files must be a tuple of posix-relative paths")
+        if not isinstance(self.local_files, (tuple, list)):
+            raise ValueError("local_files must be a tuple of posix-relative paths")
         for glob in self.guard_paths:
             _posix_relative(glob, "a guard glob")
         for name in self.policy_files:
             _posix_relative(name, "a policy file")
+        for name in self.local_files:
+            _posix_relative(name, "a local file")
+        upgrade.inventory({"v": 1, "files": dict.fromkeys(self.local_files, "0" * 64)})   # the upgrader's own name rules
         object.__setattr__(self, "guard_paths", tuple(self.guard_paths))
         object.__setattr__(self, "policy_files", tuple(self.policy_files))
+        object.__setattr__(self, "local_files", tuple(self.local_files))
 
 
 def _is_guard_path(path, policy):
@@ -182,6 +189,20 @@ def _next_block(bundle, review_sha256, requires_accept, conditional=()):
     return steps
 
 
+def verification_lines(review):
+    """How far the download was verified, as the review and the apply result both say it; [] for a review without that.
+
+    `release.fetch` goes on with the digest and build info when `gh` is missing, signed out or too old, so the user has
+    to read that the attestation this release should carry was not checked."""
+    provenance = review.get("release_provenance")
+    if provenance is None:
+        return []
+    if not isinstance(provenance, str) or not provenance.isprintable() or len(provenance) > 200:
+        raise ValueError("invalid release provenance in the review")
+    unchecked = provenance.startswith("digest and build info (gh ")
+    return ["Release verification: " + ("NOT checked against GitHub attestation - " if unchecked else "") + provenance]
+
+
 def render_review(*, bundle, installed_root, source, policy, review_sha256):
     """(text, requires_guard_accept) for the staged review in `bundle`; `review_sha256` must be its complete.json's hash."""
     bundle, installed_root, source = Path(bundle).resolve(), Path(installed_root).resolve(), Path(source).resolve()
@@ -234,12 +255,7 @@ def render_review(*, bundle, installed_root, source, policy, review_sha256):
 
     requires_accept = bool(sections or settings)
     text = ["Update review (sha256 {})".format(review_sha256), "bundle: {}".format(bundle)]
-    provenance = review.get("release_provenance")
-    if provenance is not None:
-        if not isinstance(provenance, str) or not provenance.isprintable() or len(provenance) > 200:
-            raise ValueError("invalid release provenance in the review")
-        text.append("Release verification: " + provenance)
-    text.append("")
+    text += [*verification_lines(review), ""]
     excluded = review.get("excluded_candidate_files", [])
     if excluded:
         if not isinstance(excluded, list) or any(not isinstance(name, str) for name in excluded):
