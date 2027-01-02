@@ -668,6 +668,7 @@ def folders(tmp_path, monkeypatch):
     monkeypatch.setattr(hd, "running_games", lambda names, **kwargs: [])
     monkeypatch.setattr(h, "rb_job_cwds", lambda: [])
     monkeypatch.setattr(h, "reads_recorded", lambda folder: True)
+    monkeypatch.setattr(h.housekeep_reads, "system_texts", lambda root: [])     # only Windows can be asked; elsewhere all stays
     walked, real = [], h._scan_task
     monkeypatch.setattr(h, "_scan_task", lambda folder: walked.append(folder.name) or real(folder))
     return cfg, walked
