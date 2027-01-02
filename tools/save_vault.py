@@ -1273,8 +1273,8 @@ def _registered_task() -> str:
     except (OSError, LookupError, ElementTree.ParseError) as error:
         raise ValueError("{}: {}".format(type(error).__name__, error)) from None
     found = [e.text or "" for e in root.iter() if e.tag.rpartition("}")[2] == "Arguments"]
-    if len(found) != 1 or "save_vault.py" not in found[0] or not found[0].rstrip().endswith("watch"):
-        raise ValueError("it does not start the save vault's watcher")
+    if len(found) != 1:
+        raise ValueError("it does not start one program")
     return found[0]
 
 

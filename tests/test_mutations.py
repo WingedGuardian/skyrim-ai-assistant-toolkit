@@ -6136,7 +6136,7 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
     (_CSO, "        if saved.runtime != VR_RUNTIME:", "        if False:",
      _CSU + "[_se_runtime-no Skyrim VR co-save]", "cosave-order-flat-skyrim-save"),
     (_CSO, "        if set(first) != set(wanted) or any(", "        if any(",
-     _CSU + "[_a_dlc_listed_twice-first load slots]", "cosave-order-dlc-listed-twice"),
+     _CSU + "[_a_dlc_listed_twice-twice]", "cosave-order-dlc-listed-twice"),
     (_CSO, "        if set(first) != set(wanted) or any(a != b for a, b in zip(first, wanted) if {a, b} - movable):",
      "        if None in first:",
      _CSU + "[_dlc_after_another_plugin-first load slots]", "cosave-order-masters-not-first"),
@@ -13021,7 +13021,6 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
      'tests/test_review_v4_sonnet_tools.py::test_missing_dotnet_is_named', 'hc-missing-dotnet-named'),
     ('tools/adapter_conformance.py', '    if any(not isinstance(c.get("id"), str) for c in listed):\n', '    if False:\n',
      'tests/test_review_v4_sonnet_tools.py::test_a_case_with_no_id_is_a_failed_row', 'conformance-case-needs-id'),
-<<<<<<< HEAD
     ('setup.sh', 'if [ -d "$DOCUMENTS_DIR/My Games/$known" ]; then SKYRIM_FOLDER="Skyrim Special Edition"; fi', 'if [ -d "$DOCUMENTS_DIR/My Games/$known" ]; then SKYRIM_FOLDER="$known"; fi',
      'tests/test_setup_paths.py::test_with_both_exes_the_stores_own_file_beats_settings_of_another_store', 'setup-store-file-beats-old-settings'),
     ('setup.sh', '        case "$SKYRIM_FOLDER" in "Skyrim Special Edition"*) SKYRIM_FOLDER="Skyrim Special Edition" ;; esac', '        :',
@@ -13032,7 +13031,6 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
      'tests/test_setup_paths.py::test_settings_of_several_stores_and_no_store_file_are_named_not_guessed', 'setup-keeps-the-store-the-user-named'),
     ('tools/skyguard/upgrade_render.py', '                     or bool(recorded) and', '                     or False and',
      'tests/test_update_check.py::test_an_mo2_profile_without_its_own_inis_can_still_be_updated', 'render-recorded-settings-folder'),
-=======
     ('tools/save_vault.py', '                _end_cut_off_line(stream)\n                stream.write(', '                stream.write(',
      'tests/test_save_vault.py::test_a_save_after_a_cut_off_line_is_in_the_history', 'vault-event-after-cut-off-line'),
     ('tools/save_vault.py', '                    with open(journal, "ab+") as stream:\n                        _end_cut_off_line(stream)', '                    pass',
@@ -13043,7 +13041,6 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
      'tests/test_cosave_order.py::test_a_save_folder_that_cannot_be_read_opens_no_write', 'cosave-unreadable-folder'),
     ('tools/housecarl_integration/cosave_order.py', '        if len(beside) >= MOST_TRIED:', '        if False:',
      'tests/test_cosave_order.py::test_more_saves_of_one_time_than_are_opened_open_no_write', 'cosave-too-many-of-one-time'),
->>>>>>> w48/vault-journal
     ('tools/housecarl_integration/gateway.py', '        if getattr(now, "dlc_problem", ""):', '        if False:',
      'tests/test_cosave_order.py::test_a_save_made_while_a_patch_is_checked_stops_it_before_the_file_is_replaced', 'cosave-write-rechecked-before-publish'),
     ('tools/housecarl_integration/cosave_order.py', '    if len({(index, light) for index, light, _n in rows}) != count or', '    if',
@@ -13056,7 +13053,7 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
      'tests/test_save_vault.py::test_a_registered_task_that_cannot_be_read_is_not_replaced', 'vault-task-list-unreadable'),
     ('tools/save_vault.py', "            if '\"\\\\{}\"'.format(TASK).casefold() in every.stdout.casefold():", '            if False:',
      'tests/test_save_vault.py::test_a_registered_task_that_cannot_be_read_is_not_replaced', 'vault-task-listed-but-not-shown'),
-    ('tools/save_vault.py', '    if len(found) != 1 or "save_vault.py" not in found[0] or not', '    if not',
+    ('tools/save_vault.py', '    if start is None or words[-1] != "watch":', '    start = start or 0\n    if False:',
      'tests/test_save_vault.py::test_a_registered_task_that_cannot_be_read_is_not_replaced', 'vault-task-of-another-program'),
     ('tools/housekeep_daily.py', '    if argv and argv != ["--dry-run"]:', '    if False:',
      'tests/test_housekeep_daily_resume.py::test_a_word_it_does_not_know_never_starts_a_run', 'housekeep-daily-unknown-word-runs'),
