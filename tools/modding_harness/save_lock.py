@@ -52,10 +52,13 @@ import subprocess
 import time
 from pathlib import Path
 
+from .durable import volume_key
+
 SETTLE_S = 180                      # a file written in the last 3 minutes may still be in use by the game
 VERIFY_S = 3600                     # auto_lock re-reads the real ACLs at most hourly
 REPLACE_WAITS = (0.05, 0.1, 0.25, 0.5, None)    # seconds between tries at replacing the record; None: give up
 ROTATING = re.compile(r"^(?:autosave|quicksave)", re.I)
+ICACLS_TIMEOUT_S = 30               # one file or folder takes a moment; a share that is gone would hold the caller for good
 OWNER_RIGHTS = "*S-1-3-4"
 FILE_DENY = "(DE,WD,AD,WA,WDAC,WO)"
 FOLDER_DENY = "(DC,DE,WDAC,WO)"
@@ -131,13 +134,16 @@ def _win():
 
 def _icacls(*args):
     """Run icacls for a WRITE, by full path. Its text is an error message for a person and is never parsed: icacls
-    writes the console code page, and localized Windows translates its words."""
+    writes the console code page, and localized Windows translates its words. No answer in time counts as a failure."""
     ctypes, w, _adv, k32 = _win()
     buf = ctypes.create_unicode_buffer(512)
     if not k32.GetSystemDirectoryW(buf, 512):
         raise ctypes.WinError(ctypes.get_last_error())
-    r = subprocess.run([os.path.join(buf.value, "icacls.exe"), *args], capture_output=True, text=True, encoding="oem",
-                       errors="replace", **NO_WINDOW)
+    try:
+        r = subprocess.run([os.path.join(buf.value, "icacls.exe"), *args], capture_output=True, text=True, encoding="oem",
+                           errors="replace", stdin=subprocess.DEVNULL, timeout=ICACLS_TIMEOUT_S, **NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        return 1, "icacls did not answer within {} s".format(ICACLS_TIMEOUT_S)
     return r.returncode, (r.stdout + r.stderr).strip()
 
 
@@ -541,16 +547,9 @@ def _identity(folder):
     return [str(folder), st.st_dev, st.st_ino]
 
 
-def _volume_key(volume):
-    """What every Python agrees on about a volume. 3.12 reports the volume serial in 64 bits and earlier versions only
-    its low 32 (measured 2026-11-03: one NTFS folder, st_dev differs between 3.10.10 and 3.12.10, its low 32 bits and
-    st_ino do not), and a record may hold either form."""
-    return volume & 0xFFFFFFFF if isinstance(volume, int) else volume
-
-
 def _same_folder(row, now):
     """Is this record row the folder an _identity() call sees now, whichever Python wrote each?"""
-    return row[0] == now[0] and row[2] == now[2] and _volume_key(row[1]) == _volume_key(now[1])
+    return row[0] == now[0] and row[2] == now[2] and volume_key(row[1]) == volume_key(now[1])
 
 
 def _remember(config, folder):

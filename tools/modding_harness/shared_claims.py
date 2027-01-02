@@ -65,9 +65,12 @@ Exit codes: 0 ok, 3 refused (the JSON on stdout says why), 2 usage, unreadable l
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import json
 import os
+import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -77,6 +80,7 @@ from pathlib import Path
 TOOLKIT_ROOT = Path(__file__).resolve().parents[2]       # the toolkit this core is vendored in (tools/modding_harness)
 CONF = TOOLKIT_ROOT / ".claude" / "shared-claims.conf"
 OWN_LEDGER = TOOLKIT_ROOT / ".claude" / "shared-claims.json"     # the default before every PC had one (_older_ledger)
+STANDING_FILES = TOOLKIT_ROOT / ".claude" / "headless-game-files.txt"     # the user's own list (standing_game_files)
 SLOTS = ("active_shared_config_owner", "active_live_test_owner")
 DETAILS, RELEASES, WRITTEN = "claim_details", "claim_releases", "_written_updated"
 OVERTAKES = "claim_overtakes"   # "<prior owner>|<slot key>": what a queued test did to a holder awaiting the user
@@ -186,7 +190,7 @@ def process_image(pid: int):
             raise Unknown("process {} name could not be read: {}".format(pid, error)) from error
     try:
         result = subprocess.run(["tasklist", "/FI", "PID eq {}".format(int(pid)), "/FO", "CSV", "/NH"],
-                                capture_output=True, text=True, check=True, timeout=20,
+                                capture_output=True, text=True, check=True, timeout=20, stdin=subprocess.DEVNULL,
                                 creationflags=CREATE_NO_WINDOW)
     except (OSError, subprocess.SubprocessError) as error:
         raise Unknown("the name of process {} could not be read: {}".format(pid, error)) from error
@@ -386,7 +390,7 @@ def running_games() -> list:
         raise Unknown("the Windows game processes cannot be seen from here")
     try:
         result = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, check=True,
-                                timeout=20, creationflags=CREATE_NO_WINDOW)
+                                timeout=20, stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
     except (OSError, subprocess.SubprocessError) as error:
         raise Unknown("the process list could not be read: {}".format(error)) from error
     import csv
@@ -1351,6 +1355,11 @@ def enqueue(owner, reason, pid, desktop, approved_at=None, session=None, path=No
     game = _declared_files(kind, game_files or []) if kind == "test" else None
     if kind == "play" and game_files:
         raise Refused("a play session lists no test files")
+    if game and len(declared) + len(game) > 1:
+        try:
+            _declared_module().refuse_one_file_twice(declared, game)
+        except (OSError, ValueError) as error:
+            raise Refused("the listed files cannot be put back after the run: {}".format(error)) from error
     ledger_file = write_ledger_path(path)
     now = now or now_utc()
     start = process_start(pid)
@@ -1371,6 +1380,10 @@ def enqueue(owner, reason, pid, desktop, approved_at=None, session=None, path=No
                 if int(ticket["pid"]) != int(pid):
                     raise Refused("{!r} is already queued by process {} (ticket {}); give this run its own owner "
                                   "name".format(owner, ticket["pid"], ticket["ticket"]))
+                if (ticket.get("kind", "test"), ticket.get("files") or [], ticket.get("game_files") or [],
+                        bool(ticket.get("undisturbed"))) != (kind, declared or [], game or [], bool(undisturbed)):
+                    raise Refused("{!r} is already queued (ticket {}) as another kind of run or with other files to put back; `dequeue "
+                                  "--owner {}` first, or give this run its own owner name".format(owner, ticket["ticket"], owner))
                 _save_queue(ledger, tickets)
                 ledger.save(now)
                 return dict(ticket, position=position + 1, of=len(tickets))
@@ -1735,19 +1748,26 @@ def wait_for_turn(owner, reason, desktop, approved_at=None, timeout_min=480, fil
     the ticket removed, when the time is up or the queue refuses. A busy lock or a look that fails only delays. The queue
     decides WHEN a launch runs, never WHETHER: consent stays per launch.
 
+    The user's standing list joins GAME_FILES, and {"standing_game_files"} says what came from it: a caller that puts files back
+    only when it named some looks at the returned turn's "files" and "game_files" instead.
+
     When this waiter itself saw a game while the slots were free, that was the user's: it lets RESTART_GRACE_S pass after it
     closed, in case it is being restarted. Otherwise a free install is used at once."""
     most = int(APPROVAL_LIMIT.total_seconds() // 60)
     if not 1 <= timeout_min <= max(most, 1):
         raise Refused("a run may wait 1 to {} minutes; an approval does not last longer".format(most))
+    files, game_files = ([str(Path(f).resolve()) for f in named] for named in (files, game_files))
+    standing = standing_game_files(files + game_files)
     ticket = enqueue(owner, reason, os.getpid(), desktop, approved_at=approved_at, path=path, honors_holds=honors_holds, undisturbed=undisturbed,
-                     files=[str(Path(f).resolve()) for f in files], game_files=[str(Path(f).resolve()) for f in game_files])
+                     files=files, game_files=game_files + standing["added"])
     deadline, last, played = clock() + timeout_min * 60.0, None, None
     try:
         private = private_ledger_note()
         if private and path is None:
             _warn("note: " + private)
         _say(queued=ticket)
+        if standing["list"]:
+            _say(standing_game_files=standing)
         while True:
             if last is not None and clock() >= deadline:
                 raise Refused("queue wait timed out after {} min ({}); ticket removed".format(timeout_min, last))
@@ -1872,12 +1892,16 @@ def _finish_run(owner, path) -> tuple:
 # records what the test wrote just before launch, and `restore` (after the game closed) puts originals back while
 # keeping other sessions' edits (modding_harness.declared_context). GAME files (game_files=[...], user ruling
 # 2026-12-09) are files the test's game itself rewrites during the run (SkyrimNet settings, not saves): restore puts
-# their original back whatever changed them, after keeping the live copy in the journal. The turn's slots cannot be
-# released, by the owner
-# or as stale, until that restore has run. A play session (kind "play") restores nothing and lists nothing.
+# their original back whatever changed them, after keeping the live copy in the journal. A database is refused on either
+# list. The turn's slots cannot be released, by the owner or as stale, until that restore has run. A play session (kind
+# "play") restores nothing and lists nothing.
 
 NO_FILES = ("{!r}: a queued test must list the files it will change (files=[...], or files=[] if it changes none) "
             "so they can be backed up and restored; refused (user ruling 2026-12-08)")
+
+
+def _path_key(path) -> str:
+    return os.path.normcase(os.path.normpath(str(path)))
 
 
 def _declared_files(kind, files):
@@ -1896,8 +1920,75 @@ def _declared_files(kind, files):
             raise Refused("declared test files need absolute paths: {}".format(item))
         if _is_save(item):
             raise Refused("a save is never a test or game file (it would be put back after the run): {}".format(item))
+        if _declared_module().is_database(item):
+            raise Refused("{} {}".format(item, _declared_module().NO_DATABASE))
         declared.append(str(item))
     return declared
+
+
+def standing_game_files(listed=(), path=None) -> dict:
+    """The game files that go back after every queued test, because the user keeps a list of them (STANDING_FILES, or PATH):
+    {"list": that file, or None without one, "added": [...], "skipped": {file: why}}. LISTED is what the run names itself; that
+    choice wins. wait_for_turn adds them. A runner that calls enqueue itself passes "added" on when the list is about its game.
+
+    One full path per line, UTF-8; quotes around it and %NAME% are allowed; empty lines and lines with # in front are left out.
+    A file that does not exist is skipped. Any other line that cannot be protected refuses the run before it queues: left out in
+    silence, the user would rely on a protection that is not there."""
+    source = Path(path) if path else STANDING_FILES
+    try:
+        lines = source.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, ValueError) as error:
+        if isinstance(error, OSError) and _is_missing(source, error):
+            return {"list": None, "added": [], "skipped": {}}
+        raise Refused("the list of files to put back after every run cannot be read; it has to be a UTF-8 text file: {} ({})".format(
+            source, error)) from error
+    taken = {_path_key(Path(one).resolve()) for one in listed}
+    added, skipped = [], {}
+    for number, line in enumerate(lines, 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name = re.sub("%([^%]+)%", lambda found: os.environ.get(found[1], found[0]), line.strip('"'))
+        try:
+            file = _standing_file(Path(name))
+        except (OSError, ValueError) as error:
+            raise Refused("line {} of {} {}: {}".format(number, source, error, name)) from error
+        if file is None:
+            skipped[name] = "does not exist"
+        elif _path_key(file) not in taken:
+            taken.add(_path_key(file))
+            added.append(str(file))
+    return {"list": str(source), "added": added, "skipped": skipped}
+
+
+def _standing_file(path):
+    """The ordinary file at PATH, its links and short names resolved as wait_for_turn does; None when there is none. A
+    ValueError says why it cannot be on the list."""
+    if not path.is_absolute():
+        raise ValueError("is not a full path")
+    if ".." in path.parts:
+        raise ValueError("has '..' in its path")
+    try:
+        info = path.lstat()
+    except OSError as error:
+        if _is_missing(path, error):
+            info = None
+        else:
+            raise ValueError("cannot be checked ({})".format(error)) from error
+    if info and (stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400):      # 0x400: also a junction
+        raise ValueError("is a link, as some mod managers deploy files; list the file it points to")
+    file = path.resolve()
+    if _is_save(path) or _is_save(file):
+        raise ValueError("names a save, which is never put back after a run")
+    if _declared_module().is_database(path):
+        raise ValueError(_declared_module().NO_DATABASE)
+    if info is None:
+        if any(Path(str(path)[:note.start()]).is_file() for note in re.finditer(r'"?\s+#', str(path))):
+            raise ValueError("does not exist; a note needs a line of its own")
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("is a folder or a device, not a file")
+    return file
 
 
 SAVE_SUFFIXES = (".ess", ".skse")
@@ -1917,8 +2008,8 @@ def _contexts_dir(ledger_file) -> Path:
     return ledger_file.with_name(ledger_file.stem + ".test-contexts")
 
 
-def _declared_module():
-    """The shared core beside this file, loaded under a private name so a caller that already imported its own
+def _core_module(module):
+    """A module of the shared core beside this file, loaded under a private name so a caller that already imported its own
     `modding_harness` (x4run loads this file as its queue provider) cannot hand back a different copy."""
     import importlib
     import importlib.util
@@ -1930,7 +2021,11 @@ def _declared_module():
         package = importlib.util.module_from_spec(spec)
         sys.modules[name] = package
         spec.loader.exec_module(package)
-    return importlib.import_module(name + ".declared_context")
+    return importlib.import_module(name + "." + module)
+
+
+def _declared_module():
+    return _core_module("declared_context")
 
 
 def _unrestored(details):
@@ -2098,6 +2193,55 @@ def restore(owner, path=None, games=None, alive=process_alive, caller=None, give
                                                 "up by the user".format(error)}}
         context._record("restored", report)
         return report
+
+
+# --------------------------------------------------------------------------- frame-rate tests
+#
+# Heavy work that may run beside any other test waits for these. Whatever measures frame rates holds measuring() from the
+# first measurement to the last, whether or not its game was started through the queue. It is an operating system lock, so a
+# program that crashes or is killed stops measuring.
+
+def measuring_file() -> Path:
+    return machine_ledger().with_name("frame-rate-test.lock")
+
+
+def _check_it_is_held(busy, file) -> None:
+    if not _core_module("locking").is_held(busy):
+        raise Unknown("whether a frame-rate test runs cannot be seen: {} ({})".format(file, busy.__cause__ or busy)) from busy
+
+
+@contextlib.contextmanager
+def measuring(wait=5.0):
+    """Tell every program of this PC and user that frame rates are being measured, while the block runs. Refused when another
+    measurement lasts longer than WAIT seconds; one inside another is refused too. Raises Unknown where locks do not work."""
+    file = measuring_file()
+    with contextlib.ExitStack() as held:
+        try:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            held.enter_context(_core_module("locking").exclusive(file, wait=wait))
+        except TimeoutError as busy:
+            _check_it_is_held(busy, file)
+            raise Refused("another frame-rate test is running") from None
+        except OSError as error:
+            raise Unknown("other programs cannot be told that frame rates are measured: {} ({})".format(file, error)) from error
+        yield
+
+
+def is_measuring() -> bool:
+    """Whether somebody holds measuring() right now. Another program that only looks holds the lock for an instant, so a busy
+    one is asked again for half a second. Raises Unknown when it cannot be looked at."""
+    file = measuring_file()
+    try:
+        file.stat()
+        with _core_module("locking").exclusive(file, wait=0.5):
+            return False
+    except TimeoutError as busy:
+        _check_it_is_held(busy, file)
+        return True
+    except OSError as error:
+        if _is_missing(file, error):
+            return False
+        raise Unknown("whether a frame-rate test runs cannot be seen: {} ({})".format(file, error)) from error
 
 
 # --------------------------------------------------------------------------- CLI

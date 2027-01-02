@@ -22,8 +22,20 @@ protection as a toolkit's own launcher by listing the files it will change:
    them belongs to the run, so restore puts the original back whatever changed it; the live
    version is first kept in the journal (`NNNN.after-run`, path under "after_run") and the file
    is named under "reset", so an
-   edit someone made there during the run can still be recovered by hand. Saves are not
-   meant to be listed here.
+   edit someone made there during the run can still be recovered by hand. A restore that had
+   to be repeated may have kept more versions; those are listed under "after_run_later".
+   A file with a second name (a mod manager that deploys by hard link) is rewritten in place,
+   so that both names hold the original again, but only while it is surely the file that was
+   backed up, with as many names as then; otherwise only the listed name gets the original. Not
+   noticed: another of its names was exchanged for a new one and their number is the same. Then
+   the new one gets the original too. A rewrite that was stopped leaves the file incomplete
+   under each name. The journal notes it before the first byte (`NNNN.rewriting.json`), and until
+   that same file is whole again nothing but the user's give-up ends the run, also when the
+   listed name went back alone.
+   Saves are not meant to be listed here.
+
+A SQLite database is refused (is_database): it may be half written at the moment it is copied or put
+back. A journal of an older version may list one; each of its files goes back by the rules above.
 
 restore() is idempotent: a second call returns the recorded report. Reports name every
 file in exactly one of unchanged / restored / merged / removed / reset / kept. A transient
@@ -56,12 +68,27 @@ MAX_MERGE_BYTES = 64 * 1024**2
 VERSION = 1
 
 
+NO_DATABASE = ("is a database, and the queue cannot put one back safely: it may be half written when the game closes. Back it up yourself "
+               "while no program has it open, or use a launcher that looks after it")
+
+
 class DeclaredConflict(ValueError):
     """The journal or a declared path cannot be trusted; nothing is changed."""
 
 
 class DeclaredRetry(DeclaredConflict):
     """A restore hit a transient error (the file in use, a full disk); nothing was recorded as finished."""
+
+
+def is_database(path) -> bool:
+    """Whether PATH is named like a SQLite database, or like a file that SQLite keeps beside one."""
+    path = Path(path)
+    name = path.name
+    if os.name == "nt":                             # it opens the same file with dots and spaces behind the name, and with ::$DATA
+        name = name.split(":")[0].rstrip(". ")
+        if "~" in name:                             # perhaps a short name, which cuts the ending off
+            name = path.with_name(name).resolve().name
+    return re.search(r"\.(db|sqlite3?)(-(wal|shm|journal))?\Z", name, re.IGNORECASE) is not None
 
 
 def _sha(data):
@@ -79,8 +106,13 @@ def _regular(path):
     """Return an ordinary file's stat, or None for an absent path."""
     try:
         info = path.lstat()
-    except FileNotFoundError:
-        return None
+    except FileNotFoundError as error:
+        # Windows also says "not found" of a share that does not answer and of a drive that is not there. Only a missing
+        # file (2), or a missing folder (3) on a drive that is there, proves that there is no such file.
+        code = getattr(error, "winerror", None)
+        if code in (None, 2) or (code == 3 and Path(path.anchor).exists()):
+            return None
+        raise
     if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
         raise DeclaredConflict(f"a declared path must be an ordinary file: {path}")
     return info
@@ -162,6 +194,96 @@ def _replace(path, expected, stage):
         part.unlink(missing_ok=True)
 
 
+def _overwrite(live, source, start):
+    """Write SOURCE over LIVE from byte START on."""
+    source.seek(start)
+    live.seek(start)
+    for block in iter(lambda: source.read(durable.CHUNK), b""):
+        durable.write_all(live.fileno(), block)
+    os.fsync(live.fileno())
+
+
+def _rewrite(path, row, expected, original, note) -> bool:
+    """Write ORIGINAL into the live file itself, which has more than one name: a replacement would leave the run's version
+    under the others. False, and nothing is written, unless PATH and what was opened for writing are both the file that was
+    backed up for ROW, with as many names as then: others may belong to a file that nobody listed.
+
+    The caller has kept the live version. From before the first byte on, NOTE says in the journal that the file may be half
+    written, and which content it had; _half_written takes it away again. What is longer than the live file goes behind its end
+    first, and is cut off again when that fails, so that the run's version is then still whole."""
+    backed_up = row.get("identity")                 # a journal of an older version has none
+
+    def unchanged(info):
+        return _same_file(_identity(info), backed_up) and info.st_nlink == backed_up[2] > 1
+    if not unchanged(path.lstat()):
+        return False
+    with original.open("rb") as source, path.open("r+b", buffering=0) as live:
+        if _digest(path) != expected:
+            raise DeclaredRetry(f"changed while being restored: {path}")
+        if not (unchanged(os.fstat(live.fileno())) and unchanged(path.lstat())):
+            return False
+        if not note.exists():                       # else an earlier attempt stopped, and what is there now is not whole
+            durable.atomic_json(note, {"before": expected})
+        size = os.fstat(live.fileno()).st_size
+        try:
+            _overwrite(live, source, size)
+        except BaseException:
+            live.truncate(size)
+            raise
+        _overwrite(live, source, 0)
+        live.truncate()
+        os.fsync(live.fileno())
+    if _digest(path) != row["original"]:
+        raise DeclaredRetry(f"does not hold the original after it was written back: {path}")
+    return True
+
+
+def _identity(info):
+    """Which file INFO is about, whatever its name, and how many names it has; None without a file, or on a file system that
+    does not number its files."""
+    return [info.st_dev, info.st_ino, info.st_nlink] if info and info.st_ino else None
+
+
+def _same_file(one, other) -> bool:
+    """Whether two identities are of one file. They may come from different versions of Python (durable.volume_key)."""
+    return bool(one and other) and one[1] == other[1] and durable.volume_key(one[0]) == durable.volume_key(other[0])
+
+
+def _back_up(path, entry):
+    """Copy the live file to the journal -> its digest and identity. Both come from one open handle: asked for by name, they
+    could be those of two files when a program puts another one there meanwhile."""
+    part = entry.with_name(f".copy-{uuid.uuid4().hex}")
+    try:
+        with path.open("rb") as live, part.open("xb", buffering=0) as copy:
+            before = os.fstat(live.fileno())
+            for block in durable._chunks(live, before.st_size, None):
+                durable.write_all(copy.fileno(), block)
+            os.fsync(copy.fileno())
+            after = os.fstat(live.fileno())
+        digest = _digest(part)
+        if _identity(before) != _identity(after) or _digest(path) != digest:
+            raise DeclaredConflict(f"changed while being preserved: {path}")
+        durable.publish_new(part, entry)
+        return digest, _identity(after)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def refuse_one_file_twice(files, game_files):
+    """Hard links let two paths name one file. A game file is written under all its names, so what the run left would be lost for
+    the second path, and a test file would be overwritten that somebody else changed meanwhile."""
+    _compare_files([{"path": str(path), "game": game, "identity": _identity(_regular(Path(path)))}
+                    for game, paths in ((False, files), (True, game_files)) for path in paths])
+
+
+def _compare_files(rows):
+    for number, row in enumerate(rows):
+        for other in rows[:number]:
+            if (row.get("game") or other.get("game")) and _same_file(row.get("identity"), other.get("identity")):
+                raise DeclaredConflict("{} and {} are one file under two names; list one of them, as a game file: it goes back under "
+                                       "both".format(other["path"], row["path"]))
+
+
 class DeclaredFiles:
     def __init__(self, folder):
         self.folder = Path(folder)
@@ -209,11 +331,11 @@ class DeclaredFiles:
     def _copies(self, index, kind):
         return sorted(self.folder.glob(f"{index:04d}.{kind}*"), key=lambda path: path.stat().st_mtime_ns)
 
-    def _keep_copy(self, index, kind, source, digest):
-        """Preserve an additional version beside an earlier attempt's different bytes."""
+    def _keep_copy(self, index, kind, source, digest, additional=False):
+        """Preserve an additional version beside an earlier attempt's different bytes. ADDITIONAL: also when those are gone."""
         path = self._entry(index, kind)
         existing = _digest(path)
-        if existing is not None and existing != digest:
+        if existing != digest and (additional or existing is not None):
             path = path.with_name(f"{path.name}.{digest[:12]}")
         _keep(path, source, digest)
         return path
@@ -227,16 +349,22 @@ class DeclaredFiles:
         paths = [_absolute(path) for path in files] + game
         if len({os.path.normcase(str(p)) for p in paths}) != len(paths):
             raise DeclaredConflict("a file is declared twice")
+        for path in paths:
+            if is_database(path):
+                raise DeclaredConflict(f"{path} {NO_DATABASE}")
         game = set(game)
+        refuse_one_file_twice([path for path in paths if path not in game], game)
         context = cls(folder)
         context.folder.mkdir(parents=True)          # a fresh folder per run; an existing one refuses
         rows = []
         for index, path in enumerate(paths):
-            digest = None if _regular(path) is None else _keep(context._entry(index, "original"), path)
-            row = {"path": str(path), "original": digest}
+            row = {"path": str(path), "original": None}
+            if _regular(path) is not None:
+                row["original"], row["identity"] = _back_up(path, context._entry(index, "original"))
             if path in game:
                 row["game"] = True
             rows.append(row)
+        _compare_files(rows)                        # again, by what was copied: a link may have been made since
         context._record("manifest", {"version": VERSION, "owner": owner, "run": run, "files": rows})
         return context
 
@@ -267,7 +395,10 @@ class DeclaredFiles:
         if done is not None:
             return dict(done, changed=done.get("changed", []))
         manifest, changed = self.manifest(), []
-        for row in manifest["files"]:
+        for index, row in enumerate(manifest["files"]):
+            half_written = self._half_written(index, row)
+            if half_written:                       # a restore that did not finish, so this run did write
+                raise DeclaredConflict(half_written)
             try:
                 same = _digest(Path(row["path"])) == row["original"]
             except (OSError, DeclaredRetry):       # in use right now: nobody needs its content here
@@ -279,8 +410,8 @@ class DeclaredFiles:
         return report
 
     def restore(self, give_up=False):
-        """GIVE_UP (the user's decision only, `restore --give-up`): a file that still fails with an OS error is
-        recorded under "kept" instead of retried, so the turn can be released (4.5.0 re-review N3)."""
+        """GIVE_UP (the user's decision only, `restore --give-up`): a file that still fails with an OS error, or
+        may be half written, is recorded under "kept" instead of retried, so the turn can be released (4.5.0 re-review N3)."""
         done = self.restored()
         if done is not None:
             return done
@@ -292,27 +423,56 @@ class DeclaredFiles:
                   "before_restore": {}, "left_directories": []}
         retry = {}
         for index, row in enumerate(manifest["files"]):
-            path, original_sha = Path(row["path"]), row["original"]
+            name = row["path"]
             try:
                 if row.get("game"):
-                    self._reset(index, path, original_sha, report)
+                    self._reset(index, row, report)
                 else:
-                    self._restore_one(index, path, original_sha, published.get(row["path"], "unsealed"), report)
-            except (OSError, DeclaredRetry) as exc:    # a sharing violation, a full disk, a write just now: not final
-                if give_up:
-                    report["kept"][str(path)] = "given up by the user after: {}".format(exc)
-                else:
-                    retry[str(path)] = str(exc)
-            except DeclaredConflict as exc:            # a deliberate refusal: final, the live file is kept
-                report["kept"][str(path)] = str(exc)
+                    self._restore_one(index, Path(name), row["original"], published.get(name, "unsealed"), report)
+            except (OSError, DeclaredConflict) as exc:
+                half_written = self._half_written(index, row)
+                why = f"{exc}; {half_written}" if half_written else str(exc)
+                if isinstance(exc, DeclaredConflict) and not isinstance(exc, DeclaredRetry) and not half_written:
+                    report["kept"][name] = why         # a deliberate refusal: final, the live file is kept
+                elif give_up:
+                    report["kept"][name] = "given up by the user after: {}; {}".format(why, self._by_hand(index, row))
+                else:                                  # a sharing violation, a full disk, a write just now: not final
+                    retry[name] = why
         if retry:
             # Not recorded as restored (4.5.0 review B5): the turn stays held and the hold on game files stays on
             # until a later restore finishes; files already put back read as unchanged then.
-            self._record("restore-attempt", dict(report, retry=retry))
+            try:
+                (self.folder / "restore-attempt.json").unlink(missing_ok=True)     # the last attempt's
+                self._record("restore-attempt", dict(report, retry=retry))
+            except OSError:                            # only a note; the reason below is what counts
+                pass
             raise DeclaredRetry("could not restore {} (retry once the file is free): {}".format(
                 ", ".join(sorted(retry)), "; ".join(retry.values())))
         self._record("restored", report)
         return report
+
+    def _by_hand(self, index, row):
+        """How a person puts the original of ROW back."""
+        return "to put the original back by hand, close what uses it and " + (
+            "copy {} to {}".format(self._entry(index, "original"), row["path"]) if row["original"] is not None
+            else "remove {} if it is there".format(row["path"]))
+
+    def _half_written(self, index, row):
+        """What to say when a _rewrite of ROW's file may have stopped half way, else "". Only that same file, seen whole again,
+        takes the note away: another one under the listed name says nothing of the names that are still the old file's."""
+        path, note, after_run = Path(row["path"]), self._entry(index, "rewriting.json"), self._entry(index, "after-run")
+        if not note.exists():
+            return ""
+        try:
+            whole = (row["original"], json.loads(note.read_text(encoding="ascii"))["before"])
+            if _digest(path) in whole and _same_file(_identity(path.lstat()), row["identity"]):
+                note.unlink()
+                return ""
+        except (OSError, ValueError):                  # it cannot be read now, so nothing says that it is whole
+            pass
+        return ("the file that was {} at the backup may be incomplete, under each of its names, because writing its original back may have "
+                "stopped half way. The original is {}, and what the run left is {}".format(
+                    path, self._entry(index, "original"), after_run if after_run.exists() else "no longer in the journal"))
 
     def _restore_one(self, index, path, original_sha, published_sha, report):
         name = str(path)
@@ -354,27 +514,38 @@ class DeclaredFiles:
         _replace(path, current_sha, lambda part: _write_merged(part, merged))
         report["merged"].append(name)
 
-    def _reset(self, index, path, original_sha, report):
+    def _reset(self, index, row, report):
         """A game file: every change during the run is the run's. Keep the live copy, then put the original back."""
+        path, original_sha = Path(row["path"]), row["original"]
+        note = self._entry(index, "rewriting.json")
         current_sha = _digest(path)
-        if current_sha == original_sha:
-            earlier = self._copies(index, "after-run")
-            if earlier:                                # a retry after an earlier attempt already reset it (N8)
-                report["reset"].append(str(path))
-                report["after_run"][str(path)] = str(earlier[-1])
-            else:
-                report["unchanged"].append(str(path))
-            return
-        if current_sha is not None:
-            report["after_run"][str(path)] = str(self._keep_copy(index, "after-run", path, current_sha))
-        if original_sha is None:
+        if current_sha not in (None, original_sha):
+            self._keep_copy(index, "after-run", path, current_sha, additional=note.exists())
+        self._name_after_run(index, path, report)
+        if original_sha is None and current_sha is not None:
             if _digest(path) != current_sha:
                 raise DeclaredConflict("changed while being reset; the live file is kept")
             path.unlink()
-        else:
+        elif current_sha != original_sha:
             original = self._journal(index, "original", original_sha)
-            _replace(path, current_sha, lambda part: _copy(original, part, original_sha))
-        report["reset"].append(str(path))
+            if current_sha is None or not _rewrite(path, row, current_sha, original, note):
+                _replace(path, current_sha, lambda part: _copy(original, part, original_sha))
+        if self._half_written(index, row):
+            raise DeclaredRetry("{} has its original again, but nothing shows that the file has it under its other names, as in a mod "
+                                "manager's folder. If the next restore says so too, compare those with the original by hand; then the "
+                                "user ends this run with --give-up".format(path))
+        # Copies without a change: a retry, after an earlier attempt already reset it (N8).
+        report["unchanged" if current_sha == original_sha and not self._copies(index, "after-run") else "reset"].append(str(path))
+
+    def _name_after_run(self, index, path, report):
+        """Report the version the run left, if any: the first one kept. A later one is what an interrupted reset had written so
+        far, or what a program wrote between two attempts."""
+        first, copies = self._entry(index, "after-run"), self._copies(index, "after-run")
+        if first in copies:
+            report["after_run"][str(path)] = str(first)
+        later = [str(copy) for copy in copies if copy != first]
+        if later:
+            report.setdefault("after_run_later", {})[str(path)] = later
 
     def _retire(self, index, path, current_sha, report):
         """A file the test created: keep a verified copy in the journal, then remove the live one."""

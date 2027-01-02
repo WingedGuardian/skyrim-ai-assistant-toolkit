@@ -156,14 +156,55 @@ def _writable_target(path):
         raise ValueError("read-only installed target requires separate review: " + str(path))
 
 
+def _recovery_stores(root):
+    return workspace.settings(root)["destination"], root / ".claude/backups", root / ".modding-agent-harness/upgrades"
+
+
+def _tracked(root, names, notes):
+    """NAMES, validated, as a tuple: local files whose bytes an upgrade keeps because setup rewrites them. Private notes,
+    this harness's own state and recovery data can never be among them: a rollback must not write those."""
+    names = tuple(dict.fromkeys(names))
+    upgrade.inventory({"v": 1, "files": dict.fromkeys(names, "0" * 64)})
+    private = {name.casefold() for name in LOCAL_NOTES | notes}
+    for name in names:
+        if (name.casefold() in private or name.casefold().startswith(".modding-agent-harness/")
+                or protects(root.joinpath(*name.split("/")), _recovery_stores(root), ancestor=True)):
+            raise ValueError("private notes and recovery data cannot be tracked as files setup rewrites: " + name)
+    return names
+
+
+def _save_local(root, journal, names, deadline):
+    """Copy the tracked local files into the journal. Returns (rows for plan.json, {path: why it could not be copied}).
+
+    One that cannot be copied (a link, a file another program holds) does not stop the upgrade: it is named, and a
+    rollback leaves it alone."""
+    rows, unprotected = [], {}
+    for name in names:
+        try:
+            target = upgrade._entry(root, name)
+            if not target.exists():
+                rows.append({"path": name, "before": None, "mode": None})
+                continue
+            saved = journal / "local" / name
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            mode = target.stat().st_mode & 0o777
+            rows.append({"path": name, "before": durable.copy_verified(target, saved, deadline)["sha256"], "mode": mode})
+        except (OSError, ValueError) as exc:
+            unprotected[name] = "{}: {}".format(type(exc).__name__, exc)
+    return rows, unprotected
+
+
 def apply(root, bundle, expected_sha256, choices=None, *, quiescent=False, reserve=DEFAULT_RESERVE, deadline=None,
-          review_builder=None, candidate_validator=None, notes_files=()):
+          review_builder=None, candidate_validator=None, notes_files=(), tracked_local=()):
     """Apply an explicitly selected review; collisions never gain guessed ownership.
 
     choices maps collision paths to keep/candidate. Project settings may select
     merged_settings only when no custom pre-handler needs ordered integration.
     The review SHA binds the exact complete.json; it is not an approval reader.
     `notes_files` are the toolkit's extra private notes names: kept, never overwritten, never a reason to refuse.
+    `tracked_local` are local files the release does not ship but the toolkit's setup rewrites afterwards (an agent's
+    hook registration, say): their bytes are journalled first, so `rollback` can put them back. Call
+    `record_local_after` once setup has run.
     """
     notes = notes_set(notes_files)
     deadline = time.monotonic() + 120 if deadline is None else deadline
@@ -287,8 +328,7 @@ def apply(root, bundle, expected_sha256, choices=None, *, quiescent=False, reser
             digest = candidate[name]
         target = upgrade._entry(root, name)
         _writable_target(target)
-        stores = (workspace.settings(root)["destination"], root / ".claude/backups", root / ".modding-agent-harness/upgrades")
-        if protects(target, stores, ancestor=True):
+        if protects(target, _recovery_stores(root), ancestor=True):
             raise ValueError("upgrade cannot write recovery data or its ancestor")
         if durable.digest(incoming, deadline) != digest:
             raise ValueError("staged candidate bytes changed: " + name)
@@ -306,6 +346,11 @@ def apply(root, bundle, expected_sha256, choices=None, *, quiescent=False, reser
         resulting.update({row["path"]: row["after"] for row in changes})
         if any(resulting.get(name) != digest for name, digest in integration["requires"].items()):
             raise ValueError("ordered-policy migration requires the reviewed candidate runtime")
+    tracked_local = _tracked(root, tracked_local, notes)
+    replaced = {row["path"].casefold() for row in changes}
+    for name in tracked_local:
+        if name.casefold() in replaced:
+            raise ValueError("this release replaces a local file that setup rewrites; choose keep for it: " + name)
     if candidate_validator is not None:
         candidate_validator(root, tuple(dict(row) for row in changes))
     # Hook definitions are published after their runtime. Review is still needed.
@@ -329,8 +374,10 @@ def apply(root, bundle, expected_sha256, choices=None, *, quiescent=False, reser
         journal = state / "upgrades" / operation
         upgrade._entry(root, ".modding-agent-harness/upgrades/" + operation + "/plan.json")
         journal.mkdir(parents=True, exist_ok=False)
+        local_rows, unprotected = _save_local(root, journal, tracked_local, deadline)
         durable.atomic_json(journal / "plan.json", {"v": 1, "root": str(root), "review_sha256": expected_sha256,
-                                                  "changes": changes, "ordered_integration": integration})
+                                                  "changes": changes, "ordered_integration": integration,
+                                                  **({"local": local_rows} if local_rows else {})})
         staged, published = [], []
         try:
             # Preserve every old file before replacing any target.
@@ -374,7 +421,8 @@ def apply(root, bundle, expected_sha256, choices=None, *, quiescent=False, reser
                     raise OSError("published upgrade file failed readback")
                 durable.atomic_json(journal / ("{:06d}-published.json".format(len(published))), {"v": 1, "path": row["path"]})
             result = {"v": 1, "operation": operation, "published": published, "journal": str(journal),
-                      "host_review_required": True, "host_enforcement": "unqualified by installation"}
+                      "host_review_required": True, "host_enforcement": "unqualified by installation",
+                      **({"local_unprotected": unprotected} if unprotected else {})}
             durable.atomic_json(journal / "complete.json", result)
             return result
         except (OSError, ValueError) as exc:
@@ -401,12 +449,145 @@ def _out_of_the_way(journal, row, deadline):
                for folder in folders for path in folder.glob("*-" + glob.escape(name)))
 
 
-def rollback(root, operation, *, quiescent=False, deadline=None, notes_files=()):
+def _plan(root, operation):
+    """(journal folder, plan.json) of an operation on this install."""
+    if re.fullmatch(r"[0-9a-f]{32}", operation or "") is None:
+        raise ValueError("an exact upgrade UUID is required")
+    journal = upgrade._entry(root, ".modding-agent-harness/upgrades/" + operation + "/plan.json").parent
+    plan = _json(journal / "plan.json")
+    if plan.get("root") != str(root) or not isinstance(plan.get("changes"), list):
+        raise ValueError("rollback plan belongs to a different root")
+    return journal, plan
+
+
+def _local_rows(root, plan, notes):
+    """The plan's tracked local files; none for an upgrade that tracked nothing (or one older than this record)."""
+    rows = plan.get("local", [])
+    if not isinstance(rows, list) or not all(isinstance(row, dict) and (row.get("before") is None or (
+            isinstance(row["before"], str) and re.fullmatch(r"[0-9a-f]{64}", row["before"])
+            and type(row.get("mode")) is int and 0 <= row["mode"] <= 0o777)) for row in rows):
+        raise ValueError("invalid record of local files")
+    _tracked(root, [row.get("path") for row in rows], notes)
+    return rows
+
+
+def record_local_after(root, operation, *, deadline=None):
+    """Record what setup left in the tracked local files, right after it ran ({path: sha256, or None when absent}). A
+    later rollback puts a file back only while it still has these bytes, so the user's own later edit survives.
+
+    Returns what that rollback would do, under its own names: `local_restored` and `local_removed`."""
+    root = Path(root).resolve()
+    journal, plan = _plan(root, operation)
+    before = {row["path"]: row["before"] for row in plan.get("local", [])}
+    files = {name: _current(root, name, deadline) for name in before}
+    durable.atomic_json(journal / "local-after.json", {"v": 1, "files": files})
+    changed = [name for name in files if files[name] != before[name]]
+    return {"local_restored": [name for name in changed if before[name] is not None],
+            "local_removed": [name for name in changed if before[name] is None]}
+
+
+def _local_after(journal):
+    """What `record_local_after` recorded; {} when it never ran or its record cannot be read."""
+    try:
+        files = _json(journal / "local-after.json").get("files")
+    except (OSError, ValueError):
+        return {}
+    return files if isinstance(files, dict) else {}
+
+
+def _put_back(root, journal, receipt, row, current, deadline):
+    """Give a local file its bytes from before the upgrade, or remove it when there was none. What was there until now
+    is kept in the receipt."""
+    target, saved = upgrade._entry(root, row["path"]), receipt / "retained" / row["path"]
+    _writable_target(target)
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    if row["before"] is None:
+        durable.publish_new(target, saved)
+        return
+    if current is not None and durable.copy_verified(target, saved, deadline)["sha256"] != current:
+        raise OSError("it changed during the rollback")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(".rollback-" + uuid.uuid4().hex)
+    try:
+        if durable.copy_verified(journal / "local" / row["path"], part, deadline)["sha256"] != row["before"]:
+            raise OSError("its saved copy is damaged")
+        os.chmod(part, row["mode"])
+        if _current(root, row["path"], deadline) != current:
+            raise OSError("it changed during the rollback")
+        if current is None:
+            durable.publish_new(part, target)
+        else:
+            durable.replace(part, target, receipt / "in-use")
+    finally:
+        if part.exists():
+            os.chmod(part, part.stat().st_mode | 0o200)
+            part.unlink()
+
+
+def _restore_local(root, journal, receipt, rows, deadline, why_leave):
+    """Put the tracked local files back. WHY_LEAVE(row, current sha256) says why a changed one must stay, or None.
+
+    A local file never stops the rollback of the toolkit's own files: one that cannot be put back stays as it is and is
+    named with the reason."""
+    restored, removed, unchanged, kept = [], [], [], {}
+    for row in rows:
+        name = row["path"]
+        try:
+            current = _current(root, name, deadline)
+            if current == row["before"]:
+                unchanged.append(name)
+                continue
+            reason = why_leave(row, current)
+            if reason is None:
+                _put_back(root, journal, receipt, row, current, deadline)
+                (removed if row["before"] is None else restored).append(name)
+                continue
+            if row["before"] is not None:
+                copy = receipt / "local-before" / name
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                durable.copy_verified(journal / "local" / name, copy, deadline)
+                reason += "; its content from before the update is in {}".format(copy)
+        except (OSError, ValueError) as exc:
+            error = "{}: {}".format(type(exc).__name__, exc)
+            reason = ("it did not exist before the update, but it could not be removed ({})".format(error)
+                      if row["before"] is None else
+                      "it could not be put back ({}); what the update saved of it is under {}".format(
+                          error, journal / "local"))
+        kept[name] = reason
+    return {"local_restored": restored, "local_removed": removed, "local_unchanged": unchanged, "local_kept": kept}
+
+
+def restore_local(root, operation, paths, *, deadline=None, notes_files=()):
+    """After a rollback and a run of the restored version's setup: put back those of PATHS that this setup rewrote.
+
+    A file that did not exist before the upgrade stays: the restored setup made it on purpose, and removing a hook
+    registration it just repaired would leave that agent unguarded. Returns the same `local_...` entries as `rollback`."""
+    deadline = time.monotonic() + 120 if deadline is None else deadline
+    root = Path(root).resolve()
+    journal, plan = _plan(root, operation)
+    rows = [row for row in _local_rows(root, plan, notes_set(notes_files)) if row["path"] in paths]
+    receipt = journal / "rollbacks" / uuid.uuid4().hex
+    with exclusive(upgrade._entry(root, ".modding-agent-harness/upgrade.lock"), max(0, min(5, deadline - time.monotonic()))):
+        result = _restore_local(root, journal, receipt, rows, deadline, lambda row, current: None
+                                if row["before"] is not None else
+                                "the restored version's setup wrote it again; it did not exist before the update")
+        if receipt.exists():
+            durable.atomic_json(receipt / "complete.json", {"v": 1, **result})
+    return result
+
+
+def rollback(root, operation, *, quiescent=False, deadline=None, notes_files=(), restore_unrecorded_local=False):
     """Restore prior bytes only while published files still have this operation's identity.
 
     New files are retained in the journal, not discarded. A foreign edit/rename
     refuses the rollback before it changes any target. Partial failures remain
     journalled and old/new evidence is retained for explicit recovery.
+
+    Tracked local files (`apply(tracked_local=...)`) are put back while they still have the bytes setup left. Without a
+    record of those bytes (the update was killed during setup) a changed file may be the user's own later edit, so it
+    stays, unless the caller knows better: `restore_unrecorded_local=True` is for the process that just ran setup.
+    The result names them in `local_restored`, `local_removed` (setup had created it; the copy is in the receipt's
+    `retained/`), `local_unchanged` and `local_kept` ({path: reason}).
     """
     notes = notes_set(notes_files)
     deadline = time.monotonic() + 120 if deadline is None else deadline
@@ -414,10 +595,8 @@ def rollback(root, operation, *, quiescent=False, deadline=None, notes_files=())
     if quiescent is not True or re.fullmatch(r"[0-9a-f]{32}", operation or "") is None:
         raise ValueError("rollback requires a quiescent install and exact upgrade UUID")
     relative = ".modding-agent-harness/upgrades/" + operation
-    journal = upgrade._entry(root, relative + "/plan.json").parent
-    plan = _json(journal / "plan.json")
-    if plan.get("root") != str(root) or not isinstance(plan.get("changes"), list):
-        raise ValueError("rollback plan belongs to a different root")
+    journal, plan = _plan(root, operation)
+    local_rows = _local_rows(root, plan, notes)
     rows = plan["changes"]
     integration = plan.get("ordered_integration")
     integrated = {}
@@ -469,9 +648,8 @@ def rollback(root, operation, *, quiescent=False, deadline=None, notes_files=())
         for row in rows:
             name = row["path"]
             target = upgrade._entry(root, name)
-            stores = (workspace.settings(root)["destination"], root / ".claude/backups", root / ".modding-agent-harness/upgrades")
             reviewed = row.get("reviewed_settings") is True and integrated.get(name) == row["after"]
-            if protects(target, stores, ancestor=True) or (name in LOCAL_ONLY or name in notes) and not reviewed:
+            if protects(target, _recovery_stores(root), ancestor=True) or (name in LOCAL_ONLY or name in notes) and not reviewed:
                 raise ValueError("rollback cannot write protected recovery data or local configuration")
             current = _current(root, name, deadline)
             if current == row["before"]:
@@ -525,6 +703,15 @@ def rollback(root, operation, *, quiescent=False, deadline=None, notes_files=())
                                     {"v": 1, "path": row["path"]})
             result = {"v": 1, "restored": restored, "retained_new_files": retained,
                       "journal": str(receipt), "host_review_required": True}
+            if local_rows:
+                setup_left = _local_after(journal)
+
+                def why_leave(row, current):
+                    if row["path"] in setup_left:
+                        return None if current == setup_left[row["path"]] else "it was changed after the update"
+                    return None if restore_unrecorded_local else (
+                        "the update recorded nothing about it after setup, so this may be your own later edit")
+                result.update(_restore_local(root, journal, receipt, local_rows, deadline, why_leave))
             durable.atomic_json(receipt / "complete.json", result)
             return result
         except (OSError, ValueError) as exc:

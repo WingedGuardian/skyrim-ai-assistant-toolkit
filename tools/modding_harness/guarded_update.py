@@ -596,7 +596,8 @@ def apply_update(root, policy, bundle, review_sha256, choices, *, accept_guard_c
     try:
         try:
             result = installation.apply(root, bundle, review_sha256, choices, quiescent=True,
-                                        candidate_validator=candidate_validator, notes_files=notes_files)
+                                        candidate_validator=candidate_validator, notes_files=notes_files,
+                                        tracked_local=policy.local_files)
         except installation.UpgradeFailed as exc:
             # Raised only once OUR journal exists. Identify it positively; a new folder alone may be another updater's.
             operation = _own_operation(root, exc, review_sha256)
@@ -645,13 +646,15 @@ def apply_update(root, policy, bundle, review_sha256, choices, *, accept_guard_c
                 "A journal of this apply exists ({}) but records no publication; the failure replaced the upgrader's "
                 "own error, so this cannot prove nothing changed.".format(", ".join(ours)),
                 "Kept {}: staging and applying refuse until the user checks the install and clears it.".format(
-                    IN_FLIGHT), ""]) + "\n")
+                    IN_FLIGHT), *update_review.verification_lines(review), ""]) + "\n")
         operation = result["operation"]
         flight["operation"] = operation
         _record(root, flight)
-        steps = []
+        steps, covered = [], {"local_restored": [], "local_removed": []}
         for label, argv in planned:
             step = _step(label, argv, root, runner)
+            if label == "setup" and policy.local_files:
+                covered = _record_local(root, operation, step, result.get("local_unprotected", {}))
             steps.append(step)
             if not step["ok"]:
                 return _recover(root, installed, runner, notes_files, operation, steps, step, before, review,
@@ -670,7 +673,11 @@ def apply_update(root, policy, bundle, review_sha256, choices, *, accept_guard_c
     lines += _common(review, choices, steps, result.get("published", []))
     lines += ["Not restored by rollback:",
               "  whatever setup generated or deployed is outside the rollback journal; a later upgrade-rollback of this",
-              "  operation restores the installed files only.", ""]
+              "  operation restores the installed files only.",
+             *["  It also puts back {} (a local file setup rewrites), unless it is edited after this update.".format(name)
+               for name in covered["local_restored"]],
+             *["  It also removes {}, which setup created in this update, unless it is edited after this update.".format(name)
+               for name in covered["local_removed"]], ""]
     return Applied(True, operation, False, "\n".join(lines) + "\n")
 
 
@@ -718,6 +725,41 @@ def _unidentified(root, exc, review, choices, from_version, to_version, nonce):
     return Applied(False, "", False, "\n".join(lines) + "\n")
 
 
+def _record_local(root, operation, step, unprotected):
+    """Record what setup left in the policy's local files. Returns what a later rollback would do with them.
+
+    A record that cannot be written (a full disk) must not turn a good update into a failed one: the setup step's
+    status names it, and the update goes on."""
+    for name, reason in unprotected.items():
+        step["status"] += "; {} could not be saved before the update ({}), so no rollback puts it back".format(name, reason)
+    try:
+        return installation.record_local_after(root, operation)
+    except (OSError, ValueError) as exc:
+        step["status"] += ("; what it wrote to local files could not be recorded ({}: {}), so an upgrade-rollback "
+                           "started by hand leaves those files as they are".format(type(exc).__name__, exc))
+        return {"local_restored": [], "local_removed": []}
+
+
+def _local_after_old_setup(root, operation, rolled, notes_files):
+    """The restored version's setup has run: put back a local file it rewrote, once. Returns (names put back, names
+    removed because the update had created them, names that are as they were before the update, {name left as it is:
+    why}). A file the rollback left alone stays alone."""
+    kept = dict(rolled["local_kept"])
+    done = {**dict.fromkeys(rolled["local_restored"], "the rollback put it back, but "),
+            **dict.fromkeys(rolled["local_removed"], "the rollback removed it, but "),
+            **dict.fromkeys(rolled["local_unchanged"], "")}
+    try:
+        again = installation.restore_local(root, operation, tuple(done), notes_files=notes_files)
+    except (OSError, ValueError) as exc:
+        reason = ("it could not be compared after the restored setup ran ({}: {}); its old content, if it had any, is under "
+                  "{}".format(type(exc).__name__, exc, _journal(root, operation) / "local"))
+        again = {"local_restored": [], "local_kept": {name: so_far + reason for name, so_far in done.items()}}
+    kept.update(again["local_kept"])
+    exact = [name for name in done if name not in kept]
+    return ([name for name in exact if name in (*rolled["local_restored"], *again["local_restored"])],
+            [name for name in exact if name in rolled["local_removed"]], exact, kept)
+
+
 def _common(review, choices, steps, published):
     rows = review["plan"].get("files", [])
     kept = sorted(row["path"] for row in rows if row.get("action") == "preserve_collision"
@@ -725,7 +767,8 @@ def _common(review, choices, steps, published):
     local = review.get("observed_local_files") if isinstance(review.get("observed_local_files"), dict) else {}
     preserved = sorted({name for name, digest in local.items() if digest is not None} |
                        {row["path"] for row in rows if row.get("action") == "preserve_local"})
-    lines = ["This apply assumed it was the only writer (quiescent). A running agent may keep the hooks it loaded",
+    lines = [*update_review.verification_lines(review),
+             "This apply assumed it was the only writer (quiescent). A running agent may keep the hooks it loaded",
              "before the update until it restarts.", "", "Files published ({}):".format(len(published))]
     lines += ["  " + name for name in published] + ["", "Steps:"]
     for step in steps:
@@ -746,7 +789,9 @@ def _recover(root, installed, runner, notes_files, operation, steps, failed, bef
               "written": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     rolled_back, problem = False, None
     try:
-        restored = installation.rollback(root, operation, quiescent=True, notes_files=notes_files)
+        # When setup ran moments ago, a changed local file without a record still holds setup's work, not the user's.
+        restored = installation.rollback(root, operation, quiescent=True, notes_files=notes_files,
+                                         restore_unrecorded_local=any(step["label"] == "setup" for step in steps))
         rolled_back = True
     except Exception as exc:
         restored = None
@@ -754,8 +799,11 @@ def _recover(root, installed, runner, notes_files, operation, steps, failed, bef
                       output_tail=_output_tail(failed))
         problem = "the rollback failed: {}: {}".format(type(exc).__name__, exc)
     redeployed = False
+    put_back, removed, exact, kept = [], [], [], {}
     if rolled_back:
         again = _step("setup after rollback", old_setup, root, runner)
+        if "local_kept" in restored:
+            put_back, removed, exact, kept = _local_after_old_setup(root, operation, restored, notes_files)
         steps = [*steps, again]
         if not again["ok"]:
             marker.update(failed_step="setup after rollback", output_tail=_output_tail(again))
@@ -774,6 +822,16 @@ def _recover(root, installed, runner, notes_files, operation, steps, failed, bef
     if restored is not None:
         lines.append("rollback restored {} file(s), set {} new file(s) aside in {}".format(
             len(restored.get("restored", [])), len(restored.get("retained_new_files", [])), restored.get("journal")))
+    if put_back:
+        lines += ["Local files put back as they were before the update ({}):".format(len(put_back))]
+        lines += ["  " + name for name in put_back]
+    if removed:
+        lines += ["Local files removed, because they did not exist before the update ({}); what setup wrote is kept in "
+                  "{}:".format(len(removed), Path(restored["journal"]) / "retained")]
+        lines += ["  " + name for name in removed]
+    if kept:
+        lines += ["Local files left as they are ({}):".format(len(kept))]
+        lines += ["  {}: {}".format(name, reason) for name, reason in sorted(kept.items())]
     if redeployed:
         lines.append("setup re-ran from the restored toolkit, so the copies it deploys come from the restored version")
     if problem is None:
@@ -790,7 +848,7 @@ def _recover(root, installed, runner, notes_files, operation, steps, failed, bef
     lines += _common(review, choices, steps, [])
     lines += ["Not restored by rollback:"]
     if rolled_back:
-        verified = [*restored.get("restored", []), *restored.get("retained_new_files", [])]
+        verified = [*restored.get("restored", []), *restored.get("retained_new_files", []), *exact]
         lines += (["  " + name for name in _differences(before, _snapshot(root), verified)]
                   or ["  (no file under the install root)"])
     else:

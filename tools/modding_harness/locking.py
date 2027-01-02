@@ -1,5 +1,6 @@
 """Process-owned OS locks: a killed process cannot leave a stale ownership flag."""
 import contextlib
+import errno
 import os
 import time
 
@@ -7,6 +8,14 @@ if os.name == "nt":
     import msvcrt
 else:
     import fcntl
+
+
+HELD = (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK)
+
+
+def is_held(busy):
+    """Whether exclusive() raised BUSY because somebody holds the lock, and not because locks do not work there at all."""
+    return getattr(busy.__cause__, "errno", None) in HELD
 
 
 @contextlib.contextmanager
@@ -22,9 +31,9 @@ def exclusive(path, wait=5.0):
                 else:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
-            except OSError:
+            except OSError as error:
                 if time.monotonic() >= deadline:
-                    raise TimeoutError("preservation/cache lock is busy") from None
+                    raise TimeoutError("preservation/cache lock is busy") from error      # a caller may look why (is_held)
                 time.sleep(0.005)
         try:
             yield
