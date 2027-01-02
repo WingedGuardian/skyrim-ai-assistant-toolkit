@@ -310,18 +310,27 @@ def test_describe_names_the_store(described, files, store):
     assert described({"SkyrimSE.exe": program(), **{name: b"" for name in files}})["store"] == store
 
 
-@pytest.mark.parametrize("files,paths_file,manager", [
-    ({}, "SKYRIM_MO2_MODS='C:/MO2/mods'\n", "Mod Organizer 2"),
-    ({"Data/vortex.deployment.json": b"{}"}, "", "Vortex"),
-    ({"Data/vortex.deployment.json": b"{}"}, "SKYRIM_MO2_MODS='C:/MO2/mods'\n", "Mod Organizer 2"),
-    ({}, "SKYRIM_MO2_MODS=''\n", "none detected"),
+VORTEX = {"Data/vortex.deployment.json": b"{}"}
+
+
+@pytest.mark.parametrize("files,mods,manager", [
+    ({}, "mods", "Mod Organizer 2"),
+    (VORTEX, "", "Vortex"),
+    (VORTEX, "mods", "Mod Organizer 2"),
+    ({}, "", "none detected"),
+    # Mod Organizer 2 was removed after setup recorded it.
+    (VORTEX, "gone", "Vortex"),
+    ({}, "gone", "none detected"),
 ])
-def test_describe_names_the_mod_manager(described, files, paths_file, manager):
-    assert described({"SkyrimSE.exe": program(), **files}, paths_file)["manager"] == manager
+def test_describe_names_the_mod_manager(described, tmp_path, files, mods, manager):
+    (tmp_path / "mods").mkdir()
+    recorded = "SKYRIM_MO2_MODS='{}'\n".format((tmp_path / mods).as_posix() if mods else "")
+    assert described({"SkyrimSE.exe": program(), **files}, recorded)["manager"] == manager
 
 
 def test_the_command_prints_one_line_or_says_the_edition_is_unknown(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(skyrim_paths, "TOOLKIT_ROOT", toolkit_with_env(tmp_path, "SKYRIM_MO2_MODS='C:/MO2/mods'\n"))
+    monkeypatch.setattr(skyrim_paths, "TOOLKIT_ROOT", toolkit_with_env(
+        tmp_path, "SKYRIM_MO2_MODS='{}'\n".format(tmp_path.as_posix())))
     root = game_with(tmp_path, monkeypatch, "steam_api64.dll")
     assert skyrim_paths.main([]) == 2
     out, err = capsys.readouterr()

@@ -284,8 +284,10 @@ def store_of(root) -> str:
 
 
 def describe(environ=None) -> dict:
-    """Edition, exact version, store and mod manager of this install. Read from the files each time, never recorded:
-    the store can update the game at any time. What cannot be told is "", and with a broken paths file that is all of it."""
+    """Edition, exact version, store and mod manager of this install. The first three are read from the game folder each
+    time, because the store can update the game at any time. Mod Organizer 2 leaves no trace there: it is the one setup
+    recorded, as long as its mods folder still exists. What cannot be told is "", and with a broken paths file that is
+    all of it."""
     from skyguard import paths as sg_paths
     env = os.environ if environ is None else environ
     found = dict.fromkeys(("edition", "version", "store", "manager"), "")
@@ -302,7 +304,7 @@ def describe(environ=None) -> dict:
         found["edition"] = ("VR" if runtime == "vr" else "SE or AE" if not version
                             else "AE" if version >= (1, 6) else "SE")
     found["store"] = store_of(root)
-    found["manager"] = ("Mod Organizer 2" if mo2
+    found["manager"] = ("Mod Organizer 2" if mo2 and Path(mo2).is_dir()
                         else "Vortex" if (root / "Data" / "vortex.deployment.json").is_file() else "none detected")
     return found
 
