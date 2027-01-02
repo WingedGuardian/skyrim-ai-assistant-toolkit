@@ -5414,6 +5414,94 @@ MUTATIONS_TASK13 = [
 MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in MUTATIONS_TASK13]
 
 
+# The save vault's watcher keeps saves before its first search of the install is done, and says when a search failed.
+MUTATIONS += [pytest.param("tools/save_vault.py", anchor, replacement, "tests/test_save_vault.py::" + test,
+                           id="save-vault-start-" + name)
+              for anchor, replacement, test, name in [
+    ("        if marked:\n", "        if True:\n",
+     "test_discover_without_marked_search_does_not_walk_the_install", "quick-discovery-walks"),
+    ("quick=(quick_saves, make_inis),", "quick=(),",
+     "test_a_pair_is_kept_while_the_first_folder_search_still_runs", "first-pass-waits-for-the-search"),
+    ("a.folder + remembered_folders(save_root), marked=False", "a.folder, marked=False",
+     "test_the_first_pass_watches_the_folders_of_the_last_heartbeat", "last-folders-forgotten"),
+    ('    if env.get("SAVE_VAULT_FOLDERS"):\n        return []\n', "",
+     "test_folders_the_user_replaced_are_not_remembered", "replaced-folders-come-back"),
+    ('float("-inf") if search_now else time.monotonic()', "time.monotonic()",
+     "test_a_pair_is_kept_while_the_first_folder_search_still_runs", "full-search-comes-late"),
+    ("            for vault in vaults:\n                if vault is not None:\n                    mark_starting(vault)\n", "",
+     "test_watcher_replaces_previous_heartbeat_before_startup_work[10]", "old-heartbeat-stays"),
+    ("                    if vaults[i] is not None and not vaults[i].search_note:\n", "                    if False:\n",
+     "test_a_failed_folder_search_is_reported_and_a_later_one_clears_it", "failed-search-is-silent"),
+    ("                 and not line.partition(\" \")[2].startswith(WATCH_NOTE)), \"\")\n", "), \"\")\n",
+     "test_a_note_in_the_watch_record_is_not_taken_for_the_stop", "note-hides-the-stop"),
+    ("        if ntdll.NtSetInformationProcess(me, 33, ctypes.byref(normal), ctypes.sizeof(normal)):  # ProcessIoPriority; 0 = done\n",
+     "        if False:\n",
+     "test_the_watcher_takes_normal_disk_priority_and_only_its_search_gives_it_up", "disk-priority-stays-low"),
+    ("        ntdll.NtSetInformationProcess.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG)\n", "",
+     "test_the_watcher_takes_normal_disk_priority_and_only_its_search_gives_it_up", "priority-handle-untyped"),
+    ("        put_thread_in_background()\n", "",
+     "test_the_watcher_takes_normal_disk_priority_and_only_its_search_gives_it_up", "search-competes-for-the-disk"),
+    ("    refused = set_watcher_priority()\n", "    refused = set_watcher_priority() and []\n",
+     "test_a_priority_that_windows_refuses_is_in_the_watch_record", "refused-priority-is-silent"),
+    ("            vault.searching = first is not full\n", "            pass\n",
+     "test_no_folder_yet_is_no_alarm_while_the_first_search_still_runs[nothing]", "search-looks-like-a-fault"),
+    ("                        vaults[i].searching = False\n", "                        pass\n",
+     "test_no_folder_yet_is_no_alarm_while_the_first_search_still_runs[failed]", "failed-search-never-ends"),
+]]
+
+# The save vault's sign-in task: a second game folder never takes it over in silence, and schtasks cannot hang it.
+MUTATIONS += [pytest.param("tools/save_vault.py", anchor, replacement, "tests/test_save_vault.py::" + test,
+                           id="save-vault-task-" + name)
+              for anchor, replacement, test, name in [
+    ('        if had["project"] and not _same_folder(had["project"], a.project):\n', "        if False:\n",
+     "test_install_task_says_which_project_it_replaces", "silent-takeover"),
+    ('        if had["project"] and not _same_folder(old_vault, save_root):\n', "        if False:\n",
+     "test_install_task_says_when_new_versions_go_to_another_vault", "silent-new-vault"),
+    ("    if _unreadable(registered):\n", "    if False:\n",
+     "test_registering_the_same_task_again_names_no_other_project", "unreadable-letter-is-another-project"),
+    ("stdin=subprocess.DEVNULL, timeout=TASK_WAIT_S, **options)", "stdin=subprocess.DEVNULL, **options)",
+     "test_a_task_scheduler_that_does_not_answer_is_reported_and_changes_nothing", "no-time-limit"),
+    (", timeout=10, stdin=subprocess.DEVNULL,\n", ", timeout=10,\n",
+     "test_the_process_list_is_read_without_input", "process-list-inherits-input"),
+]]
+
+MUTATIONS += [pytest.param("tools/save_vault.py", "                    except ValueError:                     # blank or damaged\n",
+    "                    except json.JSONDecodeError:\n",
+    "tests/test_save_vault.py::test_a_damaged_event_line_hides_no_other_version", id="save-vault-damaged-event-byte")]
+
+# The save vault's copy on another drive: one bad record stops nothing else, and nothing leaves a published snapshot.
+MUTATIONS += [pytest.param("tools/save_vault_mirror.py", anchor, replacement, "tests/test_save_vault_mirror.py::" + test,
+                           id="vault-mirror-" + name)
+              for anchor, replacement, test, name in [
+    ("            verify_file(dest, digest, size)\n", "            pass\n",
+     "test_same_size_corruption_fails_copy_and_restore", "stored-object-not-rehashed"),
+    ("        if device(anchor) == device(root):\n", "        if False:\n",
+     "test_unavailable_overlapping_and_same_volume_destinations_are_refused", "same-drive-accepted"),
+    ("                except (*DAMAGE, AttributeError) as exc:", "                except ZeroDivisionError as exc:",
+     "test_one_unreadable_record_is_reported_and_the_rest_mirrored", "bad-record-stops-all"),
+    ("                if intact(src, digest, size):\n", "                if True:\n",
+     "test_one_unreadable_record_is_reported_and_the_rest_mirrored", "bad-bytes-stop-all"),
+    ("                if intact(src, digest, size):\n", "                if False:\n",
+     "test_interrupted_copy_keeps_previous_recovery_point", "lost-destination-blamed-on-the-vault"),
+    ('    return 1 if result.get("state") == "partial" else 0\n', "    return 0\n",
+     "test_one_unreadable_record_is_reported_and_the_rest_mirrored", "partial-exits-0"),
+    ("        if key in catalog.versions or not catalog.may_hide(*key):\n", "        if False:\n",
+     "test_a_readable_history_that_contradicts_the_mirror_is_refused", "contradicting-history-accepted"),
+    ("        return kind in self.missing or any(", "        return any(",
+     "test_a_vault_that_disappears_keeps_its_mirrored_versions", "lost-vault-stops-the-mirror"),
+    ('                verify_file(store.root / "blobs" / rec["sha256"], rec["sha256"], rec["size"])\n        catalog', "                pass\n        catalog",
+     "test_a_mirrored_version_whose_source_record_rots_stays_in_the_next_snapshot", "kept-version-not-verified"),
+    ("            if path == journals[-1] and (len(data)", "            if (len(data)",
+     "test_an_unfinished_line_in_an_older_journal_does_not_wait_for_ever", "old-cut-line-waits-for-ever"),
+    ('            kept_at = event["legacy_time"] ', "            pass ",
+     "test_imported_backup_keeps_its_original_time", "import-date-shown"),
+    ("    except OSError:                    # a dying disk", "    except ZeroDivisionError:          # a dying disk",
+     "test_restore_works_when_source_drive_errors", "dying-disk-blocks-restore"),
+    ("        leave_restore_note(mirror)\n", "",
+     "test_mirror_carries_restore_instructions", "no-instructions"),
+]]
+
+
 # Plan 4 final fix pass.
 _ADP = "tests/test_skyguard_codex_adapter.py::"
 MUTATIONS_FINAL = [
@@ -14454,7 +14542,7 @@ MUTATIONS += [pytest.param("tools/skyguard/vault_watch.py", anchor, replacement,
     ('            if now - marker.stat().st_mtime < THROTTLE_S:\n                return ""',
      '            if False:\n                return ""',
      'test_a_start_is_tried_at_most_once_per_throttle_period', 'no-throttle'),
-    ('        if now - float(beat.get("last_sweep", 0)) <= STALE_S:', '        if True:',
+    ('        if beat.get("phase") != "starting" and now - float(beat.get("last_sweep", 0)) <= STALE_S:', '        if True:',
      'test_a_stopped_watcher_is_started_once_and_said', 'stale-heartbeat-reads-as-running'),
     ('        return FAILED', '        return STARTED',
      'test_a_launch_that_fails_is_said_and_never_raises', 'failed-launch-says-started'),
@@ -14507,8 +14595,8 @@ MUTATIONS += [pytest.param("tools/save_vault.py", anchor, replacement, "tests/te
      '                if False:\n', 'test_a_removed_pair_is_recorded_vanished_once', 'vanished-once'),
     ('                        was["gone"] = False                   # back again; a changed signature gets a new version',
      '                        pass', 'test_a_returning_pair_is_no_longer_gone', 'return-clears-gone'),
-    ('    if age is None or age > STALE_S:',
-     '    if age is None or age > STALE_S * 1000:', 'test_stale_heartbeat_reports_watcher_down', 'stale-heartbeat'),
+    ('    if starting or age is None or age > STALE_S:',
+     '    if starting or age is None or age > STALE_S * 1000:', 'test_stale_heartbeat_reports_watcher_down', 'stale-heartbeat'),
     ('            limit = 1 if self.game_running() else len(queue)',
      '            limit = len(queue)', 'test_only_one_pair_per_pass_while_the_game_runs', 'one-pair-while-busy'),
     ('        tries = BUSY_TRIES if self.game_running() else len(queue)',

@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import threading
 import time
@@ -58,6 +59,15 @@ def game_save(folder, stem, ess, skse=b"S2" * 25):
         tmp = folder / (stem + ext + ".tmp")
         tmp.write_bytes(data)
         os.replace(tmp, folder / (stem + ext))
+
+
+@pytest.fixture(autouse=True)
+def this_process_keeps_its_priority(monkeypatch):
+    """Most tests run the watcher in the test process, which would stay slowed down for the rest of the suite. They also
+    run its passes without the pause between them, and that starves a folder search in the background. The priorities are
+    tested in a child (test_the_watcher_takes_normal_disk_priority_and_only_its_search_gives_it_up)."""
+    monkeypatch.setattr(save_vault, "set_watcher_priority", list)
+    monkeypatch.setattr(save_vault, "put_thread_in_background", lambda: None)
 
 
 @pytest.fixture
@@ -288,6 +298,17 @@ def test_events_survive_a_second_capture(bed):
     assert ids[:len(first)] == first and len(ids) == len(first) + 1
 
 
+@pytest.mark.parametrize("damage", [b"\xff\xfe{\n", b"\0" * 40 + b"\n", b"3\n", b'{"event":\n'])
+def test_a_damaged_event_line_hides_no_other_version(bed, damage):
+    write_pair(bed["saves"], "Save1", age=3600)
+    bed["vault"].sweep()
+    [log] = (bed["root"] / "events").glob("*.jsonl")
+    log.write_bytes(damage + log.read_bytes())
+    (bed["root"] / "status" / "kept.json").unlink()                # the index is rebuilt from the same lines
+    assert len(versions(bed["vault"], "Save1")) == 1
+    assert len(bed["vault"].kept()["pairs"]) == 1
+
+
 def test_a_lost_state_file_costs_no_recapture(bed):
     write_pair(bed["saves"], "Save9", age=3600)
     bed["vault"].sweep()
@@ -457,6 +478,41 @@ def test_a_watcher_without_its_first_heartbeat_is_not_reported_stopped(bed):
     with save_vault.exclusive(bed["root"] / "status" / "watch.lock", 0):
         healthy, line = save_vault.watcher_status(bed["root"])
         assert not healthy and "WAITING FOR FIRST SWEEP" in line and "start it" not in line
+
+
+@pytest.mark.parametrize("previous_age", [10, save_vault.STALE_S + 1])
+def test_watcher_replaces_previous_heartbeat_before_startup_work(bed, monkeypatch, previous_age):
+    from skyguard.vault_watch import running
+
+    vault, root, clock = bed["vault"], bed["root"], bed["clock"]
+    vault.sweep()
+    clock.tick(previous_age)
+    real_cleanup = vault.clean_staging
+
+    def slow_cleanup():
+        healthy, line = save_vault.watcher_status(root, now=clock())
+        assert not healthy and "WAITING FOR FIRST SWEEP" in line and "start it" not in line
+        clock.tick(save_vault.STALE_S + 1)
+        assert running(root, now=clock())
+        healthy, line = save_vault.watcher_status(root, now=clock())
+        assert not healthy and "STALLED" in line and "first sweep incomplete" in line and "start it" not in line
+        real_cleanup()
+
+    monkeypatch.setattr(vault, "clean_staging", slow_cleanup)
+    monkeypatch.setattr(save_vault.time, "sleep", lambda _: None)
+    assert save_vault.watch(lambda: vault, stop=iter([False, True]).__next__) == 0
+    healthy, line = save_vault.watcher_status(root, now=clock())
+    assert healthy and "running" in line and "first sweep incomplete" not in line
+
+
+def test_a_watcher_that_stops_during_startup_is_immediately_reported_stopped(bed):
+    from skyguard.vault_watch import running
+
+    assert save_vault.watch(lambda: bed["vault"], stop=lambda: True) == 0
+    now = bed["clock"]()
+    assert not running(bed["root"], now=now)
+    healthy, line = save_vault.watcher_status(bed["root"], now=now)
+    assert not healthy and "NOT RUNNING" in line and "start it" in line
 
 
 def test_a_second_watcher_exits(bed):
@@ -1209,7 +1265,7 @@ def test_a_slow_folder_search_does_not_hold_up_the_sweeps(bed, monkeypatch):
             released.wait(1)
             searching.clear()
         return bed["vault"]
-    monkeypatch.setattr(bed["vault"], "sweep", lambda: during.append(1) if searching.is_set() else None)
+    monkeypatch.setattr(bed["vault"], "sweep", lambda **_: during.append(1) if searching.is_set() else None)
     until = time.monotonic() + 5
     save_vault.watch(factory, lambda: len(during) >= 3 or time.monotonic() > until)
     released.set()
@@ -1235,6 +1291,245 @@ def test_a_folder_found_by_a_later_search_is_watched_and_the_clocks_go_on(bed, t
     assert built[1].state is old.state
 
 
+@pytest.fixture
+def watched_install(tmp_path, monkeypatch):
+    """`save_vault.py watch` for a made-up user, ended after the first pass for which `enough()` is true (or 5 s)."""
+    from functools import partial
+    from skyguard import save_sentinel
+    home, project, root = tmp_path / "home", tmp_path / "project", tmp_path / "vault"
+    documents = home / "Documents" / "My Games" / "Skyrim Special Edition" / "Saves"
+    documents.mkdir(parents=True)
+    project.mkdir()
+    for name in ("SAVE_VAULT_FOLDERS", "SAVE_VAULT_CONFIG_FOLDERS", "SKYRIM_SAVE_DIRS", "SKYRIM_CONFIG_DIR", "OneDrive"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("SKYGUARD_NO_KNOWN_FOLDERS", "1")
+    monkeypatch.setattr(save_vault, "Vault", partial(Vault, is_busy=lambda: False, reserve_gb=0))
+
+    class Ended(Exception):
+        pass
+
+    def run(search, enough):
+        until = time.monotonic() + 5
+
+        def after_a_pass(_):
+            if enough() or time.monotonic() > until:
+                raise Ended
+        monkeypatch.setattr(save_sentinel, "marked_folders", search)
+        monkeypatch.setattr(save_vault.time, "sleep", after_a_pass)
+        with pytest.raises(Ended):
+            save_vault.main(["--vault", str(root), "--project", str(project), "watch"])
+
+    def run_while_searching(stem):
+        """Was a version of `stem` kept while the search for marked folders was still going on?"""
+        searching, release, kept = threading.Event(), threading.Event(), []
+
+        def blocked(*_):
+            searching.set()
+            release.wait(3)
+            searching.clear()
+            return []
+
+        def enough():
+            if searching.is_set() and Vault(root, [], reserve_gb=0).versions(stem):
+                kept.append(stem)
+            return bool(kept)
+        try:
+            run(blocked, enough)
+        finally:
+            release.set()
+        return bool(kept)
+
+    return {"documents": documents, "project": project, "root": root, "run": run,
+            "run_while_searching": run_while_searching}
+
+
+def test_a_pair_is_kept_while_the_first_folder_search_still_runs(watched_install):
+    """After a restart the search for marked folders can take minutes. A save must not wait for it."""
+    write_pair(watched_install["documents"], "Early", age=3600)
+    assert watched_install["run_while_searching"]("Early")
+
+
+def test_the_first_pass_watches_the_folders_of_the_last_heartbeat(watched_install):
+    marked = watched_install["project"] / "Kept saves"
+    marked.mkdir()
+    write_pair(marked, "Marked", age=3600)
+    Vault(watched_install["root"], [marked], reserve_gb=0).heartbeat(True, 0)
+    assert watched_install["run_while_searching"]("Marked")
+
+
+# What Windows itself says about a watcher that came up with low disk priority, as its sign-in task starts it.
+WATCHER_WITH_LOW_DISK_PRIORITY = """
+import ctypes, json, os, sys, threading
+from ctypes import wintypes as w
+kernel, ntdll = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
+kernel.GetCurrentProcess.restype = kernel.GetCurrentThread.restype = w.HANDLE
+kernel.GetPriorityClass.argtypes = (w.HANDLE,)
+ntdll.NtSetInformationProcess.argtypes = (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.ULONG)
+for query in (ntdll.NtQueryInformationProcess, ntdll.NtQueryInformationThread):
+    query.argtypes = (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.ULONG, ctypes.c_void_p)
+me, low, seen = kernel.GetCurrentProcess(), w.ULONG(1), {}
+
+
+def disk_priority(query, handle, which):
+    value = w.ULONG(99)
+    assert query(handle, which, ctypes.byref(value), 4, None) == 0
+    return value.value
+
+
+def process():
+    return [disk_priority(ntdll.NtQueryInformationProcess, me, 33), kernel.GetPriorityClass(me)]
+
+
+def thread():
+    return disk_priority(ntdll.NtQueryInformationThread, kernel.GetCurrentThread(), 22)
+
+
+assert ntdll.NtSetInformationProcess(me, 33, ctypes.byref(low), 4) == 0
+seen["process at start"] = process()
+tools, vault, project = sys.argv[1:]
+sys.path.insert(0, tools)
+import save_vault
+from skyguard import save_sentinel
+searching = threading.Event()
+
+
+def blocked_search(*_):
+    seen["search thread"] = thread()
+    searching.set()
+    threading.Event().wait(60)
+    return []
+
+
+def after_the_first_pass(_):
+    assert searching.wait(30)
+    seen["process"], seen["saving thread"] = process(), thread()
+    print(json.dumps(seen), flush=True)
+    os._exit(0)
+
+
+save_sentinel.marked_folders, save_vault.time.sleep = blocked_search, after_the_first_pass
+save_vault.main(["--vault", vault, "--project", project, "watch"])
+"""
+
+
+@pytest.mark.skipif(not WINDOWS, reason="Windows disk priorities")
+def test_the_watcher_takes_normal_disk_priority_and_only_its_search_gives_it_up(watched_install, monkeypatch):
+    """With low disk priority a watcher on a busy disk reads next to nothing, and no save is kept."""
+    monkeypatch.setenv("SAVE_VAULT_RESERVE_GB", "0")
+    r = subprocess.run([sys.executable, "-B", "-c", WATCHER_WITH_LOW_DISK_PRIORITY, str(REPO / "tools"),
+                        str(watched_install["root"]), str(watched_install["project"])],
+                       capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                       creationflags=0x08000000 | 0x00000020)               # no window; starts at normal CPU priority
+    assert r.returncode == 0, r.stderr
+    seen = json.loads(r.stdout.splitlines()[-1])
+    very_low, low, normal = 0, 1, 2
+    cpu_at_start = seen["process at start"][1]
+    # A job object around the test run can pin the CPU class; the disk priority is free even then.
+    cpu = 0x4000 if cpu_at_start == 0x20 else cpu_at_start
+    assert seen == {"process at start": [low, cpu_at_start], "process": [normal, cpu],
+                    "saving thread": normal, "search thread": very_low}
+
+
+def test_a_priority_that_windows_refuses_is_in_the_watch_record(bed, monkeypatch, tmp_path):
+    monkeypatch.setattr(save_vault, "set_watcher_priority", lambda: ["disk"])
+    log = tmp_path / "watch.log"
+    assert save_vault.watch(lambda: bed["vault"], lambda: True, log=log) == 0
+    assert re.search("^.* note: .*disk priority", log.read_text(encoding="utf-8"), re.M)
+
+
+@pytest.mark.parametrize("outcome", ["found", "nothing", "failed"])
+def test_no_folder_yet_is_no_alarm_while_the_first_search_still_runs(watched_install, outcome):
+    """An install whose only save folder is a marked one: the search is what finds it, and it can take minutes."""
+    root, marked = watched_install["root"], watched_install["project"] / "Kept saves"
+    marked.mkdir()
+    watched_install["documents"].rmdir()
+    searching, release, during = threading.Event(), threading.Event(), []
+
+    def search(*_):
+        searching.set()
+        release.wait(3)
+        if outcome == "failed":
+            raise ValueError("drive not ready")
+        return [marked] if outcome == "found" else []
+
+    def enough():
+        line = save_vault.watcher_status(root)[1]
+        if searching.is_set() and not release.is_set():
+            during.append(line)
+            release.set()
+            return False
+        return release.is_set() and "STILL SEARCHING" not in line
+    watched_install["run"](search, enough)
+    assert during and "STILL SEARCHING" in during[0] and "check discovery" not in during[0]
+    alive, line = save_vault.watcher_status(root)
+    assert (alive and "running (1 folders" in line) if outcome == "found" else "WATCHING NO SAVE FOLDER" in line
+
+
+def test_folders_the_user_replaced_are_not_remembered(watched_install, tmp_path, monkeypatch):
+    """SAVE_VAULT_FOLDERS names the only folders to watch: one from the last run must not come back."""
+    before, now = tmp_path / "before", tmp_path / "now"
+    before.mkdir()
+    now.mkdir()
+    Vault(watched_install["root"], [before], reserve_gb=0).heartbeat(True, 0)
+    assert save_vault.remembered_folders(watched_install["root"], env={}) == [str(before)]
+    monkeypatch.setenv("SAVE_VAULT_FOLDERS", str(now))
+    watched_install["run"](lambda *_: [], lambda: True)
+    beat = json.loads((watched_install["root"] / "status" / "heartbeat.json").read_text(encoding="utf-8"))
+    assert beat["folders"] == [str(now)]
+
+
+@pytest.mark.parametrize("text", [None, "", "[]", "{}", '{"folders": 3}', '{"folders": [3, null]}'])
+def test_an_unreadable_heartbeat_remembers_no_folder(tmp_path, text):
+    (tmp_path / "status").mkdir()
+    if text is not None:
+        (tmp_path / "status" / "heartbeat.json").write_text(text, encoding="utf-8")
+    assert save_vault.remembered_folders(tmp_path, env={}) == []
+
+
+def test_discover_without_marked_search_does_not_walk_the_install(tmp_path, monkeypatch):
+    from skyguard import save_sentinel
+    monkeypatch.setattr(save_sentinel, "marked_folders", lambda *_: pytest.fail("walked the install"))
+    saves = tmp_path / "Saves"
+    saves.mkdir()
+    env = {"SKYRIM_SAVE_DIRS": str(saves), "SKYGUARD_NO_KNOWN_FOLDERS": "1", "USERPROFILE": str(tmp_path / "x"),
+           "HOME": str(tmp_path / "x")}
+    assert save_vault.discover(tmp_path, env=env, marked=False) == [saves]
+
+
+def test_a_failed_folder_search_is_reported_and_a_later_one_clears_it(watched_install, monkeypatch):
+    """The watcher goes on with the folders it has: without a word, a newly marked folder would just stay unwatched."""
+    root, searches = watched_install["root"], []
+    monkeypatch.setattr(save_vault, "FOLDER_REFRESH_S", -1)                       # search again as soon as one ended
+
+    def notes():
+        return json.loads((root / "status" / "heartbeat.json").read_text(encoding="utf-8"))["notes"]
+
+    def failing(*_):
+        searches.append(1)
+        raise ValueError("drive not ready")
+    watched_install["run"](failing, lambda: len(searches) >= 3 and bool(notes()))
+    assert ["drive not ready" in note for note in notes()] == [True]
+    log = (root / "status" / "watch.log").read_text(encoding="utf-8")
+    assert len(re.findall("^.* note: .*drive not ready", log, re.M)) == 1         # once, not once per search
+    alive, line = save_vault.watcher_status(root)
+    assert alive and "drive not ready" in line
+    del searches[:]
+    watched_install["run"](lambda *_: [] if searches else failing(), lambda: bool(searches) and not notes())
+    assert notes() == []
+
+
+def test_a_note_in_the_watch_record_is_not_taken_for_the_stop(tmp_path):
+    log = tmp_path / "status" / "watch.log"
+    save_vault.record_watch(log, "started (pid 4242)")
+    save_vault.record_watch(log, "note: the folder search failed")
+    line = save_vault.watcher_status(tmp_path)[1]
+    assert "pid 4242" in line and "no stop record" in line and "search" not in line
+    save_vault.record_watch(log, "stopped: OSError: note: disk gone")
+    assert "disk gone" in save_vault.watcher_status(tmp_path)[1]
+
+
 def test_a_vault_that_recovers_on_refresh_takes_its_lock(bed, tmp_path, monkeypatch):
     ini_root = tmp_path / "ini-vault"
     tries = {"n": 0}
@@ -1249,7 +1544,7 @@ def test_a_vault_that_recovers_on_refresh_takes_its_lock(bed, tmp_path, monkeypa
     seen, until = {}, time.monotonic() + 5
 
     def stop():
-        if tries["n"] >= 2:                                 # the search ran; the watcher takes the lock a pass later
+        if (ini_root / "status").is_dir():                   # the search found it; the watcher takes the lock a pass later
             from modding_harness.locking import exclusive
             try:
                 with exclusive(ini_root / "status" / "watch.lock", 0):
@@ -1438,6 +1733,30 @@ def test_a_long_pass_refreshes_the_heartbeat_as_it_goes(bed, monkeypatch):
     monkeypatch.setattr(v, "heartbeat", lambda *a, **k: (beats.append(a), real_beat(*a, **k)))
     v.sweep()
     assert len(beats) >= 3                                     # during the pass, not only at its end
+
+
+def test_first_sweep_progress_does_not_report_completion_early(bed, monkeypatch):
+    vault, clock = bed["vault"], bed["clock"]
+    write_pair(bed["saves"], "FirstSweep", age=3600)
+    capture = vault.capture
+    heartbeat = vault.heartbeat
+    beats = []
+
+    def slow_capture(*args):
+        clock.tick(save_vault.BEAT_S + 1)
+        return capture(*args)
+
+    def inspect_heartbeat(*args, **kwargs):
+        heartbeat(*args, **kwargs)
+        beats.append(save_vault.watcher_status(bed["root"], now=clock()))
+
+    monkeypatch.setattr(vault, "capture", slow_capture)
+    monkeypatch.setattr(vault, "heartbeat", inspect_heartbeat)
+    monkeypatch.setattr(save_vault.time, "sleep", lambda _: None)
+    save_vault.watch(lambda: vault, stop=iter([False, True]).__next__)
+    assert len(beats) == 3
+    assert all(not healthy and "WAITING FOR FIRST SWEEP" in line for healthy, line in beats[:2])
+    assert beats[2][0]
 
 
 def test_the_default_reserve_is_the_stores_own():
@@ -1658,3 +1977,89 @@ def test_registering_the_task_again_keeps_the_options_it_had(tmp_path, monkeypat
     assert save_vault.main(shlex.split(command.replace("FULL PATH", "H:/Typed in"))) in (0, None)
     made = (tmp_path / "vault" / "status" / "task.xml").read_text(encoding="utf-16")
     assert '--folder "H:/Typed in"' in made                              # the printed command runs as printed
+
+
+@pytest.fixture
+def registered_task(tmp_path, monkeypatch):
+    """A faked Task Scheduler: `register(arguments)` is the task that is there; install(...) runs install-task."""
+    import types
+    monkeypatch.setenv("SAVE_VAULT_DIR", str(tmp_path / "vault"))
+    monkeypatch.setattr(save_vault.getpass, "getuser", lambda: "fixture-user")
+    there, asked = [], []
+
+    def task_command(*args, **_):
+        asked.append(args[0])
+        found = args[0] != "/Query" or bool(there)
+        return types.SimpleNamespace(stdout=there[-1] if there and args[0] == "/Query" else "", stderr="",
+                                     returncode=0 if found else 1)
+    monkeypatch.setattr(save_vault, "task_command", task_command)
+
+    def install(*options):
+        for name in ("PYTEST_CURRENT_TEST", "HARNESS_FIXTURE_ROOT"):        # pytest sets its own again for the test body
+            monkeypatch.delenv(name, raising=False)
+        return save_vault.main([*options, "install-task"])
+    return types.SimpleNamespace(
+        asked=asked, install=install,
+        register=lambda arguments: there.append(save_vault.task_xml("pythonw.exe", "save_vault.py", arguments, "me")))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a Windows task")
+def test_install_task_says_which_project_it_replaces(registered_task, tmp_path, capsys):
+    """There is one task per Windows user, so a second game folder takes it over from the first."""
+    old, new = tmp_path / "Old & game", tmp_path / "New game"
+    registered_task.register('--project "{}" '.format(old))
+    assert registered_task.install("--project", str(new)) == 0
+    said = capsys.readouterr().out
+    assert str(old) in said and "Saves in Documents are still watched" in said and "SKYRIM_SAVE_DIRS" in said
+    assert "another vault" not in said
+    assert "/Create" in registered_task.asked
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a Windows task")
+def test_install_task_says_when_new_versions_go_to_another_vault(registered_task, tmp_path, capsys):
+    registered_task.register('--project "{}" --vault "{}" '.format(tmp_path, tmp_path / "first vault"))
+    assert registered_task.install("--project", str(tmp_path)) == 0
+    said = capsys.readouterr().out
+    assert "another vault" in said and str(tmp_path / "first vault") in said and str(tmp_path / "vault") in said
+    assert "replaces the task" not in said
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a Windows task")
+def test_registering_the_same_task_again_names_no_other_project(registered_task, tmp_path, capsys):
+    project = tmp_path / "Game"
+    assert registered_task.install("--project", str(project)) == 0                     # the first one ever
+    for written in (str(project), str(project).upper().replace("\\", "/"),
+                    str(project).replace("Game", "G?me")):                              # a letter schtasks cannot write
+        registered_task.register('--project "{}" --vault "{}" '.format(written, tmp_path / "vault"))
+        assert registered_task.install("--project", str(project)) == 0
+    said = capsys.readouterr().out
+    assert "replaces" not in said and "another vault" not in said
+
+
+def test_a_task_scheduler_that_does_not_answer_is_reported_and_changes_nothing(tmp_path, monkeypatch):
+    """Without a limit, install-task hung. Without the folders it asks for first, it would drop them from the task."""
+    asked = []
+
+    def hangs(argv, **options):
+        asked.append((argv[1], options.get("stdin")))
+        raise save_vault.subprocess.TimeoutExpired(argv, options["timeout"])
+    for name in ("PYTEST_CURRENT_TEST", "HARNESS_FIXTURE_ROOT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SAVE_VAULT_DIR", str(tmp_path / "vault"))
+    monkeypatch.setattr(save_vault.subprocess, "run", hangs)
+    for command, first in (("install-task", "/Query"), ("uninstall-task", "/Delete")):
+        if command == "install-task" and os.name != "nt":
+            continue
+        with pytest.raises(SystemExit) as stopped:
+            save_vault.main([command])
+        assert "did not answer" in str(stopped.value)
+        assert asked.pop() == (first, save_vault.subprocess.DEVNULL) and not asked
+
+
+def test_the_process_list_is_read_without_input(monkeypatch):
+    """The watcher has no console: a child that inherits its input can wait for ever or fail to start."""
+    from types import SimpleNamespace
+    seen = {}
+    monkeypatch.setattr(save_vault.subprocess, "run", lambda *a, **k: seen.update(k) or SimpleNamespace(stdout="x"))
+    save_vault.busy()
+    assert seen["stdin"] == save_vault.subprocess.DEVNULL and seen["timeout"]

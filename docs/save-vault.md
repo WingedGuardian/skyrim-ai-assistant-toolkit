@@ -39,11 +39,22 @@ so OpenCode and other hosts with no session start get it too. To check yourself:
 python tools/save_vault.py status
 ```
 
+After a start, the watcher first keeps what is new in your save folders in Documents, in the folders you named, and in
+every folder it watched last time. The search of the game folder for `.protect-saves` folders can take minutes, so it
+runs beside that: a folder you marked since the last run is watched once the search is done. The search has very low disk
+priority, so the game and other programs go first; everything that keeps saves has normal disk priority, so a busy disk
+does not hold it up.
+
+Until the first pass is finished the line says `WAITING FOR FIRST SWEEP`. `STILL SEARCHING` means that no save folder is
+known yet and the search has not ended, so no save is kept yet. `STALLED` means that the watcher still runs but has not
+finished a pass for two minutes.
+
 Windows: `bash setup.sh --save-vault-task` (or answering yes at setup) adds a sign-in task, so the watcher also runs
 while no agent session is open. It needs no administrator rights; `python tools/save_vault.py uninstall-task` removes
 it. The task also retries every ten minutes, so a watcher that did not start at sign-in, or stopped later, is back
 within ten minutes. While a watcher runs, a retry exits at once without searching for save folders. A task registered
-before this retry existed gets it from `python tools/save_vault.py install-task`. Without `pythonw.exe` the task has no
+before this retry existed gets it from `python tools/save_vault.py install-task`. There is one such task per Windows
+user: registering it from a second game folder replaces the first one's and says what is no longer watched. Without `pythonw.exe` the task has no
 retry, because `python.exe` would open a console window each time. Linux: run `python tools/save_vault.py watch` from a `systemd --user`
 unit, with `Restart=always`.
 
@@ -85,13 +96,42 @@ never changes the old copies.
 - **A version that exists for less than about 35 seconds** (20 s settle + 15 s look) may never be captured: two
   quicksaves inside that window keep the second.
 - It protects only while the watcher runs. The session line and the per-call check say when it does not.
-- It is on the same disk as your saves. A second copy elsewhere (another drive, a NAS) is up to you; the vault's
-  `store/blobs` folder holds files named by their own SHA-256, so any copy tool that adds without deleting works.
+- The local vault normally shares a disk with the saves. Copy it to a separate physical disk (next section) for
+  protection against loss of that disk. A different volume can still be another partition on the same device.
 - Folders the game does not read are not watched unless they hold a `.protect-saves` file, or you name them with
   `--folder` or `SKYRIM_SAVE_DIRS`. Set `SKYRIM_SAVE_DIRS` in the environment or in
   `skyrim-paths.env`. Use absolute paths separated by semicolons on Windows or colons on Linux.
   Quote the whole list in the file, especially if a folder contains spaces. Confirm the folders with
   `python tools/save_vault.py status --folders`.
+
+## A copy on another drive
+
+`tools/save_vault_mirror.py` copies the vault and the INI vault beside it to another drive, and restores a version from
+that copy alone, even on another PC with the same system: a copy made on Windows can only be read on Windows, and one
+made on Linux only on Linux. You run it yourself; nothing schedules it. Choose a folder on another disk whose
+parent folder exists. It is made for a second local drive; a network share is untested, and a folder kept by a cloud-sync
+program (OneDrive placeholders, for example) is refused.
+
+```bash
+python tools/save_vault_mirror.py copy --to D:/SkyrimVaultMirror            # preview: writes nothing
+python tools/save_vault_mirror.py copy --to D:/SkyrimVaultMirror --apply    # with Skyrim and SteamVR closed
+python tools/save_vault_mirror.py status --mirror D:/SkyrimVaultMirror --name Quicksave0     # time, ID, kind, name; newest last
+python tools/save_vault_mirror.py restore --mirror D:/SkyrimVaultMirror --id VERSION_ID --to C:/Temp/Recovered --apply
+```
+
+- Every copy publishes a new snapshot that lists all versions, and hashes again every file the mirror already holds, so
+  it takes longer as the vault grows. Nothing in the mirror is removed or replaced. Repeat an interrupted copy with the
+  same folder; it goes on where it stopped.
+- The result is one line of JSON. `verified`: everything is in the copy. `partial` (exit 1): `skipped_records` names
+  each record in the vault that could not be read; everything else was copied, and a version that an earlier copy
+  already holds stays in the new snapshot. `skipped`: the game runs or the vault is being written; try again later.
+  `incomplete` (exit 1): nothing was published, for the reason given.
+- If the vault's history no longer matches what the mirror holds, for example after you started a new vault, the copy is
+  refused and asks for a new mirror folder. The old one stays restorable.
+- `restore` shows what it would write; with `--apply` it puts the checked files under `restored/` in a new folder, never
+  into a live save folder. Use `--kind config` for an INI and `--snapshot SNAPSHOT_ID` for an earlier snapshot (`status`
+  without `--name` prints the newest one in full).
+- The mirror holds a `RESTORE.txt` with these steps, for the day this PC is gone.
 
 ## What the guard still refuses about saves
 

@@ -71,7 +71,7 @@ TMP_LIVE_S = 300       # a .tmp sibling younger than this means the game is writ
 VANISH_MISSES = 2      # passes a pair must be absent (its folder readable) before it is recorded vanished
 FAIL_REPORT = 3        # passes in a row a pair may fail to capture before the heartbeat says not ok
 BUSY_TRIES = 5         # captures tried per pass while the game runs (one success ends the pass)
-STALE_S = 120          # a heartbeat older than this means the watcher is not running
+STALE_S = 120          # above this age, the watch lock distinguishes stalled from stopped
 BEAT_S = 30            # a pass longer than this refreshes the heartbeat as it goes
 FOLDER_REFRESH_S = 300
 MARKED_DEPTH = 4
@@ -127,7 +127,7 @@ def busy():
     """True while the game or SteamVR runs, AND when that cannot be told: unknown counts as running."""
     command = ["tasklist", "/NH", "/FO", "CSV"] if os.name == "nt" else ["ps", "-eo", "comm"]
     try:
-        out = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=10,
+        out = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=10, stdin=subprocess.DEVNULL,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.lower()
     except (OSError, subprocess.SubprocessError):
         return True
@@ -139,18 +139,44 @@ def busy():
     return any(name[:-4] in names or name in names for name in BUSY_PROCESSES)
 
 
-def lower_priority():
-    """Below-normal CPU and background I/O for the watcher (the game must never wait on it)."""
-    try:
-        if os.name == "nt":
-            import ctypes
-            handle = ctypes.windll.kernel32.GetCurrentProcess()
-            ctypes.windll.kernel32.SetPriorityClass(handle, 0x00004000)        # BELOW_NORMAL_PRIORITY_CLASS
-            ctypes.windll.kernel32.SetPriorityClass(handle, 0x00100000)        # PROCESS_MODE_BACKGROUND_BEGIN
-        else:
+def set_watcher_priority():
+    """Below-normal CPU, so the game never waits on the watcher, and normal disk priority. Windows gives a process that
+    the sign-in task starts low disk priority, and on a busy disk such a process can go many minutes without reading
+    one folder: no save would be kept. Returns what the system refused ("CPU", "disk")."""
+    if os.name != "nt":
+        try:
             os.nice(10)
-    except (OSError, AttributeError, ValueError):
-        pass
+        except OSError:
+            return ["CPU"]
+        return []
+    import ctypes
+    from ctypes import wintypes
+    try:
+        kernel, ntdll = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
+        # Handles are declared as such: cut to ctypes' default int they are invalid, and both calls change nothing.
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        ntdll.NtSetInformationProcess.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG)
+        me, normal, refused = kernel.GetCurrentProcess(), wintypes.ULONG(2), []
+        if not kernel.SetPriorityClass(me, 0x00004000):                                         # BELOW_NORMAL_PRIORITY_CLASS
+            refused.append("CPU")
+        if ntdll.NtSetInformationProcess(me, 33, ctypes.byref(normal), ctypes.sizeof(normal)):  # ProcessIoPriority; 0 = done
+            refused.append("disk")
+        return refused
+    except (OSError, AttributeError):
+        return ["CPU", "disk"]
+
+
+def put_thread_in_background():
+    """The calling thread alone gets the lowest disk and CPU priority (Windows). A refusal changes nothing that keeps
+    saves: the thread then works at the priority of the process."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.GetCurrentThread.restype = wintypes.HANDLE
+        kernel.SetThreadPriority.argtypes = (wintypes.HANDLE, ctypes.c_int)
+        kernel.SetThreadPriority(kernel.GetCurrentThread(), 0x00010000)                         # THREAD_MODE_BACKGROUND_BEGIN
 
 
 def _atomic_text(path, text):
@@ -161,8 +187,9 @@ def _atomic_text(path, text):
 
 # --------------------------------------------------------------------------- discovery
 
-def discover(project, extra=(), env=None):
+def discover(project, extra=(), env=None, *, marked=True):
     """Every existing folder the game may read saves from, plus folders marked with .protect-saves under project.
+    marked=False leaves the marked ones out: finding them walks the install, which can take minutes.
 
     SAVE_VAULT_FOLDERS (os.pathsep list) replaces discovery outright: tests, and setups the discovery cannot see."""
     env = dict(os.environ if env is None else env)
@@ -185,7 +212,8 @@ def discover(project, extra=(), env=None):
         if invalid:
             print("save vault: ignored a malformed SKYRIM_SAVE_DIRS entry; use quoted absolute paths in "
                   "skyrim-paths.env or absolute paths in the environment", file=sys.stderr)
-        found += [Path(p) for p in save_sentinel.marked_folders(project, MARKED_DEPTH)]
+        if marked:
+            found += [Path(p) for p in save_sentinel.marked_folders(project, MARKED_DEPTH)]
     found += [Path(p) for p in extra]
     unique = {}
     for folder in found:
@@ -195,6 +223,19 @@ def discover(project, extra=(), env=None):
         except OSError:
             continue
     return list(unique.values())
+
+
+def remembered_folders(root, env=None):
+    """The folders the last watcher of this vault watched, from its heartbeat: [] when it cannot be read, and [] under
+    SAVE_VAULT_FOLDERS, which names the only folders to watch."""
+    env = os.environ if env is None else env
+    if env.get("SAVE_VAULT_FOLDERS"):
+        return []
+    try:
+        folders = json.loads((Path(root) / "status" / "heartbeat.json").read_text(encoding="utf-8"))["folders"]
+        return [f for f in folders if isinstance(f, str)]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
 
 
 def config_root(env=None):
@@ -249,6 +290,8 @@ class Vault:
         self.state_path = self.root / "status" / "state.json"      # soft: settle clocks, misses, failures
         self.kept_path = self.root / "status" / "kept.json"        # authority: what is kept (under capture.lock)
         self._busy = None
+        self.searching = False      # the first search of the install, which may find more folders, is not done yet
+        self.search_note = ""       # why the newest folder search failed; the vault a later search builds starts clean
 
     @cached_property
     def state(self):
@@ -309,26 +352,32 @@ class Vault:
 
     def events(self):
         for path in sorted((self.root / "events").glob("*.jsonl")):
-            with open(path, encoding="utf-8") as stream:
+            with open(path, "rb") as stream:              # bytes: one that is no UTF-8 spoils its own line only
                 for line in stream:
-                    line = line.strip()
-                    if line:
-                        try:
-                            yield json.loads(line)
-                        except ValueError:
-                            continue
+                    try:
+                        event = json.loads(line)
+                    except ValueError:                     # blank or damaged
+                        continue
+                    if isinstance(event, dict):
+                        yield event
 
-    def heartbeat(self, ok, pending, error="", notes=()):
-        try:
-            free = shutil.disk_usage(self.root).free
-        except OSError:
-            free = -1
+    def heartbeat(self, ok, pending, error="", notes=(), *, starting=False):
+        free = -1
+        if not starting:
+            try:
+                free = shutil.disk_usage(self.root).free
+            except OSError:
+                pass
         watched = len(self.folders)
         if watched == 0:
             ok, error = False, (error + "; " if error else "") + "no folder is watched"
         data = {"pid": os.getpid(), "last_sweep": self.clock(), "time": now_text(self.clock()), "ok": ok,
-                "pending": pending, "error": error, "notes": list(notes), "watched": watched,
+                "pending": pending, "error": error, "watched": watched,
+                "searching": self.searching,
+                "notes": ([self.search_note] if self.search_note else []) + list(notes),
                 "folders": [str(f) for f in self.folders], "free_bytes": free, "reserve_bytes": self.store.reserve}
+        if starting:
+            data.update(phase="starting", ok=False, error=error or "first sweep in progress")
         _atomic_text(self.root / "status" / "heartbeat.json", json.dumps(data, sort_keys=True))
 
     def game_running(self):
@@ -555,7 +604,7 @@ class Vault:
                     pass
 
     # ---- one pass
-    def sweep(self, force=False, only=None, limit=None, beat=True):
+    def sweep(self, force=False, only=None, limit=None, beat=True, *, starting_watch=False):
         """One pass. beat: write the heartbeat. Only the watcher does; a one-off CLI sweep must not make a dead
         watcher look alive. A long pass (the first one after a seed, the game closed) refreshes it every BEAT_S."""
         self._busy = None
@@ -605,7 +654,7 @@ class Vault:
                 self.heartbeat(not prior, len(queue) - len(captured),
                                "{} item(s) failed {}+ passes before this one: {}".format(
                                    len(prior), FAIL_REPORT, ", ".join(prior[:10])) if prior else "",
-                               ["a long pass is in progress"])
+                               ["a long pass is in progress"], starting=starting_watch)
             if event:
                 captured.append(event)
                 self.state["fails"].pop(key, None)
@@ -938,7 +987,9 @@ class Vault:
 
 TASK = "SkyrimSaveVault"
 WATCH_LOG_MAX = 64 * 1024   # status/watch.log: one line per watcher start or stop, trimmed to its newest half past this
+WATCH_NOTE = "note: "       # after the date, in a line of watch.log that is neither a start nor a stop
 WATCH_LOCK_WAIT_S = 2.0     # a status probe holds watch.lock for a moment; a starting watcher waits it out, not exits
+TASK_WAIT_S = 30            # seconds schtasks may take; it normally answers in well under one
 START_HINT = ("start it: python tools/save_vault.py watch (or, with the Windows logon task installed: "
               "schtasks /Run /TN " + TASK + ")")
 
@@ -965,12 +1016,13 @@ def _one_line(text, cap=2000):
 
 
 def _last_watch_record(root):
-    """The newest dated line of status/watch.log, said for a stopped watcher; "" when there is none."""
+    """The newest start or stop in status/watch.log, said for a stopped watcher; "" when there is none."""
     try:
         lines = (Path(root) / "status" / "watch.log").read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return ""
-    last = next((line for line in reversed(lines) if line and not line[0].isspace()), "")
+    last = next((line for line in reversed(lines) if line and not line[0].isspace()
+                 and not line.partition(" ")[2].startswith(WATCH_NOTE)), "")
     if " started (pid " in last and "; not started: " not in last:
         return "; last record: {} and no stop record (ended by a shutdown or from outside)".format(last[:200])
     return "; last record: {}".format(last[:300]) if last else ""
@@ -981,23 +1033,31 @@ def watcher_status(root=None, now=None):
     root = Path(root or default_root())
     path = root / "status" / "heartbeat.json"
     now = time.time() if now is None else now
+    starting = False
     try:
         beat = json.loads(path.read_text(encoding="utf-8"))
         age = now - float(beat["last_sweep"])
         if not math.isfinite(age):
             raise ValueError("invalid heartbeat time")
+        starting = beat.get("phase") == "starting"
     except (OSError, ValueError, TypeError, KeyError):
         age = None
-    if age is None or age > STALE_S:
+    if starting or age is None or age > STALE_S:
         from skyguard.vault_watch import watcher_holds_lock
         held = watcher_holds_lock(root)
-        detail = "no readable heartbeat at {}".format(path) if age is None else "last sweep {:.0f} s ago".format(age)
+        if starting:
+            detail = "first sweep incomplete, last progress {:.0f} s ago".format(age)
+        else:
+            detail = "no readable heartbeat at {}".format(path) if age is None else "last sweep {:.0f} s ago".format(age)
         if held is None:
             return False, "save vault: STATUS UNKNOWN (cannot read watcher lock, {})".format(detail)
         if held:
-            label = "WAITING FOR FIRST SWEEP" if age is None else "STALLED"
+            label = "WAITING FOR FIRST SWEEP" if age is None or (starting and age <= STALE_S) else "STALLED"
             return False, "save vault: {} (watcher lock held, {})".format(label, detail)
         return False, "save vault: NOT RUNNING ({}{}); {}".format(detail, _last_watch_record(root), START_HINT)
+    if not beat.get("watched") and beat.get("searching"):
+        return False, ("save vault: STILL SEARCHING the game folder for save folders; none is known yet, so no save is kept "
+                       "until one is found")
     if not beat.get("watched"):
         return False, "save vault: running but WATCHING NO SAVE FOLDER; check discovery (status --folders)"
     tail = "" if beat.get("ok") else "; PROBLEM: " + str(beat.get("error"))[:300]
@@ -1008,15 +1068,18 @@ def watcher_status(root=None, now=None):
         beat.get("watched"), age, beat.get("pending"), tail)
 
 
-def watch(vault_factory, stop=None, *more_factories, log=None):
+def watch(vault_factory, stop=None, *more_factories, log=None, quick=()):
     """One watcher for every vault (saves, and the config INIs). Each vault's own watch.lock is held, so a second
     watcher on any of them exits. A vault that fails to build or to refresh never stops the others. log: the record
-    (record_watch) of when this watcher started and why it stopped; a refused second watcher writes nothing to it."""
+    (record_watch) of when this watcher started and why it stopped; a refused second watcher writes nothing to it.
+
+    quick: one factory per vault that finds its folders without walking the install. With it the first pass runs at
+    once on those folders, and the full factories search beside it."""
     import contextlib
-    lower_priority()
+    refused = set_watcher_priority()
     factories = (vault_factory,) + tuple(more_factories)
     vaults, failures = [], []
-    for f in factories:
+    for f in quick or factories:
         try:
             vaults.append(f())
         except Exception as exc:  # e.g. Documents briefly unreachable: the other vaults still run
@@ -1026,6 +1089,18 @@ def watch(vault_factory, stop=None, *more_factories, log=None):
     if all(v is None for v in vaults):
         record_watch(log, "stopped: no vault could start ({})".format("; ".join(failures))[:2000])
         raise SystemExit("save vault: no vault could start")
+    for vault, first, full in zip(vaults, quick, factories):
+        if vault is not None:
+            vault.searching = first is not full
+    first_sweeps = set()
+
+    def mark_starting(vault):
+        first_sweeps.add(vault.root)
+        try:
+            vault.heartbeat(False, -1, starting=True)
+        except OSError as exc:
+            print(f"save vault: could not record startup: {exc}")
+
     with contextlib.ExitStack() as locks:
         try:
             for vault in vaults:
@@ -1036,8 +1111,13 @@ def watch(vault_factory, stop=None, *more_factories, log=None):
             return 0
         record_watch(log, "started (pid {}){}".format(
             os.getpid(), "; not started: " + "; ".join(failures) if failures else ""))
+        if refused:
+            record_watch(log, WATCH_NOTE + "the system refused the watcher its {} priority".format(" and ".join(refused)))
         try:
-            _watch_loop(vaults, factories, locks, stop)
+            for vault in vaults:
+                if vault is not None:
+                    mark_starting(vault)
+            _watch_loop(vaults, factories, locks, stop, first_sweeps, mark_starting, log, search_now=bool(quick))
         except BaseException as exc:  # recorded, then raised as before
             try:
                 import traceback
@@ -1051,41 +1131,52 @@ def watch(vault_factory, stop=None, *more_factories, log=None):
 
 
 class _FolderSearch(threading.Thread):
-    """Builds every vault anew with the folders found now, beside the sweeps. The search walks the install, and this
-    process has background disk priority: under load it can take minutes, in which no save may go unkept."""
+    """Builds every vault anew with the folders found now, beside the sweeps. The search walks the install, so this thread
+    alone runs in the background: on a busy disk it can take minutes, in which no save may go unkept."""
 
     def __init__(self, factories):
         super().__init__(daemon=True)
         self.factories, self.found = factories, [None] * len(factories)
+        self.errors = [""] * len(factories)
 
     def run(self):
+        put_thread_in_background()
         for i, factory in enumerate(self.factories):
             try:
                 self.found[i] = factory()
-            except Exception:  # silent-ok: the watcher keeps the last good vault and searches again
-                pass
+            except Exception as exc:  # the watcher keeps the last good vault, says so and searches again
+                self.errors[i] = _one_line("{}: {}".format(type(exc).__name__, exc), 300)
 
 
-def _watch_loop(vaults, factories, locks, stop):
-    """The watcher's passes, from its first cleanup on, until stop() says so."""
+def _watch_loop(vaults, factories, locks, stop, first_sweeps, mark_starting, log, search_now):
+    """The watcher's passes, from its first cleanup on, until stop() says so. first_sweeps holds the root of every
+    vault whose first pass is not finished; its heartbeat says "starting" until then. search_now: the vaults know only
+    the folders found quickly, so the full search starts with the first pass and not FOLDER_REFRESH_S later."""
     for vault in vaults:
         if vault is not None:
             vault.clean_staging()
-    refreshed, search = time.monotonic(), None
+    refreshed, search = float("-inf") if search_now else time.monotonic(), None
     while not (stop and stop()):
         if search is None and time.monotonic() - refreshed > FOLDER_REFRESH_S:
             search = _FolderSearch(factories)
             search.start()
         elif search is not None and not search.is_alive():
-            found, search, refreshed = search.found, None, time.monotonic()
+            found, errors, search, refreshed = search.found, search.errors, None, time.monotonic()
             for i, fresh in enumerate(found):
-                if fresh is None:
-                    continue                                   # keep the last good instance
+                if fresh is None:                              # keep the last good instance
+                    if vaults[i] is not None:
+                        vaults[i].searching = False
+                    if vaults[i] is not None and not vaults[i].search_note:
+                        vaults[i].search_note = ("the folder search failed ({}), so a save folder that is new since "
+                                                 "the last one is not watched yet".format(errors[i]))
+                        record_watch(log, WATCH_NOTE + vaults[i].search_note)
+                    continue
                 if vaults[i] is None:
                     try:                                       # recovered: it gets its lock like the others
                         locks.enter_context(exclusive(fresh.root / "status" / "watch.lock", WATCH_LOCK_WAIT_S))
                     except TimeoutError:
                         continue                               # another watcher owns it
+                    mark_starting(fresh)
                     fresh.clean_staging()
                     vaults[i] = fresh
                 elif fresh.root == vaults[i].root:
@@ -1095,12 +1186,14 @@ def _watch_loop(vaults, factories, locks, stop):
             if vault is None:
                 continue
             try:
-                vault.sweep()
+                vault.sweep(starting_watch=vault.root in first_sweeps)
             except Exception as exc:  # the watcher must outlive one bad pass; the heartbeat says what failed
                 try:
                     vault.heartbeat(False, -1, "{}: {}".format(type(exc).__name__, exc)[:2000])
                 except OSError:
                     pass
+            finally:
+                first_sweeps.discard(vault.root)
         time.sleep(POLL_S)
 
 
@@ -1136,16 +1229,38 @@ def task_xml(python, script, args, user, retry=True):
 
 
 def task_command(*args, **options):
-    return subprocess.run(["schtasks", *args], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **options)
+    try:
+        return subprocess.run(["schtasks", *args], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                              stdin=subprocess.DEVNULL, timeout=TASK_WAIT_S, **options)
+    except subprocess.TimeoutExpired:       # ends the command: going on after an unanswered /Query would drop the folders
+        raise SystemExit("save vault: the Windows Task Scheduler did not answer schtasks {} within {} s. Run this command "
+                         "again later.".format(args[0], TASK_WAIT_S)) from None
 
 
-def task_folders() -> list:
-    """The `--folder` options of the task as it is registered now: nothing else holds them."""
+def task_arguments() -> dict:
+    """The options of the task as it is registered now (nothing else holds them): project and vault, "" where it names
+    none or there is no task, and the list of folders."""
     try:
         made = task_command("/Query", "/TN", TASK, "/XML", capture_output=True, text=True, encoding="oem", errors="replace")
+        text = unescape(made.stdout or "") if made.returncode == 0 else ""
     except (OSError, LookupError):
-        return []
-    return re.findall(r'--folder "([^"]+)"', unescape(made.stdout or "")) if made.returncode == 0 else []
+        text = ""
+    return {"project": "".join(re.findall(r'--project "([^"]+)"', text)[:1]),
+            "vault": "".join(re.findall(r'--vault "([^"]+)"', text)[:1]),
+            "folders": re.findall(r'--folder "([^"]+)"', text)}
+
+
+def _unreadable(path):
+    """schtasks writes `?` for a letter the console's code page lacks; no Windows path can hold a real one."""
+    return "?" in path or "\ufffd" in path
+
+
+def _same_folder(registered, folder):
+    """Does the folder in the registered task name this one? A letter that could not be read matches any letter."""
+    if _unreadable(registered):
+        pattern = re.escape(os.path.normcase(registered).replace("\ufffd", "?")).replace("\\?", ".")
+        return re.fullmatch(pattern, os.path.normcase(os.path.abspath(folder))) is not None
+    return canonical(registered) == canonical(folder)
 
 
 def install_task(args_text):
@@ -1201,6 +1316,9 @@ def main(argv=None):
     def make_inis():
         return Vault(ini_root, discover_config(a.project), exts=INI_EXTS)
 
+    def quick_saves():
+        return Vault(save_root, discover(a.project, a.folder + remembered_folders(save_root), marked=False))
+
     make = make_inis if a.config else make_saves
     if a.cmd == "watch":
         try:
@@ -1210,19 +1328,27 @@ def main(argv=None):
             running = None
         if running:                            # the ten-minute retry beside a running watcher: no search, no record
             return 0
-        return watch(make_saves, None, make_inis, log=save_root / "status" / "watch.log")
+        return watch(make_saves, None, make_inis, quick=(quick_saves, make_inis), log=save_root / "status" / "watch.log")
     if a.cmd == "install-task":
         if a.vault and canonical(Path(a.vault)) != canonical(default_root()):
             print("save vault: --vault {} is not SAVE_VAULT_DIR: the guard will not protect it and the session line "
                   "will not see its watcher. Set SAVE_VAULT_DIR to that folder instead.".format(a.vault), file=sys.stderr)
-        kept = [f for f in task_folders() if f not in a.folder] if os.name == "nt" else []
-        if any("?" in f or "\ufffd" in f for f in kept):
+        had = task_arguments() if os.name == "nt" else {"project": "", "vault": "", "folders": []}
+        kept = [f for f in had["folders"] if f not in a.folder]
+        if any(_unreadable(f) for f in kept):
             raise SystemExit("save vault: the registered task watches a folder whose name cannot be read here. Nothing was "
                              "changed. To register it again, run these two, the second with one --folder for EVERY folder in this "
                              "list: {}\n  python tools/save_vault.py uninstall-task\n  python tools/save_vault.py --folder "
                              "\"FULL PATH\" install-task".format(", ".join(a.folder + kept)))
         if kept:
             print("save vault: the task goes on watching {} (uninstall-task first to drop it)".format(", ".join(kept)))
+        if had["project"] and not _same_folder(had["project"], a.project):
+            print("save vault: this replaces the task that watched project {0}. Saves in Documents are still watched. Folders "
+                  "that only {0} names (SKYRIM_SAVE_DIRS, .protect-saves, its settings folder) are not.".format(had["project"]))
+        old_vault = had["vault"] or str(default_root())
+        if had["project"] and not _same_folder(old_vault, save_root):
+            print("save vault: new versions go to another vault, {}. The versions kept so far stay in {}.".format(
+                save_root, old_vault))
         extra = "".join('--folder "{}" '.format(f) for f in a.folder + kept)
         return install_task('--project "{}" {}{}'.format(a.project, '--vault "{}" '.format(save_root) if a.vault else "", extra))
     if a.cmd == "uninstall-task":

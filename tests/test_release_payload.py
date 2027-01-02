@@ -751,5 +751,6 @@ def test_the_libloot_wheels_and_their_gpl_source_must_ship_and_match(tmp_path):
     assert any("not matching" in p for p in problems())
     pack.unlink()
     assert problems() == ["none shipped"]
-    assert "tools/save_vault.py" in mod.CORE_REQUIRED and "tools/libloot/COPYING" in mod.CORE_REQUIRED
+    assert "tools/save_vault.py" in mod.CORE_REQUIRED and "tools/save_vault_mirror.py" in mod.CORE_REQUIRED
+    assert "tools/libloot/COPYING" in mod.CORE_REQUIRED
     assert "tools/resaver-plus/stock-exe" in mod.ABSENT_PATHS

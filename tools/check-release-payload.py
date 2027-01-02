@@ -92,6 +92,7 @@ CORE_REQUIRED = (
     "tools/crash-triage.py",          # postmortem.py imports both triage tools when it starts
     "tools/papyrus-triage.py",
     "tools/save_vault.py",            # v4.1.0: the save vault, the only way back for a changed save
+    "tools/save_vault_mirror.py",     # its copy on another drive names this file in the restore instructions
     "tools/skyguard/vault_watch.py",
     "tools/skyguard/update_check.py",  # v4.3.0: the update check and its release profile
     "tools/skyguard/hidden.py",        # v4.3.0: how every session-start helper starts (no console window)
