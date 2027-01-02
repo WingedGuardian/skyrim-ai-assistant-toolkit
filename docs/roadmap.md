@@ -18,11 +18,12 @@
 | 4.8 | Save Vault startup and recovery · #69, #55 | The first sweep, a stalled watcher and a stopped one read differently. Synthetic saves and INIs are restored from an opt-in off-drive mirror with the source unavailable, also after an interrupted mirror update. |
 | 4.8 | Save vault on a second drive | An opt-in copy of the vault goes to another drive: it only adds, checks every copy and never runs while the game does. |
 | 4.8 | Updates and helpers · #89, #94, #47 | A rolled-back update restores local hook registrations byte for byte. Child processes of unattended tools get no inherited input, a time limit and no window. Merged remote branches are removed after their unique work is checked. |
+| 4.8 | A list of game files that go back after every test · #63 (built) | Mods that rewrite their settings when a save loads no longer leave the user's changed: the files the user lists are put back after every queued run. |
 | 4.8 | House Carl and mesh notes · #86, #70 | A forward into an active plugin on Windows is written and checked. The mesh skill covers BodySlide 5.6.3's commands, armature selection on export, and body slots. |
 | 4.9 | Modding tools and preservation · #57, #49, #76, #56 | Flag confirmed LE animations in game-readable paths and warn on unknown formats. Verify headless Blender exports with independent NIF readback. Exercise opt-in Outfit Studio fitting in a scratch workspace and after-exit backups on one designated profile. Keep mod activation with the manager. |
 | 4.9 | More tools for modders | Frame-rate comparisons over several headless runs. A check that a patch still matches the records it copied. The contents of a Nexus file without downloading it. Music files renamed so that the game plays them. Each works on SE, AE and VR, or says where it does not. |
 | 5.0 | Guard · #34–37, #41, #46, #48, #50 | Fix real-path replay before measuring guard costs. `skydoctor` runs the must-refuse and must-allow controls. Verify reviewed hook and host behavior, including live validation in a Claude Code session. |
-| 5.0 | Launcher, builds and updater · #33 (resources and per-game slots remain), #45, #53, #63, #71, #72 | Admit a launch by free resources. Agree on one native build at a time across worktrees. Restore a standing list of game files after every queued run. Verify release attestation before enabling optional sync. |
+| 5.0 | Launcher, builds and updater · #33 (resources and per-game slots remain), #45, #53, #71, #72 | Admit a launch by free resources. Agree on one native build at a time across worktrees. Verify release attestation before enabling optional sync. |
 
 "Built" means done on the release branch; the issue closes when that release is merged.
 

@@ -201,7 +201,8 @@ and never keep one while waiting on the user.
 
 ## Game files a running test holds (2026-12-09): W-GAME-FILE-HELD / S-GAME-FILE-HELD
 
-A queued test can list GAME files (`--game-file`, SkyrimNet settings): files its game rewrites during the run. After
+A queued test can list GAME files (`--game-file`, SkyrimNet settings): files its game rewrites during the run. The user's own
+`.claude/headless-game-files.txt` adds its files to every queued test. After
 the game closes they are reset to their original whatever changed them, so an edit another session made to one
 during the run would be undone (kept in the test's journal as `NNNN.after-run`, but easy to miss). While a test
 holds such a file (from its queue turn until its restore, read from the launch ledger), an agent's Edit/Write/patch

@@ -94,7 +94,7 @@ def pristine(tmp_path_factory):
         (root / "scripts" / "guard-latency.py").unlink()
     if (root / "scripts" / "prepush-gate.py").exists():     # excluded by build_release_zip.EXCLUDE like the two above
         (root / "scripts" / "prepush-gate.py").unlink()
-    for junk in (".claude/settings.local.json", ".claude/skyrim-paths.env", "skyrim-paths.env", ".claude/backups",
+    for junk in (".claude/settings.local.json", ".claude/headless-game-files.txt", ".claude/skyrim-paths.env", "skyrim-paths.env", ".claude/backups",
                  ".claude/retired",
                  "KNOWLEDGEBASE.local.md", ".superpowers", ".skyguard", ".modding-agent-harness", "tools/resaver-cli/tests"):
         p = root / junk
@@ -190,6 +190,8 @@ BREAKS = {
     "retired-shipped": (_mkdir(".claude/retired"), ".claude/retired NOT shipped"),       # review2 B-tools I1
     "settings-local-shipped": (lambda r: (r / ".claude" / "settings.local.json").write_text("{}"),
                                ".claude/settings.local.json NOT shipped"),
+    "headless-game-files-shipped": (lambda r: (r / ".claude" / "headless-game-files.txt").write_text("C:/mine.ini"),
+                                    ".claude/headless-game-files.txt NOT shipped"),
     "paths-env-shipped": (lambda r: (r / ".claude" / "skyrim-paths.env").write_text("X=1"),
                           "no file named skyrim-paths.env"),
     "paths-env-shipped-root": (lambda r: (r / "skyrim-paths.env").write_text("X=1"),    # Plan 8 T8: 4.0's location
@@ -289,6 +291,11 @@ def test_the_shape_lists_cover_what_the_builder_excludes():
     b = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(b)
     assert set(b.EXCLUDE) <= set(_mod().ABSENT_PATHS)
+
+
+def test_git_ignores_the_users_list_of_game_files():
+    """It names folders on one PC; a tracked one would also reach the release."""
+    assert ".claude/headless-game-files.txt" in (REPO / ".gitignore").read_text(encoding="utf-8").splitlines()
 
 
 def test_bad_usage_is_exit_2(tmp_path):

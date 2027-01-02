@@ -2,6 +2,8 @@
 .claude/settings.local.json
 .claude/housekeep.json
 .claude/housekeep-consent.json
+# The user's own list of files that go back after every queued test (tools/shared_claims.py): full paths on this PC.
+.claude/headless-game-files.txt
 # Finished work housekeep zipped here: the only copy of it. Ignored, so that `git clean` without -x leaves it alone.
 .claude/archive/
 .agents/hooks.json

@@ -115,6 +115,17 @@ turn with `--queue --hold`; the seal warns about any listed file still unchanged
 Files the game itself rewrites during the run that must go back (SkyrimNet settings; never saves) are listed with
 `game_files=[...]` / `--game-file PATH`: they are reset after exit, and the version the run left stays in the journal.
 List only files the game rewrites: until the restore, agents' edits to them are refused (W-/S-GAME-FILE-HELD).
+**Files that go back after EVERY queued run** stand in `.claude/headless-game-files.txt` in the toolkit folder, one full path per
+line (UTF-8; quotes and `%NAME%` are allowed; a line that starts with `#` is a comment). It is the user's own list and starts
+empty: when a run turns out to have changed a mod's settings, offer to add that file. The launchers and `shared_claims.py run`
+treat its files like `--game-file` and print `standing_game_files`: what the list added and what it skipped because it does not
+exist. Any other line that cannot be protected (no full path, a save, a database, a folder, a link) stops every run until it is
+corrected. Tell the user what being listed means: an edit they make to such a file while a test runs is undone too (`RESET` names
+the kept version), so only files that the game rewrites by itself belong there. On a Mod Organizer 2 install the launchers start
+the game without its mods, so there the list only matters for files in the real game folder or under Documents.
+**A database is refused on every list** (`--test-file`, `--game-file` and this one): `.db`, `.sqlite`, `.sqlite3` and their `-wal`,
+`-shm` and `-journal` files may be half written when the game closes. `vr-headless` looks after SkyrimNet's itself; back any
+other up by hand while no program has it open.
 Drive DevBench through `python tools/devbench_own.py call ...
 --pid <your game>` from any helper that could outlive its run, so it never acts on another session's game. It checks
 only whose game it is, not the load, pause, menu or kill-move state: run `devbench-cli.sh safe` first before a write.

@@ -196,6 +196,7 @@ ABSENT_PATHS = (
     ".claude/backups",
     ".claude/retired",         # the guard stores' pruned batches awaiting the Recycle Bin
     ".claude/settings.local.json",
+    ".claude/headless-game-files.txt",   # the user's own list; a shipped one would replace it at every update
     "node_modules",
     ".venv",
     # The driver is fetched on the user's machine, never shipped (tools/vr-emu-driver/README.md).
