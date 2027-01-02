@@ -2114,6 +2114,27 @@ def test_options_typed_into_the_task_by_hand_are_kept(monkeypatch, typed, folder
     assert save_vault.task_arguments() == {"project": "C:/My game", "vault": "", "folders": folders}
 
 
+@pytest.mark.skipif(os.name != "nt", reason="a Windows task")
+def test_the_new_task_starts_with_exactly_the_options_it_was_given(registered_task, tmp_path):
+    """A backslash before a closing quote belongs to the value for Windows: `"E:\\" watch` became one word, and the
+    watcher never started."""
+    import ctypes
+    from ctypes import wintypes
+    split = ctypes.windll.shell32.CommandLineToArgvW
+    split.argtypes, split.restype = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)], ctypes.POINTER(wintypes.LPWSTR)
+    registered_task.register("--folder E:\\More\\ ")
+    assert registered_task.install("--project", str(tmp_path) + "\\", "--folder", "F:\\", "--folder", "\\\\server\\saves two\\") == 0
+    made = (tmp_path / "vault" / "status" / "task.xml").read_text(encoding="utf-16")
+    line = save_vault.ElementTree.fromstring(re.sub(r"^<\?xml[^>]*\?>", "", made)).find(".//{*}Arguments").text
+    count = ctypes.c_int()
+    got = split("x " + line, ctypes.byref(count))
+    words = [got[i] for i in range(1, count.value)]
+    assert words[0] == "-I" and words[1].endswith("save_vault.py") and words[-1] == "watch"
+    named = [os.path.normpath(value) for option, value in zip(words[2:-1:2], words[3:-1:2]) if option == "--folder"]
+    assert sorted(named) == sorted(map(os.path.normpath, ["E:\\More", "F:\\", "\\\\server\\saves two\\"]))
+    assert os.path.normpath(words[words.index("--project") + 1]) == str(tmp_path)
+
+
 @pytest.mark.parametrize("typed", ["--fold E:/More", "--folder", "E:/More", '--folder "E:\\More\\"', "--config", '--folder ""', '--folder "E:/More'])
 def test_a_task_with_an_option_that_is_not_understood_is_not_replaced(monkeypatch, typed):
     monkeypatch.setattr(save_vault, "_registered_task", lambda: '-I "C:/x y/save_vault.py" ' + typed + " watch")
@@ -2122,7 +2143,7 @@ def test_a_task_with_an_option_that_is_not_understood_is_not_replaced(monkeypatc
 
 
 @pytest.mark.skipif(os.name != "nt", reason="a Windows task")
-@pytest.mark.parametrize("answer", ["the service fails", "listed but not shown", "no list", "a damaged list", "cut short", "another program", "not started"])
+@pytest.mark.parametrize("answer", ["the service fails", "listed but not shown", "no list", "a damaged list", "cut short", "another program", "one with a longer name", "no arguments", "not started"])
 def test_a_registered_task_that_cannot_be_read_is_not_replaced(tmp_path, monkeypatch, answer):
     """Only the task knows the folders added with --folder. Taken for "no task", they were dropped without a word."""
     import types
@@ -2131,7 +2152,8 @@ def test_a_registered_task_that_cannot_be_read_is_not_replaced(tmp_path, monkeyp
     one, every = {"the service fails": ((1, ""), (1, "")), "listed but not shown": ((1, ""), (0, other + named)), "no list": ((1, ""), (0, "")),
                   "a damaged list": ((1, ""), (0, other + '"\\Skyrim')),
                   "cut short": ((0, made[:made.index("E:/More")]), (0, named)),
-                  "another program": ((0, made.replace("save_vault.py", "other.py")), (0, named)), "not started": (None, None)}[answer]
+                  "another program": ((0, made.replace("save_vault.py", "other.py")), (0, named)), "one with a longer name": ((0, made.replace("save_vault.py", "other_save_vault.py")), (0, named)),
+                  "no arguments": ((0, re.sub("<Arguments>.*</Arguments>", "<Arguments/>", made)), (0, named)), "not started": (None, None)}[answer]
 
     def task_command(*args, **_options):
         sent.append(args[0])
