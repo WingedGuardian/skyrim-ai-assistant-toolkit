@@ -47,9 +47,10 @@ independent of this queue.
 
 Before any push, run the local pre-push gate: `python scripts/prepush-gate.py`
 (collection against the recorded floors, generated-file and guard-hash drift,
-lint, static sentinels such as mutation anchors and workflow tests, and the
-selected tests for changed files). CI runs the mutations and slow or
-load-sensitive suites. Of ten red
+lint, static sentinels such as mutation anchors and workflow tests, the tests
+that read every test file or every document, and the selected tests for changed
+files, including the test files that import a changed module). CI runs the mutations
+and slow or load-sensitive suites; the gate names the ones it leaves to CI. Of ten red
 full runs in the last week of October 2026, seven failed on something this gate
 catches at the desk in minutes. The maintainers' clones install it as a git
 `pre-push` hook; `--no-verify` is not a workflow.
@@ -58,8 +59,8 @@ The gate checks Git, a working Bash, and a Python 3.10+ environment with the
 locked developer tools before running the suite. Set `TOOLKIT_BASH` to select a
 working Bash when the system command resolves to a WSL launcher. A successful
 run can reuse the selected tests on the same clean commit, comparison base,
-toolchain, and environment. Collection, drift, lint and the private install
-path scan still run. Use `--no-reuse` for a fresh run of all selected tests.
+toolchain, and environment. Collection, drift, lint and the tests that read
+every test file or every document still run. Use `--no-reuse` for a fresh run of all selected tests.
 
 Retry failed jobs on the same revision while retaining original failures and
 passing legs. Reports bind the source head and tested merge candidate and show

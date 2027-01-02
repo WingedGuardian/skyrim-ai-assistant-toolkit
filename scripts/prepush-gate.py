@@ -17,18 +17,21 @@ Steps, each red on its own:
      fresh (scripts/gen-guard-hashes.py --check);
   3. sentinels: the deterministic test files that fail CI whole when stale (SENTINELS below), plus the tests for
      the files this push changes (`git diff --name-only BASE...HEAD`: a changed test file runs itself; a changed
-     tools/ or scripts/ module runs every tests/test_*<its stem>*.py; the guard adapters run the wrapper tests; and
-     test files whose text names a changed file's basename are considered). Run one process per selected test file,
-     at most eight at once. Mutation execution and slow or load-sensitive suites stay on CI.
+     tools/ or scripts/ module runs every tests/test_*<its stem>*.py and every test file that imports it; the
+     guard adapters run the wrapper tests; and test files whose text names a changed file's basename are
+     considered). Run one process per selected test file, at most eight at once. Mutation execution and slow or
+     load-sensitive suites stay on CI.
 
 BASE defaults to the branch's upstream, else the merge-base with origin/master. A dirty working tree is reported
 and disables pass reuse. An exact local pass can reuse the selected tests. Collection, drift, lint and the
-private install path scan run each time. Exit 0 = passed, 1 = a step failed, 2 = could not run.
+tests that read every test file or every document (ALWAYS_TESTS) run each time.
+Exit 0 = passed, 1 = a step failed, 2 = could not run.
 Runs under the resource budget when the hook launches it (rb.py); prints each step's seconds so growth is seen.
 """
 from __future__ import annotations
 
 import argparse
+import ast
 from contextlib import ExitStack
 import glob
 import hashlib
@@ -40,11 +43,24 @@ import subprocess
 import sys
 import tempfile
 import time
+import warnings
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-ALWAYS_TESTS = {"tests/test_no_real_install_path.py"}
+# These read every test file or every document. A new file can break one while naming nothing it covers, so no
+# changed-file rule selects them. test_every_scanner_is_listed fails when another such test is left out, for the ways of
+# listing files that it recognises (its helper names the others).
+ALWAYS_TESTS = {
+    "tests/test_automod_docs_pinned.py",
+    "tests/test_env_scrub.py",
+    "tests/test_no_bare_return_in_a_test.py",
+    "tests/test_no_conflict_markers.py",
+    "tests/test_no_real_install_path.py",
+    "tests/test_prepush_gate.py",          # holds the check of this list, which reads every test file
+    "tests/test_temp_hygiene.py",
+    "tests/test_test_shims_executable.py",
+}
 SENTINELS = [
     "tests/test_mutation_anchors.py",      # every twin's anchor occurs exactly once (6 of the week's reds)
     "tests/test_mutation_inventory.py",    # anchors unique, Python mutants compile
@@ -55,7 +71,8 @@ SENTINELS = [
     "tests/test_gen_agent_trees.py",       # agent/ -> generated files
     "tests/test_ci_leg.py",                # the CI tripwires
     "tests/test_workflows.py",             # the workflow files
-    *sorted(ALWAYS_TESTS),                 # scans every test file, including on an exact pass (CI 41754337406)
+    "tests/test_root_builder.py",          # the list of names at the top of the repository; a new one selects no test
+    *sorted(ALWAYS_TESTS),                 # also on a reused pass: an untracked new file can turn these red
     # NOT here: tests/test_release_build.py and test_release_payload.py build a release payload per case and ran the
     # gate past its 20-minute step limit (2026-10-31); CI's release-build job runs them on every push, and the pin
     # audits that actually went stale (thirdparty, spriggit) are above. They still run when the push changes them.
@@ -87,10 +104,16 @@ PATH_TESTS = {
     "tests/guard_corpus/": ["tests/test_skyguard_codes.py"],
     "tests/conftest.py": ["tests/test_ci_leg.py"],
 }
+# changed module -> the file that puts it in its own place when imported: tests reach the module by that file's name
+IMPORTED_AS = {
+    "tools/modding_harness/preferences.py": "tools/skyguard/prefs.py",
+    "tools/modding_harness/shared_claims.py": "tools/shared_claims.py",
+}
 
 
 def _git(*args):
-    result = subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, creationflags=HIDDEN)
+    result = subprocess.run(["git", *args], cwd=REPO, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                            creationflags=HIDDEN)
     return result.stdout.strip() if result.returncode == 0 else None
 
 
@@ -121,7 +144,8 @@ def changed_files(base):
 
 def probe(command):
     try:
-        result = subprocess.run(command, cwd=REPO, capture_output=True, text=True, timeout=15, creationflags=HIDDEN)
+        result = subprocess.run(command, cwd=REPO, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15,
+                                creationflags=HIDDEN)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return result.stdout.strip() if result.returncode == 0 else None
@@ -242,6 +266,52 @@ def referencing_tests(changed, test_dir=None):
     return out
 
 
+def module_names(path):
+    """The names a test can import a changed tools/ or scripts/ module by: its stem directly in those folders, the
+    dotted name inside a package there. Empty for anything else."""
+    parts = Path(path).with_suffix("").parts
+    if not path.endswith(".py") or len(parts) < 2 or parts[0] not in ("tools", "scripts"):
+        return set()
+    top, inside = parts[0], parts[1:]
+    if not all((REPO / top / Path(*inside[:depth]) / "__init__.py").is_file() for depth in range(1, len(inside))):
+        return set()
+    if inside[-1] == "__init__":
+        inside = inside[:-1]
+    return {".".join(inside)}
+
+
+def importing_tests(changed, test_dir=None):
+    """Every tests/test_*.py that imports a changed module. Name matching misses `from skyguard import shellparse`.
+
+    Direct imports only: following imports of imports would select nearly every test for a widely used module. A
+    test file that does not parse is selected, so that the gate shows the fault.
+    """
+    test_dir = test_dir or REPO / "tests"
+    reached_as = [IMPORTED_AS[p] for p in changed if p in IMPORTED_AS]
+    wanted = set().union(*map(module_names, [*changed, *reached_as]))
+    if not wanted:
+        return []
+    out = []
+    for f in sorted(test_dir.glob("test_*.py")):
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")     # a test file's invalid escapes are not the gate's business
+                nodes = list(ast.walk(ast.parse(f.read_bytes())))
+        except (OSError, SyntaxError, ValueError):
+            out.append(f.relative_to(REPO).as_posix())
+            continue
+        imported = set()
+        for node in nodes:
+            if isinstance(node, ast.Import):
+                imported.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                imported.add(node.module)
+                imported.update(node.module + "." + alias.name for alias in node.names)
+        if imported & wanted:
+            out.append(f.relative_to(REPO).as_posix())
+    return out
+
+
 def tests_for(changed, ci_only=False):
     """The test files this push runs for CHANGED; with ci_only, instead the ones CI_ONLY holds back for CI."""
     want = []
@@ -257,6 +327,7 @@ def tests_for(changed, ci_only=False):
             stem = Path(p).stem.replace("-", "_")
             want.extend(sorted(Path(f).as_posix() for f in glob.glob(str(REPO / "tests" / ("test_*" + stem + "*.py")))))
     want.extend(referencing_tests(changed))
+    want.extend(importing_tests(changed))
     seen, out = set(), []
     for t in want:
         rel = str(Path(t).as_posix()).replace(str(REPO.as_posix()) + "/", "")
@@ -280,8 +351,8 @@ class Gate:
         timed_out = False
         with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as fh:
             try:
-                rc = subprocess.run(cmd, cwd=REPO, stdout=fh, stderr=subprocess.STDOUT, timeout=timeout,
-                                    creationflags=HIDDEN).returncode
+                rc = subprocess.run(cmd, cwd=REPO, stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
+                                    timeout=timeout, creationflags=HIDDEN).returncode
             except subprocess.TimeoutExpired:
                 rc, timed_out = 124, True
             fh.seek(0)
@@ -320,8 +391,8 @@ class Gate:
                         name, cmd, timeout, *env = steps[waiting]
                         print("== {} (parallel)".format(name), flush=True)
                         fh = logs.enter_context(tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace"))
-                        proc = subprocess.Popen(cmd, cwd=REPO, env=env[0] if env else None, stdout=fh,
-                                                stderr=subprocess.STDOUT, creationflags=HIDDEN)
+                        proc = subprocess.Popen(cmd, cwd=REPO, env=env[0] if env else None, stdin=subprocess.DEVNULL,
+                                                stdout=fh, stderr=subprocess.STDOUT, creationflags=HIDDEN)
                         procs.append([name, proc, fh, time.time() + timeout, None])
                         waiting += 1
                     for p in procs:

@@ -7535,6 +7535,34 @@ MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
 ]]
 
 
+# The local pre-push gate: what it selects beyond the files named after a change.
+_PG = "scripts/prepush-gate.py"
+_PGT = "tests/test_prepush_gate.py::"
+MUTATIONS += [pytest.param(*m[:4], id=m[4]) for m in [
+    (_PG, "    want.extend(importing_tests(changed))\n", "",
+     _PGT + "test_a_changed_module_selects_the_tests_that_import_it", "gate-selects-importers"),
+    (_PG, '                imported.update(node.module + "." + alias.name for alias in node.names)\n', "",
+     _PGT + "test_a_changed_module_selects_the_tests_that_import_it[from-package]", "gate-reads-from-package-import"),
+    (_PG, "            out.append(f.relative_to(REPO).as_posix())\n            continue\n", "            continue\n",
+     _PGT + "test_a_test_that_does_not_parse_is_selected", "gate-selects-unparseable-test"),
+    (_PG, "        files = [name for name in files if name in ALWAYS_TESTS]\n", "        files = []\n",
+     _PGT + "test_scanners_of_all_test_files_run_on_every_push", "gate-reused-pass-runs-scanners"),
+    (_PG, '    "tests/test_env_scrub.py",\n', "",
+     _PGT + "test_every_scanner_is_listed", "gate-lists-every-scanner"),
+    (_PG, '    "tests/test_no_real_install_path.py",\n', "",
+     _PGT + "test_every_scanner_is_listed", "gate-lists-a-scanner-that-takes-its-folder-from-a-call"),
+    (_PG, '    "tests/test_automod_docs_pinned.py",\n', "",
+     _PGT + "test_every_scanner_is_listed", "gate-lists-the-scanner-of-all-documents"),
+    (_PG, '    "tests/test_root_builder.py",          # the list', '    # the list',
+     _PGT + "test_every_scanner_is_listed", "gate-checks-the-names-in-the-top-folder"),
+    (_PG, "[*changed, *reached_as]", "changed",
+     _PGT + "test_a_module_behind_another_name_selects_the_tests_that_import_that_name",
+     "gate-selects-importers-of-a-stand-in"),
+    (_PG, "rc = subprocess.run(cmd, cwd=REPO, stdin=subprocess.DEVNULL, ", "rc = subprocess.run(cmd, cwd=REPO, ",
+     _PGT + "test_no_gate_child_process_can_wait_on_the_terminal", "gate-step-reads-no-input"),
+]]
+
+
 # Plan 6 Task 15, part 3: `skyguard snapshot list | restore` (controller ruling) and per-file restore (re-review N4).
 _SC = "tools/skyguard/snapcli.py"
 _SCT = "tests/test_snapshot_restore_cli.py::"
